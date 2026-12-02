@@ -1,0 +1,172 @@
+# Design loop
+
+The method the agent follows, round by round. Read by `.claude/skills/prometheus-cad/SKILL.md` and `AGENTS.md`. A
+"build" is `python -m cad_bench.agent_build prog.py out/` (the quick tier; `--full` before calling it done).
+
+## Loop
+
+00. **Ask before choosing materials, processes or bought parts.** Unless the request already says, ask the person (in
+   one round of questions, before the first build):
+   - what they can make parts with (a 3D printer, a laser cutter, a desktop CNC, ordering cut parts, a machine shop);
+   - who it is for and how it is used (a beginner indoors, outdoor bashing, racing, a product to sell);
+   - the budget for bought parts, and any part they already own.
+   Then pick every MATERIALS / PROCESS / bought part to fit: no aluminium waterjet for someone with a printer, no acrylic
+   where a part takes impacts (it cracks from the screw holes). Where you cannot ask (an unattended run), choose the
+   common hobby option, and write the assumptions at the top of the program and in your reply so they can be corrected.
+00a. **System requirements before parts.** Before choosing any actuator, power source, controller or material, write
+   what this device needs to work well and what good builds of it use, then pick the parts from that, in
+   `CHOICES = {topic: {"needs": the requirement with numbers, "pick": the part, "over": the usual alternative and why
+   it loses}}` (the build blocks a moving or powered design without it). The checks cannot see many of these, so
+   think them through:
+   - balancing (two-wheeled, reaction wheel): no backlash and high control bandwidth: direct-drive BLDC gimbal
+     motors with FOC and an encoder, not brushed gearmotors (1-3 deg of gear play makes it jitter);
+   - flying: thrust to weight (2:1 to hover well, 4:1+ for FPV), flight time from the battery, prop and motor matched;
+   - arms and legs: torque at full reach with the payload (and the next joints' weight), backlash at the tip,
+     servo stall vs rated torque (run at about a third of stall);
+   - vehicles: top speed and gearing, traction, impacts (what breaks first);
+   - positioning (sliders, gantries, plotters): repeatability and stiffness: belts or leadscrews, steppers or
+     closed loop;
+   - anything powered: voltage the actuators want, peak current, run time, charging.
+   Write the cheaper or more obvious option you passed over in `"over"`: the person sees the trade.
+00b. **Start fresh.** Write the program from this brief, from a blank file. Never start from an existing design (a
+   project file, a gallery design, an earlier session's program): its numbers, layout, `REQUIRE` and spec header are
+   another brief's and still pass the checks. Use the library (`pcad`, `boards`, `occ_services`) only. Write the spec
+   header and `REQUIRE` from this brief first, then the geometry.
+0. **State the intent.** What is this design for? `INTENT = "mechanism"` (the default: every check blocks), `"mvp"`
+   (make it work first: looks and tidiness checks are advisory) or `"styled"` (the surface is the product: fastening
+   and shop-floor checks are advisory); a single check with `CHECKS = {"check or group": "advisory: reason"}`. The
+   build prints the plan, the blocking `feedback`, the `advisory` list, `by_check` (which check raised how many) and,
+   when nothing blocks, `next_tools`: what this intent calls for beyond the checks. Never turn a check down to get to
+   zero: turn it down because it does not apply, and say why.
+   A "NOT CHECKED" item means a check could not run (a crash, a missing module, an unmeasurable part): the
+   round is not clean until it runs. Repeated items of one check come as one "[N alike]" line listing each part.
+1. **Interfaces first.** Laying out by position first is fine: place abstract blocks and declare them in
+   `PLACEHOLDER` (striped in the viewer, still checked), then replace each with the real part. For every bought part
+   (actuator, bearing, motor), model its mounting faces:
+   - which faces are the housing and which rotate;
+   - every bolt pattern, measured from the vendor STEP where one exists (mark any assumed values);
+   - bearing ratings as JOINT `"rating"`.
+   Never mount a structure to a rotor by accident. An early arm did: they bolted to the AK60 rotor.
+   Model the connectors too and declare `CONNECTORS`: where the plug goes on and where the cable runs.
+1b. **Electronics with the mechanics.** If it is powered, declare ELECTRICAL early: battery, connectors, ESCs or drivers,
+   motors, regulators, loads, every wire with its gauge and length. The power budget and ratings it checks often set
+   the battery size, the connector and the wire gauges, and those set the mass and the space the frame must hold. Look
+   at `schematic.png` with the other views. Always, for anything powered:
+   - **Exact electronics.** Every bought electronic part is the real one: a `board()` catalogue part (cells and
+     holders, connectors, USB-C, encoders, boards) or measured from the maker's STEP / datasheet, never a stand-in box.
+     Your own PCBs are designed, not drawn: an outline that fits the enclosure, the real parts on their KiCad
+     footprints, the nets, power in pours sized for the current, signals routed (`occ_services/pcb.py`, declared in
+     `PCBS`), a schematic drawn from the netlist. A board that only carries chips on a slab is not done. Add a part the catalogue
+     lacks to `boards.py`, measured from a vendor or KiCad STEP where one exists; mark it unverified otherwise.
+   - **Internal wiring.** Every wire is routed and modelled: a `route` through the CAD and a `pcad.cable` part along
+     it, out of the plug or pad, along channels and tubes, through grommeted holes, with a service loop across every
+     moving joint (rebuilt per MOTION pose, in FLEX), held down like a real build: zip ties (`pcad.zip_tie`) through
+     slot pairs or round tabs, clips, on each side of every free span. Check there is room for it where it bends
+     and passes. Connectors
+     need room to plug and unplug in the assembly order.
+   - **Controls.** Knobs, switches and buttons are real parts with their real mounting (panel nut, PCB under the
+     panel, the shaft's flat), the knob fitted to the shaft, finger room, and the function stated (turn to dim, press
+     for on/off). Charging ports reach the outside within the plug's reach.
+1c. **Show where each main choice comes from.** For the layout, the drive, the suspension and anything unusual, name
+   the real product that does it that way in `REFERENCES` (shown on the part's card), with the page you read. Never
+   invent a source; a choice with no real precedent says so.
+2. **Layout options.** For anything load-bearing, sketch 2–3 topologies before detailing:
+   - an L or cantilever;
+   - a U-channel;
+   - a closed box that uses actuator housings as structure, held from both sides.
+   Compare them with STRUCTURE (FEA, about 40 s per case). Closed sections on the housing won 17× stiffness on a
+   humanoid lower arm.
+3. **2D first:** layout sheets (`python -m cad_bench.layout_sheets`) and `pcad.rounded_profile` in the plane of
+   motion, then extrude.
+4. **Iterate:** `python -m cad_bench.agent_build prog.py out/ --log=out/rounds.json 2>/dev/null | head -60`. The
+   verdict prints first. This is the quick tier; fix to zero feedback, then run once with `--full` (exit code 3 =
+   quick clean, full not run yet). Before each round, say in one line what you changed and why, in the viewer:
+   `python -m cad_bench.studio_view say out/ "tips hooked inward to meet the photo" --parts finger_left,finger_right`
+   (the person watching sees it while the round builds and can stop you early).
+5. **Every round, look at every view.** The build prints `review_views`: `render.png`, `views_color.png` (six angles,
+   a colour per part), `closeups.png` (each bought part's interface from above and below), `views.png` and
+   `exploded.png`. Check them all for overlaps, plates stacked a hairline
+   apart, ears poking past an outline, odd junctions and mismatched styles. A single iso render hides these; the
+   owner caught several that way. Show the owner more than one angle too.
+6. **Zero feedback is not done.**
+   - Review `render.png` against the brief as a critic: load path, retention, assembly, the job of every feature.
+   - First a **does-it-still-make-sense pass**, against why the thing exists: a gearbox that bolts to a NEMA 17 stays
+     inside the motor's 42 mm square (one twice the motor's width has lost its purpose: a NEMA 17 gearbox came out an
+     80 mm drum); a "compact" or "portable" product is measured against the one people would buy instead; a part
+     built around a bought one (a motor, a battery) uses that part's real model, not a block. If a requirement in the
+     brief forces it out of shape (5 N m from printed gears), say so and size it for what fits, rather than growing it.
+   - Then a **would-it-work pass**, part by part: how does it do its job, as a real one would?
+     - Torque: trace it from the motor to the output; every joint needs a hex, D-flat, key, pin or gear mesh
+       (declare DRIVE). A round bore on a round shaft slips.
+     - Turning parts: does it spin on a bearing or bushing, and what stops it sliding off?
+    - Servo and motor joints: the link is held on BOTH sides of the actuator: the horn or output on one side and a
+      pivot, idler horn or bearing on the far side (a U-bracket, `pcad.sg90_u_bracket` / `sts3215_fork`). A link hung
+      off the horn alone bends the output shaft (the first overnight hexapod).
+    - Limbs and repeated units: mirrored left / right, splayed evenly, every leg the same builder; links shaped for
+      their load (tapered, curved to reach the foot out), not flat strips or sticks; nothing hanging below the body
+      that need not; leads lying along the parts, never drooping in bundles.
+    - End effectors are real mechanisms, at least as good as a known open design: a gripper is parallel jaws on a
+      rail or a linkage (rack and pinion, lead screw, four-bar), with compliant grip surfaces (fin-ray or TPU pads)
+      and a grip force worked out against the payload, not a paddle swinging on a servo horn (the UMI gripper is a
+      good bar: two jaws on one rail, fin-ray fingers).
+     - Contact with the world: does a wheel have a tyre with tread for its surface; does a foot or gripper pad have
+       grip?
+     - Holding: what holds each part (screws, pins, a strap, glue)? Resting against the next part is not held.
+     - Mechanisms: make the actuator the MOTION input and solve the rest from the link lengths; check each link
+       runs along the motion it pushes, and that the actuator is a real model (std_servo, sg90, sts3215), not a box.
+     - Model those parts (pcad: rc_wheel, hex_hub, d_shaft, ball_bearing, hex_nut, socket_head_screw). A plain
+       cylinder standing in for a wheel is not done.
+   - Then do a **looks pass**:
+     - silhouette follows the round parts;
+     - every outside edge broken, one radius family per part (`pcad.edge_break(part, size)` as the part's last step:
+       R0.5–1 small parts, R1.5–3 hand-sized bodies; the full tier's `Looks:` advisory items name every part still saw-cut and
+       every bought part drawn as a bare box: clear them, they are what a first glance sees);
+     - a product palette: one body colour, one dark, one sparing accent; bought parts in their real colours;
+     - pockets shaped along the load path, not punched rectangles;
+     - counterbored screws;
+     - thicker main members.
+     - on a styled shell or a vehicle body (lofted or revolved surfaces): where two bodies meet, add a
+       `blend_fairing(a, b, reach)` part (the second body must run well into the first), or `blend_join(a, b, reach)`
+       for one solid you can hollow and split (a shell: hollow it by the same lofts inset, not by offsetting), then run
+       `python -m cad_bench.surface_quality` on each body: a crease of 1–20° is a kink in every highlight.
+       Render such parts from a mesh finer than 1 mm, or a fairing's edge shows as a lip that is not there.
+     - Anything that balances or stabilises on reaction wheels: declare BALANCE (the gains come from the CAD's
+       own mass properties; run `cad_bench.balance_sim` for the same gains on MuJoCo's contacts). A robot that
+       balances on its own two wheels: `BALANCE = {"rolling": {...}}` (the wheels, the axle, the motor).
+   - The blind A/B: designs that stopped at zero feedback lost 3 of 4.
+6a. **Plain part names.** Name each part as a builder would say it, in full words: `zip_tie_forearm`, `upper_arm`,
+   `jaw_left`, never `tie_fore`, `link_u`, `jaw_a`. The viewer, the BOM, the drawings and the assembly video all
+   show these names.
+6b. **Say what is weakest.** Before you stop, declare `IMPROVE`: the design's weakest points against a better
+   version of this kind of thing, most important first (a basic gripper, a stand-in part, a thin margin). The viewer
+   shows them as "What next" with a button that asks for the change; the person picks what to take further.
+7. **Recreating a real product:**
+   - get the official data first (MJCF/URDF, BOM, datasheets, e.g. Pollen's `microduck_rl`);
+   - gather several photos from different angles (the maker's site and gallery, press photos), crop and zoom each
+     part, and write down every visible feature before modelling: each part's silhouette, two-tone splits, surface
+     texture (ribs, lattice, knurling: real geometry, not a smooth face), screw heads, pins, chamfers, logos (never
+     copy a logo). Model the parts that read first (on a gripper, the fingers) to that list;
+   - put the reference photo in the loop from round 1;
+   - compare proportions every few rounds.
+   Don't design from memory.
+8. **Make it buildable.** Declare `BOM` (what to buy, by part-name glob) and run `python -m cad_bench.fab_pack
+   prog.py out/`: STL per printed part with its quantity, DXF per sheet part with its thickness, the assembly STEP,
+   one BOM. It also catches what a render hides (a mirrored part that came out inside-out).
+
+## Changing a check
+
+A check serves every kind of design at once. Before and after any change to a check, a threshold or the plan
+(`occ_services/check_plan.py`), run `python -m cad_bench.check_matrix run out.json` and
+`python -m cad_bench.check_matrix diff cad_bench/results/check_matrix_baseline.json out.json`: it builds the reference
+designs (the leader arm, the early robot dog, an early arm with known faults, small products) and says which check
+changed on which design. "WORSE" on a design the change was not about means the change is wrong or the design needs a
+declaration; a check that went quiet must be read too (fixed, or blind?). Commit the new baseline with the change.
+
+## What the checks cannot see
+
+- Realism of a part's form for its job, beyond what DRIVE / TRACTION / the wheel and fastening checks cover: a
+  hinge that would bind, a gripper pad with no friction, a seal with no squeeze. Ask how the real one does it.
+- Load paths, retention and intent: what carries each load and through what section, what holds every part in place (a
+  lock, a latch, a thrust face), can it be assembled, does every feature have a job.
+- Likeness and looks: silhouette, proportions, consistent radii, one design language.
+- Unverified vendor data: mark every assumed dimension ASSUMED in the code and say so in the final summary.

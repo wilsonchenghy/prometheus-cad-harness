@@ -1,0 +1,38 @@
+---
+name: prometheus-cad
+description: Design mechanical products and robots in code with the Prometheus CAD harness - a build123d program built and checked for collisions, motion, actuator torque, strength (FEA), bolts, printability / CNC, electronics and looks, shown in the browser where the person draws feedback on the model. Use for any CAD design, mechanism, robot, enclosure, product or 3D-printable part.
+---
+
+# Prometheus CAD
+
+The harness lives in {{REPO}} (a clone of github.com/wilsonchenghy/prometheus-cad-harness). Run everything from there
+with its venv: `cd {{REPO}} && source .venv/bin/activate`.
+
+Read `AGENTS.md` first (working with the person, the rules), then follow `occ_services/agent_instructions.md` (the
+design loop) step by step. `occ_services/ai_prompts_v2.py` documents every declaration a program can make.
+
+## A round
+
+`python -m cad_bench.agent_build prog.py out/ --log=out/rounds.json 2>/dev/null | head -60` (quick tier; `--look` for
+the look in seconds; `--full` before calling it done). Fix every blocking item, or explain in `CHECKS` why it does not
+apply.
+
+## With the person watching
+
+1. `python -m cad_bench.studio_view prog.py out/` opens the viewer, which rebuilds on every save. Open it in their
+   browser.
+2. `python -m cad_bench.studio_view next out/ --wait 540` returns their next note: the text, the marked parts and
+   `images.marked`. Look at the image.
+3. Edit the program, then `python -m cad_bench.studio_view wait out/` for the verdict.
+4. `python -m cad_bench.studio_view done out/ fb_NNNN "what you changed"` closes the note.
+5. `python -m cad_bench.studio_view say out/ "text" --parts a,b` tells them something beside the parts.
+
+## Rules
+
+- Requirements before parts: ask how they make parts, who it is for, the budget. Write `CHOICES` with the part you
+  passed over.
+- Start every design from a blank file. Read the examples in `cad_bench/projects/` for the idiom, never copy their
+  numbers.
+- Real bought parts only: `board()` catalogue parts or the maker's drawing, never a bare box.
+- The first glance: break every outside edge (`pcad.edge_break`), one body colour, one dark, one sparing accent, one
+  or two screw sizes.

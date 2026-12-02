@@ -1,0 +1,53 @@
+{
+ "_": "Reference designs for cad_bench.check_matrix: one row per kind of design the harness must keep serving. Add a design here when it is one the owner calls good; re-run 'run' and commit the baseline with it.",
+ "designs": [
+  {
+   "name": "leader_arm",
+   "prog": "cad_bench/projects/humanoid_arm_7dof.py",
+   "kind": "mechanism",
+   "note": "7-DOF STS3215 leader arm: compact, functional (the owner's benchmark)"
+  },
+  {
+   "name": "robot_dog",
+   "prog": "cad_bench/projects/quadruped_sts.py",
+   "kind": "mechanism",
+   "note": "12-DOF STS3215 dog, the early one (the owner's benchmark)"
+  },
+  {
+   "name": "arm_early",
+   "prog": "cad_bench/generations/proj/ARM7.py",
+   "kind": "mechanism",
+   "note": "an early generated arm: known problems the checks must keep finding"
+  },
+  {
+   "name": "cycloidal_actuator",
+   "prog": "cad_bench/projects/cycloidal_actuator.py",
+   "kind": "mechanism",
+   "note": "14:1 cycloidal drive: machined parts (PROCESS cnc3), gear meshes, FLEX bearings"
+  },
+  {
+   "name": "phone_stand",
+   "prog": "cad_bench/projects/phone_stand.py",
+   "kind": "mvp",
+   "note": "small functional product"
+  },
+  {
+   "name": "glass_bottle",
+   "prog": "cad_bench/projects/glass_bottle.py",
+   "kind": "styled",
+   "note": "revolved form with a thread and a seal"
+  },
+  {
+   "name": "sports_bottle",
+   "prog": "cad_bench/projects/sports_bottle.py",
+   "kind": "styled",
+   "note": "styled product with a hinge and a gasket"
+  },
+  {
+   "name": "cordless_drill",
+   "prog": "cad_bench/projects/cordless_drill/drill.py",
+   "kind": "styled",
+   "note": "styled shell (freeblend: three lofts made one solid by two tangent blends) around a full, checked drive train; full tier clean (the owner's Oct 12 product)"
+  }
+ ]
+}

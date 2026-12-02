@@ -1,0 +1,71 @@
+{
+ "_": "Designs for cad_bench.quality_bench: a fixed set of current (non-archived) designs that build in under ~a minute in the look tier, one row per kind of design. Change the set only together with a new baseline (python -m cad_bench.quality_bench run cad_bench/results/quality_bench_baseline).",
+ "views": [
+  "iso",
+  "front",
+  "right"
+ ],
+ "size": 360,
+ "designs": [
+  {
+   "name": "leader_arm",
+   "prog": "cad_bench/projects/humanoid_arm_7dof.py",
+   "kind": "mechanism",
+   "note": "the owner's benchmark arm: the bar for a printed mechanism"
+  },
+  {
+   "name": "robot_dog",
+   "prog": "cad_bench/projects/quadruped_sts.py",
+   "kind": "mechanism",
+   "note": "12-DOF STS3215 dog"
+  },
+  {
+   "name": "cycloidal_actuator",
+   "prog": "cad_bench/projects/cycloidal_actuator.py",
+   "kind": "mechanism",
+   "note": "machined / turned parts"
+  },
+  {
+   "name": "hexa_racer",
+   "prog": "cad_bench/projects/hexa_racer.py",
+   "kind": "mechanism",
+   "note": "multirotor frame"
+  },
+  {
+   "name": "phone_stand",
+   "prog": "cad_bench/projects/phone_stand.py",
+   "kind": "mvp",
+   "note": "small printed product"
+  },
+  {
+   "name": "led_task_lamp",
+   "prog": "cad_bench/projects/led_task_lamp.py",
+   "kind": "product",
+   "note": "lamp: base, arm, head"
+  },
+  {
+   "name": "chair",
+   "prog": "cad_bench/projects/chair.py",
+   "kind": "product",
+   "note": "wood furniture"
+  },
+  {
+   "name": "sports_bottle",
+   "prog": "cad_bench/projects/sports_bottle.py",
+   "kind": "styled",
+   "note": "moulded product with a hinge"
+  },
+  {
+   "name": "glass_bottle",
+   "prog": "cad_bench/projects/glass_bottle.py",
+   "kind": "styled",
+   "note": "revolved form"
+  },
+  {
+   "name": "teapot",
+   "prog": "cad_bench/projects/teapot/teapot.py",
+   "kind": "styled",
+   "note": "freeform blended shell (~1 min)"
+  }
+ ]
+}

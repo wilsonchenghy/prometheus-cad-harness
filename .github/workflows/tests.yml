@@ -1,0 +1,33 @@
+name: tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgl1 libosmesa6 llvm
+      - run: pip install -r requirements.txt && python -m playwright install --with-deps chromium
+      - run: python -m cad_bench.doctor
+      - run: python -m cad_bench.selftest
+      - run: python -m cad_bench.agent_build cad_bench/projects/phone_stand.py out/stand --look
+  full:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgl1 libosmesa6 llvm
+      - run: pip install -r requirements.txt && python -m playwright install --with-deps chromium
+      - run: MUJOCO_GL=osmesa python -m pytest -q tests

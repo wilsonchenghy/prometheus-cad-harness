@@ -1,0 +1,38 @@
+{
+ "_about": "The gallery (python -m cad_bench.studio_view, or /gallery in any viewer), read on every page load. showcase: the sections shown first, each design with the seconds to its first model on the owner's Mac (Nov 18-19); reference: kept passing every check as the harness changes; names: card names; hide: kept out of the gallery (the files stay in the repository). thumbs: a card's picture from docs/renders when the default pick is wrong. about: a card's description in place of the program's docstring.",
+ "showcase": {},
+ "reference": [
+  "cycloidal_actuator.py",
+  "humanoid_arm_7dof.py",
+  "phone_stand.py",
+  "quadruped_sts.py"
+ ],
+ "names": {
+  "humanoid_arm_7dof.py": "leader arm",
+  "quadruped_sts.py": "robot dog",
+  "balancing_cube/cube.py": "balancing cube",
+  "tendon_hand/finger_drive.py": "tendon hand",
+  "social_wheelbot/ripple.py": "Ripple, social robot",
+  "quadruped_qdd.py": "QDD quadruped",
+  "fpv_quad_5in.py": "FPV drone, 5 inch",
+  "social_wheelbot/tether_frame.py": "Ripple's tether frame",
+  "rc_basher.py": "RC basher",
+  "overnight/generalist_style_gripper.py": "Generalist-style gripper",
+  "overnight/hexapod.py": "Hexapod",
+  "overnight/desk_arm_4dof.py": "4-DoF desk arm",
+  "overnight/balance_bot.py": "Balance bot",
+  "led_task_lamp.py": "LED task lamp",
+  "overnight/fpv_3inch.py": "FPV drone, 3 inch",
+  "overnight/planetary_nema17.py": "NEMA 17 planetary gearbox",
+  "overnight/bt_speaker.py": "Bluetooth speaker",
+  "overnight/macropad.py": "Macropad",
+  "chair.py": "Beech chair",
+  "teapot/teapot.py": "Teapot"
+ },
+ "hide": [],
+ "thumbs": {},
+ "about": {
+  "rc_basher.py": "1/10 off-road RC basher for under $100: laser-cut POM deck, printed double wishbones and shocks, brushed 540, 27 mm clearance.",
+  "overnight/generalist_style_gripper.py": "A one-DoF cobot gripper matched to Generalist AI's photos: two geared single-pivot fingers (V opening, 2-110 mm) on one STS3250 servo, a wrist camera on a bar, yellow claw fingertips swapped with 3 screws."
+ }
+}

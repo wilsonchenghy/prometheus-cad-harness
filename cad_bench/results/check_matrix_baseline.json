@@ -1,0 +1,315 @@
+{
+ "tier": "quick",
+ "designs": {
+  "leader_arm": {
+   "kind": "mechanism",
+   "prog": "cad_bench/projects/humanoid_arm_7dof.py",
+   "wall_s": 92.7,
+   "exit": 3,
+   "ok": true,
+   "error": null,
+   "tier": "quick",
+   "plan": {
+    "intent": [
+     "mechanism"
+    ],
+    "off": {
+     "actuators": "the servos are encoders moved by the operator's hand, not actuators driving a load",
+     "drive": "no motor drives any link; the operator moves each one"
+    },
+    "unchecked": {
+     "electrical": "declare ELECTRICAL: circuit ratings, budget, wire routes",
+     "_": "not run: nothing declared for them. Declare what the design has (a motor: ACTUATORS, DRIVE; a load: STRUCTURE; power: ELECTRICAL)."
+    }
+   },
+   "by_check": {},
+   "feedback": [],
+   "advisory": [],
+   "timings": {
+    "program": 16.41,
+    "mass": 12.17,
+    "export_parts": 0.55,
+    "interference_floating": 0.38,
+    "motion": 50.98,
+    "joints": 2.1,
+    "screw_access": 0.09,
+    "feature_audit": 0.0,
+    "export_model_and_report": 6.54
+   }
+  },
+  "robot_dog": {
+   "kind": "mechanism",
+   "prog": "cad_bench/projects/quadruped_sts.py",
+   "wall_s": 276.5,
+   "exit": 3,
+   "ok": true,
+   "error": null,
+   "tier": "quick",
+   "plan": {
+    "intent": [
+     "mechanism"
+    ]
+   },
+   "by_check": {},
+   "feedback": [],
+   "advisory": [],
+   "timings": {
+    "program": 18.4,
+    "mass": 22.05,
+    "export_parts": 2.47,
+    "interference_floating": 2.19,
+    "motion": 219.29,
+    "joints": 1.99,
+    "screw_access": 0.04,
+    "feature_audit": 0.0,
+    "export_model_and_report": 7.07
+   }
+  },
+  "arm_early": {
+   "kind": "mechanism",
+   "prog": "cad_bench/generations/proj/ARM7.py",
+   "wall_s": 41.1,
+   "exit": 2,
+   "ok": true,
+   "error": null,
+   "tier": "quick",
+   "plan": {
+    "intent": [
+     "mechanism"
+    ],
+    "unchecked": {
+     "motion": "declare MOTION: MOTION poses: collisions, near misses, gears, linkages",
+     "joint_torque": "declare TORQUE_LIMIT: joint torque against TORQUE_LIMIT",
+     "actuators": "declare ACTUATORS: actuator torque / speed margins",
+     "drive": "declare DRIVE: DRIVE torque paths",
+     "structure": "declare STRUCTURE: FEA per load case",
+     "electrical": "declare ELECTRICAL: circuit ratings, budget, wire routes",
+     "_": "not run: nothing declared for them. Declare what the design has (a motor: ACTUATORS, DRIVE; a load: STRUCTURE; power: ELECTRICAL)."
+    }
+   },
+   "by_check": {
+    "floating": {
+     "level": "block",
+     "n": 1
+    },
+    "joints": {
+     "level": "block",
+     "n": 5
+    },
+    "stacked_faces": {
+     "level": "block",
+     "n": 1
+    },
+    "fastening": {
+     "level": "block",
+     "n": 17
+    }
+   },
+   "feedback": [
+    "Floating parts: 'base', 'cap_2', 'cap_3', 'cap_4', 'cap_5', 'elbow', 'servo_1', 'servo_2', 'servo_3', 'servo_4', 'servo_5', 'shoulder', 'turret', 'upper_arm' do not touch the rest of the assembly (nothing within 0.5 mm). Add the support/pin/boss they sit on, or move them into contact.",
+    "[3 alike] Motion collision: rotating 'shoulder' through -60..60 deg, 'shoulder' hits 'cap_2' at 20 deg (37.32 mm3 overlap). It is clear up to 16.6 deg: narrow the range to that if the mechanism really stops there, otherwise Add clearance/chamfers or move the part so the mechanism can move. The same for: rotating 'elbow' through -90..90 deg, 'elbow' hits 'cap_4' at 20 deg (37.32 mm3 overlap); rotating 'gripper_body' through -60..60 deg, 'gripper_body' hits 'cap_6' at 20 deg (37.32 mm3 overlap).",
+    "Near miss: rotating/sliding 'upper_arm', 'upper_arm' passes 0 mm from 'servo_3' at 10 deg. A printed part needs >= 0.3 mm to pass without rubbing (layer lines, elephant's foot, sag): open the gap there.",
+    "Near miss: rotating/sliding 'forearm', 'forearm' passes 0 mm from 'servo_5' at 10 deg. A printed part needs >= 0.3 mm to pass without rubbing (layer lines, elephant's foot, sag): open the gap there.",
+    "Form: 'gripper_body' and 'cap_7' have flat faces 0.91 mm apart over 868 mm2 near (-0.0, 22.3, 382.0): in every view they read as one doubled plate or as parts overlapping, though they do not touch. Make the split deliberate (a >= 3 mm reveal, a step, a chamfer or clearly different outlines) or let them seat on each other.",
+    "[17 alike] Fastening: 'base' is not fastened to anything: it only rests against ['servo_1']. Screw, bolt, pin or strap it (model the fastener: a part named screw_/bolt_/pin_/...), or declare how it is held in JOINS = [['base', 'servo_1', 'glue | press fit | snap-fit | screw thread | bayonet | weld | ball link']]. The same for: 'upper_arm' is not fastened to anything: it only rests against ['cap_4', 'servo_4']; 'elbow' is not fastened to anything: it only rests against ['cap_5', 'servo_4', 'servo_5']; 'forearm' is not fastened to anything: it only rests against ['cap_6', 'servo_6']; 'gripper_body' is not fastened to anything: it only rests against ['cap_7', 'servo_6', 'servo_7']; 'pinion' is not fastened to anything: it only rests against ['jaw_left', 'jaw_right', 'servo_7']; 'jaw_left' is not fastened to anything: it only rests against ['pinion']; 'jaw_right' is not fastened to anything: it only rests against ['pinion']; 'servo_1' is not fastened to anything: it only rests against ['base']; 'servo_4' is not fastened to anything: it only rests against ['cap_4', 'elbow', 'upper_arm']; 'servo_5' is not fastened to anything: it only rests against ['cap_5', 'elbow']; 'servo_6' is not fastened to anything: it only rests against ['cap_6', 'forearm', 'gripper_body']; 'servo_7' is not fastened to anything: it only rests against ['cap_7', 'gripper_body', 'pinion']; 'cap_4' is not fastened to anything: it only rests against ['servo_4', 'upper_arm']; 'cap_5' is not fastened to anything: it only rests against ['elbow', 'servo_5']; 'cap_6' is not fastened to anything: it only rests against ['forearm', 'servo_6']; 'cap_7' is not fastened to anything: it only rests against ['gripper_body', 'servo_7']."
+   ],
+   "advisory": [],
+   "timings": {
+    "program": 8.65,
+    "mass": 7.63,
+    "export_parts": 0.19,
+    "interference_floating": 0.47,
+    "motion": 12.15,
+    "joints": 4.87,
+    "screw_access": 0.05,
+    "feature_audit": 0.0,
+    "export_model_and_report": 3.84
+   }
+  },
+  "cycloidal_actuator": {
+   "kind": "mechanism",
+   "prog": "cad_bench/projects/cycloidal_actuator.py",
+   "wall_s": 176.8,
+   "exit": 3,
+   "ok": true,
+   "error": null,
+   "tier": "quick",
+   "plan": {
+    "intent": [
+     "mechanism"
+    ],
+    "unchecked": {
+     "joint_torque": "declare TORQUE_LIMIT: joint torque against TORQUE_LIMIT",
+     "actuators": "declare ACTUATORS: actuator torque / speed margins",
+     "structure": "declare STRUCTURE: FEA per load case",
+     "electrical": "declare ELECTRICAL: circuit ratings, budget, wire routes",
+     "_": "not run: nothing declared for them. Declare what the design has (a motor: ACTUATORS, DRIVE; a load: STRUCTURE; power: ELECTRICAL)."
+    }
+   },
+   "by_check": {},
+   "feedback": [],
+   "advisory": [],
+   "timings": {
+    "program": 29.97,
+    "mass": 20.39,
+    "export_parts": 9.6,
+    "interference_floating": 3.67,
+    "motion": 89.96,
+    "joints": 4.53,
+    "screw_access": 0.01,
+    "feature_audit": 0.0,
+    "export_model_and_report": 12.17
+   }
+  },
+  "phone_stand": {
+   "kind": "mvp",
+   "prog": "cad_bench/projects/phone_stand.py",
+   "wall_s": 13.8,
+   "exit": 3,
+   "ok": true,
+   "error": null,
+   "tier": "quick",
+   "plan": {
+    "intent": [
+     "mechanism"
+    ],
+    "unchecked": {
+     "joints": "declare JOINTS: JOINTS swept over their range",
+     "joint_torque": "declare JOINTS + TORQUE_LIMIT: joint torque against TORQUE_LIMIT",
+     "actuators": "declare ACTUATORS: actuator torque / speed margins",
+     "drive": "declare DRIVE: DRIVE torque paths",
+     "structure": "declare STRUCTURE: FEA per load case",
+     "electrical": "declare ELECTRICAL: circuit ratings, budget, wire routes",
+     "_": "not run: nothing declared for them. Declare what the design has (a motor: ACTUATORS, DRIVE; a load: STRUCTURE; power: ELECTRICAL)."
+    }
+   },
+   "by_check": {},
+   "feedback": [],
+   "advisory": [],
+   "timings": {
+    "program": 3.92,
+    "mass": 1.18,
+    "export_parts": 0.04,
+    "interference_floating": 0.39,
+    "motion": 5.32,
+    "joints": 0.0,
+    "screw_access": 0.0,
+    "feature_audit": 0.0,
+    "export_model_and_report": 0.49
+   }
+  },
+  "glass_bottle": {
+   "kind": "styled",
+   "prog": "cad_bench/projects/glass_bottle.py",
+   "wall_s": 16.9,
+   "exit": 3,
+   "ok": true,
+   "error": null,
+   "tier": "quick",
+   "plan": {
+    "intent": [
+     "mechanism"
+    ],
+    "unchecked": {
+     "joints": "declare JOINTS: JOINTS swept over their range",
+     "joint_torque": "declare JOINTS + TORQUE_LIMIT: joint torque against TORQUE_LIMIT",
+     "actuators": "declare ACTUATORS: actuator torque / speed margins",
+     "drive": "declare DRIVE: DRIVE torque paths",
+     "structure": "declare STRUCTURE: FEA per load case",
+     "electrical": "declare ELECTRICAL: circuit ratings, budget, wire routes",
+     "_": "not run: nothing declared for them. Declare what the design has (a motor: ACTUATORS, DRIVE; a load: STRUCTURE; power: ELECTRICAL)."
+    }
+   },
+   "by_check": {},
+   "feedback": [],
+   "advisory": [],
+   "timings": {
+    "program": 6.43,
+    "mass": 1.73,
+    "export_parts": 0.66,
+    "interference_floating": 0.36,
+    "motion": 4.07,
+    "joints": 0.0,
+    "screw_access": 0.0,
+    "feature_audit": 0.0,
+    "export_model_and_report": 0.81
+   }
+  },
+  "sports_bottle": {
+   "kind": "styled",
+   "prog": "cad_bench/projects/sports_bottle.py",
+   "wall_s": 34.6,
+   "exit": 3,
+   "ok": true,
+   "error": null,
+   "tier": "quick",
+   "plan": {
+    "intent": [
+     "mechanism"
+    ],
+    "unchecked": {
+     "joint_torque": "declare TORQUE_LIMIT: joint torque against TORQUE_LIMIT",
+     "actuators": "declare ACTUATORS: actuator torque / speed margins",
+     "drive": "declare DRIVE: DRIVE torque paths",
+     "structure": "declare STRUCTURE: FEA per load case",
+     "electrical": "declare ELECTRICAL: circuit ratings, budget, wire routes",
+     "_": "not run: nothing declared for them. Declare what the design has (a motor: ACTUATORS, DRIVE; a load: STRUCTURE; power: ELECTRICAL)."
+    }
+   },
+   "by_check": {},
+   "feedback": [],
+   "advisory": [],
+   "timings": {
+    "program": 8.36,
+    "mass": 2.88,
+    "export_parts": 0.0,
+    "interference_floating": 2.46,
+    "motion": 15.68,
+    "joints": 0.05,
+    "screw_access": 0.0,
+    "feature_audit": 0.0,
+    "export_model_and_report": 2.07
+   }
+  },
+  "cordless_drill": {
+   "kind": "styled",
+   "prog": "cad_bench/projects/cordless_drill/drill.py",
+   "wall_s": 140.5,
+   "exit": 3,
+   "ok": true,
+   "error": null,
+   "tier": "quick",
+   "plan": {
+    "intent": [
+     "mechanism"
+    ],
+    "advisory": {
+     "edge_breaks": "advisory by default (a looks measure)",
+     "stand_ins": "advisory by default (a looks measure)",
+     "ledges": "advisory by default (a looks measure)"
+    },
+    "unchecked": {
+     "joints": "declare JOINTS: JOINTS swept over their range",
+     "joint_torque": "declare JOINTS + TORQUE_LIMIT: joint torque against TORQUE_LIMIT",
+     "actuators": "declare ACTUATORS: actuator torque / speed margins",
+     "_": "not run: nothing declared for them. Declare what the design has (a motor: ACTUATORS, DRIVE; a load: STRUCTURE; power: ELECTRICAL)."
+    }
+   },
+   "by_check": {},
+   "feedback": [],
+   "advisory": [],
+   "timings": {
+    "program": 49.5,
+    "mass": 38.26,
+    "export_parts": 0.0,
+    "interference_floating": 32.79,
+    "motion": 73.81,
+    "joints": 0.01,
+    "screw_access": 0.0,
+    "feature_audit": 0.0,
+    "checks_wall": 50.86,
+    "export_model_and_report": 0.0
+   }
+  }
+ }
+}

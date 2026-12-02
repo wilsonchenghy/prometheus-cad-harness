@@ -1,0 +1,26 @@
+# Prometheus CAD harness: everything in one resolve (python3 -m venv .venv && .venv/bin/pip install -r requirements.txt)
+build123d==0.13.0          # the CAD kernel (OpenCASCADE); 0.11 breaks freeblend.united
+cadquery-ocp==8.0.1.1.0    
+typing_extensions==4.16.0  # build123d 0.13 needs >=4.16
+numpy==2.3.2               
+scipy==1.16.1              
+shapely>=2                 
+trimesh==4.5.3             
+manifold3d>=3.0            # fast mesh checks (interference, gaps, motion sweeps)
+rtree==1.4.1               # the CNC / print check
+scikit-image==0.26.0       # sdfloft section outlines
+scikit-fem==12.0.2         # STRUCTURE (FEA)
+pyamg==5.3.0               # its fast solver
+pypardiso; platform_machine == "x86_64" or platform_machine == "AMD64"   # optional, 4-5x faster FEA on x86
+networkx==3.5              
+pillow==13.0.0             
+opencv-python-headless==5.0.0.93 # image checks (silhouette)
+psutil>=5.9                
+requests==2.32.5           
+pypdf>=4                   
+schemdraw==0.23            
+mujoco==3.14.0             # MOTION export / sims
+mitsuba>=3.5               # path-traced studio renders
+pyoidn==2.5.0.1            # their denoiser
+playwright>=1.40           # SVG -> PNG for drawings, viewer screenshots: `python -m playwright install chromium` once
+pytest>=8                  

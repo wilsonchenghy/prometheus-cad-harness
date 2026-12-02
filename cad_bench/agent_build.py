@@ -1,0 +1,633 @@
+"""
+One-command build + checks for an agent designing through the harness (what Studio does, without the LLM loop).
+
+    python -m cad_bench.agent_build program.py out_dir [--full] [--drawings] [--no-render] [--log=rounds.json] [--view | --no-view]
+    (the viewer opens by default, --no-view off; --view: the round shown in the browser viewer, cad_bench.studio_view: one tab per out_dir, reused; feedback drawn
+    there is read with python -m cad_bench.studio_view next out_dir)
+    python -m cad_bench.agent_build program.py out_dir --look [--ref=photo.png] [--size=420] [--views=iso,front,...]
+    [--hide=shell,cover] (leave out parts that cover what you are judging)
+    (--views names: iso front right back left top, or directions "x,y,z;x,y,z")
+
+LOOK TIER (--look): iterate the LOOK first, check once it fits. It runs the program in-process with STUDIO_LOOK=1 and
+NO checks (no runner, mass, interference, MOTION, joints or PBR render), shades every part from ``parts`` (or
+``result``) in a few views with subd.look and writes out_dir/look.png, the reference photo (--ref) at its left at the
+same height: seconds to a minute a round, against tens of minutes for the quick tier. A program can honour
+STUDIO_LOOK to skip what only the checks need (substructures, posts, hinges, servos, linkages: see
+iron_mk/arm_mk7.py, hand_mk7.py). Spam look rounds against the reference until the design reads right, THEN run the
+quick tier (and --full before done). Exit code 4: looked at, nothing checked.
+
+Two tiers. By default a round runs the QUICK tier: build, mass, interference, MOTION, joints (capped sweep), stance,
+bolts, CNC/print, form checks, renders; it skips the slow whole-model audits (feature audit, screw access, STRUCTURE
+FEA), which roughly halves a round. --full runs everything: do it once the quick tier is clean, and before calling a
+design done (exit code 3 = quick tier clean, full tier not run yet).
+
+Builds the program in the sandboxed runner, then prints a JSON summary:
+  ok / error, the check feedback (the same list Studio sends back to the model: interference, joints, MOTION, screw
+  access, floating parts, one solid per part, feature audit, rounding...), per-part form notes (near-flush steps,
+  radius families, seam lines), phase timings,
+and writes out_dir/render.png (colour render) plus, with --drawings, a dimensioned sheet per unique printed part
+and the assembly sheets (out_dir/drawings/, drawings.pdf). --no-render skips the render (checks only: ~10x faster per
+round). stdout carries only the JSON (library noise goes to stderr). Exit code 0 only when the build is ok and the
+feedback list is empty.
+
+To design a part next to a joint, draw it in 2D first: python -m cad_bench.layout_sheets program.py out_dir
+[--joint NAME] [--slab d0,d1] [--outline "u,v u,v ..."] writes a sheet per joint (what it sweeps, what stays) and checks a
+proposed outline against it (occ_services/layout2d.py; extrude the outline with pcad.rounded_profile).
+
+EVERY ROUND, LOOK AT EVERY VIEW in "review_views": render.png (colour iso), views_color.png (six angles, every part its
+own colour: seams and overlaps stand out), views.png (the same six in grey) and exploded.png. Overlaps, parts stacked a hairline apart, ears poking past an outline, odd
+junctions and mismatched styles hide from a single iso render; the owner caught several that way. The harness also
+flags flat faces of two designed parts 0.5-3 mm apart ("Form: ... read as one doubled plate").
+
+ZERO FEEDBACK IS NOT DONE. The checks cannot see load paths, retention or intent: before stopping, review render.png
+(and the drawings) against the brief as the app's critic does (occ_services/studio.py CRITIC_SYSTEM): what carries
+each load and through what section, what holds every part in place (a lock, a latch, a thrust face), can it be
+assembled, does every feature have a job. Fix what that finds and build again. In a blind A/B (docs/CAD_RESEARCH.md)
+agent designs that stopped at zero feedback lost 3 of 4 briefs to the app loop, whose critic rounds caught exactly
+these (a pan turret hanging on the servo spline, a phone stand held by one detent).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "occ_services"))
+try:                                                      # (build123d imports scikit-learn eagerly: ~0.5-1 s)
+    from fastimport import lazy_sklearn                   # (not via occ_services: its __init__ prints)
+    lazy_sklearn()
+except Exception:                                         # noqa: BLE001
+    pass
+
+import contextlib  # noqa: E402
+import time  # noqa: E402
+
+def _quiet_package() -> None:
+    """import the occ_services package with stdout sent to stderr (its import-time prints - an LLM client warning -
+    must stay off the JSON on stdout)"""
+    if "occ_services" not in sys.modules:
+        with contextlib.redirect_stdout(sys.stderr):
+            import occ_services  # noqa: F401
+
+
+class _LazyStudio:
+    """occ_services.studio, imported on first use: a command handed to a warm worker (_warm_cli) never pays for it"""
+    def __getattr__(self, name):
+        global studio
+        with contextlib.redirect_stdout(sys.stderr):    # import-time prints (e.g. an LLM client warning) stay off stdout
+            from occ_services import studio as _s
+        studio = _s
+        return getattr(_s, name)
+
+
+studio = _LazyStudio()
+
+
+def summarize(res: dict, summary: dict, plan=None, code: str = "") -> dict:
+    """The per-round verdict both loops read (this CLI and the app's agent mode): feedback first, then the numbers."""
+    _quiet_package()
+    from occ_services import check_plan
+    plan = plan or check_plan.plan_for("")              # no plan: every check blocks
+    sp = check_plan.split(res, plan, studio.check_feedback)
+    summary["feedback"] = sp["feedback"]                # what blocks, under the program's INTENT / CHECKS
+    if sp["advisory"]:
+        summary["advisory"] = sp["advisory"]            # raised, shown, not blocking for this intent
+    summary["by_check"] = sp["by_check"]                # which check raised how many (cad_bench.check_matrix reads it)
+    if res.get("placeholders"):                         # stand-ins left: checked, but not the real part yet
+        summary["placeholders"] = res["placeholders"]
+    if res.get("references"):                           # the real products the choices follow
+        summary["references"] = res["references"]
+    imp = list(res.get("improve") or [])                # what to improve next: the design's IMPROVE, then stand-ins left
+    for n, why in (res.get("placeholders") or {}).items():
+        imp.append({"what": f"Replace the stand-in '{n}' with the real part", "why": str(why), "parts": [n]})
+    if imp:
+        summary["improve"] = imp
+    summary["plan"] = plan.describe()
+    if code:                                            # checks that did not run: nothing declared for them
+        un = plan.unchecked(code)                       # "zero feedback" covers only what was declared
+        if un:
+            summary["plan"]["unchecked"] = {**un, "_": "not run: nothing declared for them. Declare what the design "
+                                                       "has (a motor: ACTUATORS, DRIVE; a load: STRUCTURE; power: ELECTRICAL)."}
+    studio.check_feedback(res)                          # (sets res["imported_notes"])
+    if res.get("imported_notes"):                       # findings only among the owner's imported parts (IMPORTED)
+        summary["imported_notes"] = res["imported_notes"]
+    summary["parts"] = [{k: p.get(k) for k in ("name", "bbox", "solids", "seams", "scoops") if k != "scoops" or p.get(k)}
+                        for p in res.get("parts") or []]
+    summary["purchased"] = res.get("purchased")
+    if res.get("mass"):                                  # balance / CG / inertia (MASSES, DENSITY in the program)
+        summary["mass"] = {k: v for k, v in res["mass"].items() if k != "parts"}
+    if res.get("balance"):                               # BALANCE: per mode the plant, the catch, the margins, the gains
+        summary["balance"] = res["balance"]
+    if res.get("check_seconds"):                        # seconds per check step (occ_runner._CHECK_STEPS)
+        summary["check_seconds"] = {k: v for k, v in sorted(res["check_seconds"].items(), key=lambda kv: -kv[1]) if v >= 0.5}
+    if res.get("check_graph"):                          # the check engine: which checks ran, which were replayed
+        cg = res["check_graph"]                         # (nothing they read changed), its wall / CPU seconds
+        summary["check_graph"] = {"wall_s": cg.get("wall_s"), "cpu_s": cg.get("cpu_s"), "ran": len(cg.get("ran") or []),
+                                  "replayed": len(cg.get("cached") or []),
+                                  **{k: cg[k] for k in ("not_stored", "stalled", "undeclared") if cg.get(k)}}
+    if res.get("mesh_cache"):                           # poses that reused a placed mesh (speed, not a check)
+        summary["mesh_cache"] = res["mesh_cache"]
+    if res.get("incr_cache"):                           # booleans / meshes reused from earlier builds (speed)
+        summary["incr_cache"] = res["incr_cache"]
+    if res.get("reactive"):                             # a watch session's program run: statements re-run / reused
+        summary["reactive"] = res["reactive"]
+    if res.get("warm_fallback"):                        # the warm build crashed; this result is the cold one's
+        summary["warm_fallback"] = True
+    if res.get("joint_torque"):
+        summary["joint_torque"] = res["joint_torque"]
+    if res.get("motion"):                               # every MOTION pose checked: value, builds, interference
+        summary["motion"] = [{k: m[k] for k in ("param", "value", "ok", "a", "b", "volume", "min_gap", "stop", "outputs",
+                                                "gears", "unchecked", "snap", "support", "error") if k in m}
+                             for m in res["motion"] if isinstance(m, dict)]
+    if res.get("stance"):                               # leg joint torques per stance case (STANCE), worst per joint
+        summary["stance"] = {k: v for k, v in res["stance"].items() if k in ("worst", "factor", "limits", "error")}
+    if res.get("actuators"):                            # each MOTION parameter's actuator: ratio, need vs stall, speed
+        summary["actuators"] = res["actuators"]
+    if res.get("require"):                              # functional requirements: values per pose, pass/fail
+        summary["require"] = res["require"]
+    if res.get("tendons"):                              # tendon drives: loops, sheaths, coupling matrix, tensions
+        summary["tendons"] = res["tendons"]
+    if res.get("function"):                             # drive paths, wheels, traction
+        summary["function"] = res["function"]
+    if res.get("boards"):                               # catalogue electronics: ports, views, mounting, removal
+        summary["boards"] = [{k: v for k, v in b.items() if k != "ports"} for b in res["boards"]]
+    if res.get("thermal"):
+        summary["thermal"] = res["thermal"]
+    if res.get("play"):                                 # free-play budget per output
+        summary["play"] = res["play"]
+    if res.get("cnc"):                                  # machined parts: setups, undercuts, sharp inside corners
+        summary["cnc"] = {n: ({k: r[k] for k in ("setups", "unreachable", "sharp_corners")} if isinstance(r, dict) and "setups" in r else r)
+                          for n, r in res["cnc"].items()}
+    if res.get("joint_loads"):
+        summary["joint_loads"] = res["joint_loads"]
+    if res.get("bolts"):
+        summary["bolts"] = res["bolts"]
+    if res.get("electrical"):                           # circuit: battery budget, wire currents, route checks
+        summary["electrical"] = {k: v for k, v in res["electrical"].items() if k not in ("graph", "loads")}
+    if res.get("structure"):                            # FEA per load case: peak stress, margin, deflection
+        summary["structure"] = res["structure"]
+    if res.get("support"):                              # standing robot: CG margin inside the feet (modelled pose)
+        summary["support"] = res["support"]
+    if res.get("bed_fit"):                              # printed parts that need the diagonal, or do not fit at all
+        summary["bed_fit"] = res["bed_fit"]
+    if res.get("motion_load"):
+        summary["motion_load"] = [{k: v for k, v in r.items() if k != "loads"} | {"loads": [x["load"] for x in r["loads"]]}
+                                  | ({"outputs": [x.get("outputs") for x in r["loads"]]} if any("outputs" in x for x in r["loads"]) else {})
+                                  for r in res["motion_load"]]
+    if res.get("joints"):                               # each joint: ok, range swept, clear-to on a collision
+        summary["joints"] = [{k: j.get(k) for k in ("joint", "range", "ok", "angle", "clear_to", "with", "samples", "min_clearance",
+                                                    "fine_partial", "error") if j.get(k) is not None}
+                             for j in res["joints"]]
+    return summary
+
+
+def main(prog: str, out: str, drawings: bool = False, render: bool = True, log: str = None, quick: bool = False,
+         view: bool = False) -> int:
+    if view:                                            # --view: the browser viewer on out/ (one per folder, reused)
+        from cad_bench import studio_view
+        print(f"viewer: {studio_view.round_started(prog, out, 'quick' if quick else 'full')}", file=sys.stderr, flush=True)
+    t_wall = time.time()
+    if view:
+        _watch_stop(out, t_wall)
+    got = {}
+    summary, rc = run_round(prog, out, drawings, render, quick, on_built=lambda res, _s: got.update(colors=res.get("colors"), materials=res.get("materials"), process=res.get("process"),
+                                                                                     placeholders=res.get("placeholders"), references=res.get("references")))
+    if view:                                            # --view: the round as a version in the browser viewer
+        from cad_bench import studio_view
+        try:
+            summary["viewer_version"] = studio_view.publish(out, prog, summary, since=t_wall,
+                                                            **({} if rc == 1 else {"colors": got.get("colors"), "materials": got.get("materials"),
+                                                                                       "process": got.get("process"),
+                                                                                       "placeholders": got.get("placeholders"),
+                                                                                       "references": got.get("references")}))
+        except Exception as e:
+            summary["viewer_error"] = f"{type(e).__name__}: {e}"
+    if rc == 1:
+        print(json.dumps(summary, indent=1))
+        _log(log, summary, t_wall, failed=True)            # a failed round is a round too
+        return 1
+    print(json.dumps(summary, indent=1, default=str))
+    _log(log, summary, t_wall)
+    return rc
+
+
+def _watch_stop(out: str, since: float) -> None:
+    """the person pressed Stop in the viewer during this round: end it at once (exit 5) so the agent reads their
+    feedback instead of finishing a round they no longer want"""
+    import threading
+    f = Path(out) / "stop.request"
+    def poll():
+        while True:
+            time.sleep(0.5)
+            try:
+                if float(f.read_text()) >= since:
+                    print(json.dumps({"ok": False, "stopped": True, "next": "The person stopped this round in the "
+                                      "viewer. Read their feedback: python -m cad_bench.studio_view next " + str(out)}),
+                          flush=True)
+                    os._exit(5)
+            except (OSError, ValueError):
+                pass
+    threading.Thread(target=poll, daemon=True).start()
+
+
+def view_default(argv) -> bool:
+    """the browser viewer opens on every build unless --no-view, PROMETHEUS_NO_VIEW=1, or a test / CI run: the person
+    sees the design without asking for it (--view still forces it on)"""
+    if "--view" in argv:
+        return True
+    return "--no-view" not in argv and not any(os.getenv(k) for k in ("PROMETHEUS_NO_VIEW", "CI", "PYTEST_CURRENT_TEST"))
+
+
+COPY_SHARE = 0.3                 # a new program sharing this share of its lines with a design was copied from it
+
+
+def copied_from(prog: str):
+    """(design, share) when a NEW program (not a design in cad_bench/projects, nor a gallery copy of one) shares
+    COPY_SHARE of its meaningful lines (code over 25 characters, not comments) with an existing design: it was started
+    from that design, and carries its numbers, layout and REQUIRE, written for another brief. None otherwise."""
+    import subprocess
+    projects = Path(__file__).resolve().parent / "projects"
+    pp = Path(prog).resolve()
+    try:                                                # (a viewer version's program.py: judge the file it came from)
+        pp = Path(json.loads((pp.parent / "meta.json").read_text())["program"]).resolve()
+    except Exception:
+        pass
+    try:
+        tracked = set(subprocess.run(["git", "ls-files", "--", "."], cwd=projects, capture_output=True, text=True,
+                                     timeout=20).stdout.split())
+    except Exception:
+        return None
+    if any(Path(t).name == pp.name for t in tracked):  # (an existing design, or a gallery copy of one)
+        return None
+    norm = lambda t: {ln.strip() for ln in t.splitlines() if len(ln.strip()) > 25 and not ln.strip().startswith("#")}
+    mine = norm(pp.read_text(errors="replace"))
+    if len(mine) < 40:
+        return None
+    best = None
+    for t in tracked:
+        f = projects / t
+        if not t.endswith(".py") or f.resolve() == pp:
+            continue
+        share = len(mine & norm(f.read_text(errors="replace"))) / len(mine)
+        if share >= COPY_SHARE and (best is None or share > best[1]):
+            best = (t, round(share, 2))
+    return best
+
+
+def run_round(prog: str, out: str, drawings: bool = False, render: bool = True, quick: bool = False,
+              job_extra: dict = None, on_built=None):
+    """one build round: (summary, exit code) as main prints and returns them. job_extra: more runner job keys
+    (the watch mode's events_path); on_built(res, summary): called when the checks are done, before the renders."""
+    _quiet_package()
+    out_p = Path(out)
+    out_p.mkdir(parents=True, exist_ok=True)
+    code = Path(prog).read_text()
+    from occ_services import check_plan
+    plan = check_plan.plan_for(code)                    # INTENT / CHECKS: which checks block, advise or do not run
+    res = asyncio.run(studio.build(code, out_p, quick=quick, flags={**plan.job_flags(), **(job_extra or {})}))
+    summary = {"ok": bool(res.get("ok")), "tier": "quick" if quick else "full", "error": res.get("error"),
+               "timings": res.get("timings")}
+    if not res.get("ok"):
+        summary["traceback"] = (res.get("traceback") or "")[-2500:]
+        return summary, 1
+    summarize(res, summary, plan, code)
+    if on_built is not None:
+        on_built(res, summary)
+    t = time.time()
+    if render:
+        try:
+            with contextlib.redirect_stdout(sys.stderr):
+                renders = studio.render_outputs(out_p, Path(prog).stem, res.get("parts"), res.get("purchased"), res.get("colors"),
+                                               explode=res.get("explode"))
+            summary["render"] = str(out_p / "render.png") if (out_p / "render.png").exists() else renders
+            # look at EVERY view each round: overlaps, stacked plates, ears and gaps hide from a single iso render
+            studio.schematic_png(res, out_p, Path(prog).stem)
+            summary["review_views"] = [str(out_p / f) for f in ("render.png", "views_color.png", "closeups.png", "views.png",
+                                                                "exploded.png", "schematic.png")
+                                       if (out_p / f).exists()]
+        except Exception as e:
+            summary["render_error"] = str(e)
+        summary["timings"]["render"] = round(time.time() - t, 1)
+    if drawings:
+        t = time.time()
+        try:
+            from cad_bench.drawing_set import build_set
+            with contextlib.redirect_stdout(sys.stderr):
+                idx = build_set(prog, out_p / "drawings", Path(prog).stem)
+            summary["drawings"] = idx.get("pdf")
+            summary["form_notes"] = {s["name"]: s["form"] for s in idx["sheets"] if s.get("kind") == "part" and s.get("form")}
+        except Exception as e:
+            summary["drawings_error"] = str(e)
+        summary["timings"]["drawings"] = round(time.time() - t, 1)
+    cf = copied_from(prog)
+    if cf:                                              # (agent_instructions 00b: every new design starts fresh)
+        summary["feedback"] = [f"Copied design: {int(cf[1] * 100)} % of this program's lines are cad_bench/projects/{cf[0]}'s. "
+                               f"A new design starts fresh from its own brief: that design's numbers, layout, REQUIRE and spec "
+                               f"header were written for another brief and still pass the checks. Rewrite it from a blank "
+                               f"file using the library (pcad, boards, occ_services) only."] + list(summary["feedback"])
+        summary.setdefault("by_check", {})["copied_design"] = {"level": "block", "n": 1}
+    if quick and not summary["feedback"]:
+        summary["next"] = ("quick checks clean; the feature audit, screw access, FEA and the full joint sweep did not run: "
+                           "build once more with --full before calling it done")
+    if not summary["feedback"] and not summary.get("improve"):
+        summary["next"] = (summary.get("next", "") + " Before you stop, list the design's weakest points in IMPROVE = "
+                           "[{\"what\", \"why\", \"parts\"}] (shown in the viewer as what to do next): what a "
+                           "better version of this kind of thing has that this one lacks.").strip()
+    if not summary["feedback"] and summary.get("placeholders"):
+        ph = summary["placeholders"]
+        summary["next"] = (summary.get("next", "") + f" Not finished: {len(ph)} placeholder part(s) still stand in for "
+                           f"the real one ({', '.join(list(ph)[:6])}{'...' if len(ph) > 6 else ''}): model each from the "
+                           f"maker's drawing or STEP (or measure it), then drop it from PLACEHOLDER.").strip()
+    if not summary["feedback"]:
+        summary["next_tools"] = plan.next_tools()       # what this intent calls for beyond the checks
+    first = ("ok", "tier", "error", "plan", "feedback", "advisory", "by_check", "next", "next_tools", "review_views", "traceback")          # the verdict before the long per-pose data
+    summary = {**{k: summary[k] for k in first if k in summary}, **{k: v for k, v in summary.items() if k not in first}}
+    return summary, (2 if summary["feedback"] else (3 if quick else 0))
+
+
+LOOK_DIRS = {"iso": (1.0, -1.0, 0.7), "front": (0.0, -1.0, 0.1), "right": (1.0, 0.0, 0.1), "back": (0.0, 1.0, 0.1),
+             "left": (-1.0, 0.0, 0.1), "top": (0.0, -0.05, 1.0)}
+
+
+def look(prog: str, out: str, ref: str = None, size: int = 420, views=("iso", "front", "right", "back", "left"),
+         hide=()) -> int:
+    """the --look tier: the program's parts shaded in ``views`` (LOOK_DIRS names or "x,y,z"), no checks"""
+    import os
+    import numpy as np
+    from PIL import Image
+    out_p = Path(out)
+    out_p.mkdir(parents=True, exist_ok=True)
+    t0 = time.time()
+    os.environ["STUDIO_LOOK"] = "1"
+    summary = {"ok": False, "tier": "look", "checked": False}
+    try:
+        import fastmove                 # (Location * shape without a discarded B-rep copy: same shapes)
+        fastmove.install()
+        with contextlib.redirect_stdout(sys.stderr):
+            g = _run_program_memo(prog)
+    except Exception:
+        import traceback
+        summary["traceback"] = traceback.format_exc()[-2500:]
+        print(json.dumps(summary, indent=1))
+        return 1
+    t_prog = time.time() - t0
+    parts = g.get("parts") or {"result": g.get("result")}
+    colors = dict(g.get("COLORS") or g.get("colors") or {})
+    try:                                                # catalogue parts in their catalogue colour, as the full tier
+        import boards                                   # shows them (the program's own COLORS win)
+        for n_, s_ in parts.items():
+            lab = str(getattr(s_, "label", "") or "")
+            if n_ not in colors and lab.startswith("board:"):
+                c_ = (boards.CATALOG.get(lab.split(":")[1]) or {}).get("color")
+                if c_:
+                    colors[n_] = c_
+    except Exception:
+        pass
+    def hexrgb(h):                                      # "#rrggbb" or the short "#rgb"; anything else: neutral grey
+        if isinstance(h, str) and h.startswith("#") and len(h) in (4, 7):
+            h = h if len(h) == 7 else "#" + "".join(c * 2 for c in h[1:])
+            return tuple(int(h[i:i + 2], 16) / 255 for i in (1, 3, 5))
+        return (0.62, 0.64, 0.68)
+    import subd
+    t_mesh = time.time()
+    _look_prefetch([s_ for n, s_ in parts.items() if s_ is not None and n not in hide])
+    named = [(n, _look_mesh(s_), hexrgb(colors.get(n))) for n, s_ in parts.items()
+             if s_ is not None and n not in hide]                                   # --hide: a shell, a cover
+    items = [(m, c) for _, m, c in named if m is not None]
+    if len(items) < len(named):
+        print(f"look: {len(named) - len(items)} part(s) could not be meshed, left out", file=sys.stderr)
+    t_mesh = time.time() - t_mesh
+    _look_glb(named, out_p / "look.glb")                # the same meshes for a browser viewer (watch mode)
+    if os.environ.get("STUDIO_LOOK_EVENTS"):            # (watch mode: the model can be shown before the shading)
+        try:
+            with open(os.environ["STUDIO_LOOK_EVENTS"], "a") as f:
+                f.write(json.dumps({"event": "geometry", "glb": str(out_p / "look.glb"), "n_parts": len(items),
+                                    "parts": [n for n, m, _ in named if m is not None]}) + "\n")
+        except OSError:
+            pass
+    dirs = [LOOK_DIRS[v] if v in LOOK_DIRS else tuple(float(x) for x in v.split(",")) for v in views]
+    with contextlib.redirect_stdout(sys.stderr):
+        ims = [Image.fromarray((np.clip(subd.look(items, direction=d, size=size), 0, 1) * 255).astype(np.uint8))
+               for d in dirs]
+    if ref:
+        r = Image.open(ref).convert("RGB")
+        ims.insert(0, r.resize((max(1, int(r.width * size / r.height)), size)))
+    sheet = Image.new("RGB", (sum(i.width for i in ims), size), (215, 219, 224))
+    x = 0
+    for i in ims:
+        sheet.paste(i.convert("RGB"), (x, 0))
+        x += i.width
+    sheet.save(out_p / "look.png")
+    if _REACTIVE_LAST:
+        summary["reactive"] = dict(_REACTIVE_LAST)
+    summary.update({"ok": True, "review_views": [str(out_p / "look.png")], "n_parts": len(items),
+                    "glb": str(out_p / "look.glb") if (out_p / "look.glb").exists() else None,
+                    "views": list(views), "timings": {"program": round(t_prog, 1), "mesh": round(t_mesh, 1),
+                                                      "look": round(time.time() - t0 - t_prog - t_mesh, 1)},
+                    "next": "nothing was checked: when the look fits the brief and the reference, run the quick tier"})
+    print(json.dumps(summary, indent=1))
+    return 4
+
+
+_REACTIVE_LAST: dict = {}
+
+
+def _run_program_memo(prog: str) -> dict:
+    """runpy.run_path(prog) with the runner's boolean memo and the incremental cache (an edit re-computes only the
+    booleans whose operands changed); a program that reads a cached shape's history (Select.LAST / NEW) is run again
+    without them, as occ_runner.run_job does. PROMETHEUS_INCR=0: a plain run."""
+    import os
+    import runpy
+    import occ_runner as orn
+    try:                                                 # (loops of booleans batched: geometry the same, faster; a
+        import batchops                                  #  look only: the checks' runner does not batch)
+        run_path = batchops.run_path
+    except ImportError:
+        run_path = runpy.run_path
+    if not orn._incr_on():
+        return run_path(prog, run_name="__main__")
+    orn._memo_booleans()
+    try:
+        import incr_cache
+        incr_cache.keep_keys_on_copy()
+    except Exception:                                    # noqa: BLE001
+        pass
+    R = None                                             # a warm session (watch mode): only what an edit touched
+    try:
+        import reactive
+        R = reactive.session()
+        if R is not None:
+            from kinematics import make_fork_safe
+            R = R if make_fork_safe() else None
+    except Exception:                                    # noqa: BLE001
+        R = None
+    orn._MEMO["strong"] = True
+    orn._SELECT_GUARD.update(armed=True, tripped=False)
+    try:
+        with orn._memo_active():
+            if R is not None:
+                g = R.namespace({"__name__": "__main__", "__file__": os.environ.get("STUDIO_PROGRAM_FILE") or str(Path(prog).resolve())})
+                R.on_hit = lambda: orn._MEMO.__setitem__("hits", orn._MEMO["hits"] + 1)
+                _REACTIVE_LAST.clear()
+                _REACTIVE_LAST.update(R.run(Path(prog).read_text(), g, filename=str(Path(prog).resolve())))
+            else:
+                g = run_path(prog, run_name="__main__")
+        if orn._SELECT_GUARD["tripped"]:
+            raise orn._MemoUnsafe()
+        if R is not None:
+            try:
+                import warm_runner
+                warm_runner.handoff()
+            except Exception:                            # noqa: BLE001
+                pass
+        return g
+    except orn._MemoUnsafe:
+        orn._SELECT_GUARD.update(armed=False)
+        if R is not None:
+            R.reset()
+        return run_path(prog, run_name="__main__")
+    finally:
+        orn._SELECT_GUARD.update(armed=False)
+        orn._MEMO["strong"] = False
+
+
+def _look_prefetch(shapes) -> None:
+    """the parts the incremental cache does not have yet, meshed together in forked workers (subd.mesh_many: the
+    OCCT mesher holds Python's lock), so _look_mesh then finds them in subd's per-shape cache and stores them"""
+    import subd
+    miss = []
+    try:
+        import incr_cache as ic
+        on = ic.enabled()
+    except Exception:                                    # noqa: BLE001
+        ic, on = None, False
+    for s_ in shapes:
+        if not hasattr(s_, "wrapped"):
+            continue
+        if on:
+            try:
+                if ic._path("look", ic.digest("look_mesh", ic.strong_key(s_), 0.3), ".npz").exists():
+                    continue
+            except Exception:                            # noqa: BLE001
+                pass
+        miss.append(s_)
+    if len(miss) >= 8:
+        try:
+            subd.mesh_many(miss)
+        except Exception:                                # noqa: BLE001  (meshed one by one by _look_mesh)
+            pass
+
+
+def _look_mesh(shape):
+    """subd's preview mesh of a part (the look tier's), through the incremental disk cache: a part the last round
+    already meshed (same geometry) is read back, the same vertices, faces and normals"""
+    import subd
+    k = None
+    try:
+        import incr_cache as ic
+        if ic.enabled() and hasattr(shape, "wrapped"):
+            k = ic.digest("look_mesh", ic.strong_key(shape), 0.3)
+            z = ic.get_arrays("look", k)
+            if z is not None:
+                import trimesh
+                if "none" in z:
+                    return None
+                m = trimesh.Trimesh(z["v"], z["f"], vertex_normals=z["n"], process=False)
+                subd._MESHES[(id(shape), 0.3)] = (shape, m)
+                return m
+    except Exception:                                    # noqa: BLE001 - no cache: mesh it
+        k = None
+    m = subd._trimesh(shape)
+    if k is not None:              # (every mesh, however quick: one meshed fast off a shared shape's triangulation
+        #                               must not be meshed afresh, a hair differently, next round)
+        import numpy as np
+        if m is None:
+            ic.put_arrays("look", k, none=np.zeros(1))
+        else:
+            ic.put_arrays("look", k, v=np.asarray(m.vertices), f=np.asarray(m.faces), n=np.asarray(m.vertex_normals))
+    return m
+
+
+def _look_glb(named, path) -> None:
+    """one GLB of the look's meshes, a node per part (its name), coloured as the look"""
+    try:
+        import numpy as np
+        import trimesh
+        sc = trimesh.Scene()
+        for n, m, c in named:
+            if m is None:
+                continue
+            mm = trimesh.Trimesh(m.vertices, m.faces, vertex_normals=m.vertex_normals, process=False)
+            mm.visual = trimesh.visual.ColorVisuals(mm, face_colors=np.tile((np.array(c) * 255).astype(np.uint8).tolist()
+                                                                            + [255], (len(mm.faces), 1)))
+            sc.add_geometry(mm, node_name=str(n), geom_name=str(n))
+        tmp = Path(str(path) + ".tmp")
+        tmp.write_bytes(sc.export(file_type="glb"))
+        tmp.replace(path)
+    except Exception as e:                               # noqa: BLE001
+        print(f"look.glb skipped: {e}", file=sys.stderr)
+
+
+def _log(log, summary, t_wall, failed: bool = False) -> None:
+    """--log=file.json: one entry per build round, failed builds included; seconds = wall time of the round."""
+    if not log:
+        return
+    lp = Path(log)
+    rounds = json.loads(lp.read_text()) if lp.exists() else []
+    fb = summary.get("feedback") or []
+    first = (summary.get("error") or "")[:200] if failed else (fb[0][:200] if fb else "")
+    rounds.append({"round": len(rounds) + 1, "seconds": round(time.time() - t_wall, 1), "ok": summary["ok"],
+                   "n_feedback": None if failed else len(fb), "first_feedback_line": first,
+                   "time": time.strftime("%H:%M:%S")})
+    lp.write_text(json.dumps(rounds, indent=1))
+
+
+def _warm_cli() -> int:
+    """run this command in a warm worker (occ_services/warm_runner.py: libraries and harness already imported), its
+    stdout / stderr this process's own; None when there is no warm server (then it runs here, as before)"""
+    import os
+    if os.environ.get("STUDIO_WARM_INNER") or os.environ.get("STUDIO_WARM", "1") == "0":
+        return None
+    try:
+        import warm_runner
+        p = warm_runner.WarmProcess([sys.executable, "-m", "cad_bench.agent_build", *sys.argv[1:]],
+                                    cwd=os.getcwd(), env={**os.environ, "STUDIO_WARM_INNER": "1"},
+                                    stdout_fd=sys.stdout.fileno(), stderr_fd=sys.stderr.fileno(),
+                                    use_session="--look" in sys.argv)    # (quick / full: the runner job runs it)
+    except Exception as e:                               # noqa: BLE001
+        print(f"[agent_build] warm runner unavailable ({e}); running here", file=sys.stderr)
+        return None
+    try:
+        p.communicate(b"")
+    except KeyboardInterrupt:
+        p.kill()
+        return 130
+    return p.returncode
+
+
+if __name__ == "__main__":
+    if "--watch" in sys.argv:
+        from cad_bench import watch
+        sys.exit(watch.cli(sys.argv[1:]))
+    import os as _os
+    _a = [a for a in sys.argv[1:] if not a.startswith("--")]
+    if _a and _os.environ.get("PROMETHEUS_REACTIVE", "1") != "0" and not _os.environ.get("STUDIO_WARM_INNER"):
+        _tier = "look" if "--look" in sys.argv else ("full" if "--full" in sys.argv else "quick")
+        _os.environ.setdefault("STUDIO_WARM_SESSION", f"{_tier}:{Path(_a[0]).resolve()}")   # the next round of
+        # this program (an agent's design loop) re-runs only the statements its edit touched (warm_runner sessions)
+    _rc = _warm_cli()                                   # the whole command in a warm worker (STUDIO_WARM=0: here)
+    if _rc is not None:
+        sys.exit(_rc)
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    opt = lambda k, d=None: next((a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith(f"--{k}=")), d)
+    if "--look" in sys.argv:
+        v = opt("views", "iso,front,right,back,left")           # names: "iso,front"; directions: "1,-0.3,0.2;0,-1,0"
+        sys.exit(look(args[0], args[1], opt("ref"), int(opt("size", 420)), tuple(v.split(";" if ";" in v else ",")),
+                      hide=tuple(h for h in (opt("hide") or "").split(",") if h)))
+    logs = [a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--log=")]
+    sys.exit(main(args[0], args[1], "--drawings" in sys.argv, "--no-render" not in sys.argv, logs[0] if logs else None,
+                  quick="--full" not in sys.argv, view=view_default(sys.argv)))

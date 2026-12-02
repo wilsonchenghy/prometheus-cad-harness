@@ -1,0 +1,41 @@
+{
+ "views": [
+  "iso",
+  "front",
+  "right"
+ ],
+ "size": 360,
+ "designs": [
+  {
+   "name": "balancing_cube",
+   "prog": "cad_bench/projects/balancing_cube/cube.py",
+   "kind": ""
+  },
+  {
+   "name": "cordless_drill",
+   "prog": "cad_bench/projects/cordless_drill/drill.py",
+   "kind": ""
+  },
+  {
+   "name": "game_controller",
+   "prog": "cad_bench/projects/game_controller/controller.py",
+   "kind": ""
+  },
+  {
+   "name": "ripple",
+   "prog": "cad_bench/projects/social_wheelbot/ripple.py",
+   "kind": ""
+  },
+  {
+   "name": "quadruped_qdd",
+   "prog": "cad_bench/projects/quadruped_qdd.py",
+   "kind": ""
+  },
+  {
+   "name": "fpv_quad",
+   "prog": "cad_bench/projects/fpv_quad_5in.py",
+   "kind": ""
+  }
+ ],
+ "_": "The extended design list for cad_bench.quality_bench (--config cad_bench/quality_bench_extended.json): more current designs, slower (~15-30 min on 4 cores). No committed baseline: run it before and after a change."
+}

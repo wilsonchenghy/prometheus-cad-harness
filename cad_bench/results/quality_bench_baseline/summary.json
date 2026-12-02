@@ -1,0 +1,1124 @@
+{
+ "views": [
+  "iso",
+  "front",
+  "right"
+ ],
+ "size": 360,
+ "time": "2026-11-16 16:46",
+ "designs": {
+  "leader_arm": {
+   "prog": "cad_bench/projects/humanoid_arm_7dof.py",
+   "ok": true,
+   "t_program": 12.8,
+   "n_parts": 31,
+   "n_designed": 17,
+   "sharp": 0.325,
+   "sharp_parts": [
+    "torso_mount",
+    "upper_arm_hub",
+    "forearm_hub",
+    "crank",
+    "rail_plate",
+    "finger_left",
+    "finger_right"
+   ],
+   "ledges": 0,
+   "families": 4,
+   "seams": 0,
+   "scoops": 8,
+   "stacked": 0,
+   "boxes": [],
+   "per_part": {
+    "torso_mount": {
+     "sharp": 0.505,
+     "sharp_mm": 980.0,
+     "outer_mm": 1940.8,
+     "families": 4,
+     "seams": 0,
+     "scoops": 2,
+     "ledges": 0
+    },
+    "shoulder_bracket": {
+     "sharp": 0.493,
+     "sharp_mm": 681.8,
+     "outer_mm": 1382.4,
+     "families": 3,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "shoulder_roll": {
+     "sharp": 0.144,
+     "sharp_mm": 292.5,
+     "outer_mm": 2037.7,
+     "families": 4,
+     "seams": 0,
+     "scoops": 2,
+     "ledges": 0
+    },
+    "upper_arm_hub": {
+     "sharp": 0.504,
+     "sharp_mm": 292.1,
+     "outer_mm": 579.2,
+     "families": 2,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "upper_arm": {
+     "sharp": 0.227,
+     "sharp_mm": 309.6,
+     "outer_mm": 1365.5,
+     "families": 2,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "elbow": {
+     "sharp": 0.166,
+     "sharp_mm": 358.8,
+     "outer_mm": 2166.1,
+     "families": 4,
+     "seams": 0,
+     "scoops": 2,
+     "ledges": 0
+    },
+    "forearm_hub": {
+     "sharp": 0.504,
+     "sharp_mm": 292.1,
+     "outer_mm": 579.2,
+     "families": 2,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "forearm": {
+     "sharp": 0.263,
+     "sharp_mm": 319.6,
+     "outer_mm": 1217.2,
+     "families": 2,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "hand": {
+     "sharp": 0.371,
+     "sharp_mm": 558.0,
+     "outer_mm": 1502.3,
+     "families": 4,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "crank": {
+     "sharp": 0.814,
+     "sharp_mm": 139.6,
+     "outer_mm": 171.6,
+     "families": 2,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "rail_plate": {
+     "sharp": 0.605,
+     "sharp_mm": 442.3,
+     "outer_mm": 731.5,
+     "families": 3,
+     "seams": 0,
+     "scoops": 2,
+     "ledges": 0
+    },
+    "link_left": {
+     "sharp": 0.0,
+     "sharp_mm": 0,
+     "outer_mm": 342.2,
+     "families": 1,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "link_right": {
+     "sharp": 0.0,
+     "sharp_mm": 0,
+     "outer_mm": 342.2,
+     "families": 1,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "jaw_left": {
+     "sharp": 0.127,
+     "sharp_mm": 105.1,
+     "outer_mm": 827.9,
+     "families": 2,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "jaw_right": {
+     "sharp": 0.143,
+     "sharp_mm": 123.7,
+     "outer_mm": 863.4,
+     "families": 2,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "finger_left": {
+     "sharp": 0.796,
+     "sharp_mm": 266.1,
+     "outer_mm": 334.1,
+     "families": 1,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "finger_right": {
+     "sharp": 0.796,
+     "sharp_mm": 266.1,
+     "outer_mm": 334.1,
+     "families": 1,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    }
+   },
+   "score": 65.4,
+   "t_measure": 15.5,
+   "t_render": 6.3,
+   "wall_s": 36.3,
+   "kind": "mechanism"
+  },
+  "robot_dog": {
+   "prog": "cad_bench/projects/quadruped_sts.py",
+   "ok": true,
+   "t_program": 15.7,
+   "n_parts": 68,
+   "n_designed": 31,
+   "sharp": 0.229,
+   "sharp_parts": [],
+   "ledges": 0,
+   "families": 4,
+   "seams": 0,
+   "scoops": 56,
+   "stacked": 0,
+   "boxes": [],
+   "per_part": {
+    "cap_ab_fl": {
+     "sharp": 0.0,
+     "sharp_mm": 0,
+     "outer_mm": 524.1,
+     "families": 1,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "shoulder_fl": {
+     "sharp": 0.277,
+     "sharp_mm": 375.5,
+     "outer_mm": 1355.6,
+     "families": 2,
+     "seams": 0,
+     "scoops": 4,
+     "ledges": 0
+    },
+    "cap_hip_fl": {
+     "sharp": 0.0,
+     "sharp_mm": 0,
+     "outer_mm": 524.1,
+     "families": 1,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "thigh_fl": {
+     "sharp": 0.366,
+     "sharp_mm": 565.2,
+     "outer_mm": 1543.0,
+     "families": 2,
+     "seams": 0,
+     "scoops": 4,
+     "ledges": 0
+    },
+    "cap_knee_fl": {
+     "sharp": 0.0,
+     "sharp_mm": 0,
+     "outer_mm": 524.1,
+     "families": 1,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "shank_fl": {
+     "sharp": 0.258,
+     "sharp_mm": 312.0,
+     "outer_mm": 1208.7,
+     "families": 3,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "foot_fl": {
+     "sharp": null,
+     "sharp_mm": 0,
+     "outer_mm": 0,
+     "families": 2,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "cap_ab_fr": {
+     "sharp": 0.0,
+     "sharp_mm": 0,
+     "outer_mm": 524.1,
+     "families": 1,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "shoulder_fr": {
+     "sharp": 0.277,
+     "sharp_mm": 375.5,
+     "outer_mm": 1355.6,
+     "families": 2,
+     "seams": 0,
+     "scoops": 4,
+     "ledges": 0
+    },
+    "cap_hip_fr": {
+     "sharp": 0.0,
+     "sharp_mm": 0,
+     "outer_mm": 524.1,
+     "families": 1,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "thigh_fr": {
+     "sharp": 0.366,
+     "sharp_mm": 565.2,
+     "outer_mm": 1543.0,
+     "families": 2,
+     "seams": 0,
+     "scoops": 4,
+     "ledges": 0
+    },
+    "cap_knee_fr": {
+     "sharp": 0.0,
+     "sharp_mm": 0,
+     "outer_mm": 524.1,
+     "families": 1,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "shank_fr": {
+     "sharp": 0.258,
+     "sharp_mm": 312.0,
+     "outer_mm": 1208.7,
+     "families": 3,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "foot_fr": {
+     "sharp": null,
+     "sharp_mm": 0,
+     "outer_mm": 0,
+     "families": 2,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "cap_ab_rl": {
+     "sharp": 0.0,
+     "sharp_mm": 0,
+     "outer_mm": 524.1,
+     "families": 1,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "shoulder_rl": {
+     "sharp": 0.277,
+     "sharp_mm": 375.5,
+     "outer_mm": 1355.6,
+     "families": 2,
+     "seams": 0,
+     "scoops": 4,
+     "ledges": 0
+    },
+    "cap_hip_rl": {
+     "sharp": 0.0,
+     "sharp_mm": 0,
+     "outer_mm": 524.1,
+     "families": 1,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "thigh_rl": {
+     "sharp": 0.366,
+     "sharp_mm": 565.2,
+     "outer_mm": 1543.0,
+     "families": 2,
+     "seams": 0,
+     "scoops": 4,
+     "ledges": 0
+    },
+    "cap_knee_rl": {
+     "sharp": 0.0,
+     "sharp_mm": 0,
+     "outer_mm": 524.1,
+     "families": 1,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "shank_rl": {
+     "sharp": 0.258,
+     "sharp_mm": 312.0,
+     "outer_mm": 1208.7,
+     "families": 3,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "foot_rl": {
+     "sharp": null,
+     "sharp_mm": 0,
+     "outer_mm": 0,
+     "families": 2,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "cap_ab_rr": {
+     "sharp": 0.0,
+     "sharp_mm": 0,
+     "outer_mm": 524.1,
+     "families": 1,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "shoulder_rr": {
+     "sharp": 0.277,
+     "sharp_mm": 375.5,
+     "outer_mm": 1355.6,
+     "families": 2,
+     "seams": 0,
+     "scoops": 4,
+     "ledges": 0
+    },
+    "cap_hip_rr": {
+     "sharp": 0.0,
+     "sharp_mm": 0,
+     "outer_mm": 524.1,
+     "families": 1,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "thigh_rr": {
+     "sharp": 0.366,
+     "sharp_mm": 565.2,
+     "outer_mm": 1543.0,
+     "families": 2,
+     "seams": 0,
+     "scoops": 4,
+     "ledges": 0
+    },
+    "cap_knee_rr": {
+     "sharp": 0.0,
+     "sharp_mm": 0,
+     "outer_mm": 524.1,
+     "families": 1,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "shank_rr": {
+     "sharp": 0.258,
+     "sharp_mm": 312.0,
+     "outer_mm": 1208.7,
+     "families": 3,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "foot_rr": {
+     "sharp": null,
+     "sharp_mm": 0,
+     "outer_mm": 0,
+     "families": 2,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "chassis": {
+     "sharp": 0.211,
+     "sharp_mm": 729.6,
+     "outer_mm": 3459.9,
+     "families": 4,
+     "seams": 0,
+     "scoops": 24,
+     "ledges": 0
+    },
+    "lid": {
+     "sharp": 0.327,
+     "sharp_mm": 717.1,
+     "outer_mm": 2191.6,
+     "families": 2,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "switch_slider": {
+     "sharp": 1.0,
+     "sharp_mm": 40.7,
+     "outer_mm": 40.7,
+     "families": 0,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    }
+   },
+   "score": 79.7,
+   "t_measure": 21.9,
+   "t_render": 9.9,
+   "wall_s": 48.7,
+   "kind": "mechanism"
+  },
+  "cycloidal_actuator": {
+   "prog": "cad_bench/projects/cycloidal_actuator.py",
+   "ok": true,
+   "t_program": 21.7,
+   "n_parts": 58,
+   "n_designed": 8,
+   "sharp": 0.007,
+   "sharp_parts": [],
+   "ledges": 1,
+   "families": 1,
+   "seams": 0,
+   "scoops": 0,
+   "stacked": 0,
+   "boxes": [],
+   "per_part": {
+    "housing_rear": {
+     "sharp": 0.001,
+     "sharp_mm": 5.0,
+     "outer_mm": 3429.5,
+     "families": 0,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "housing_front": {
+     "sharp": 0.0,
+     "sharp_mm": 0,
+     "outer_mm": 1144.8,
+     "families": 1,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "bearing_retainer": {
+     "sharp": 0.0,
+     "sharp_mm": 0,
+     "outer_mm": 557.9,
+     "families": 0,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "input_shaft": {
+     "sharp": 0.413,
+     "sharp_mm": 100.5,
+     "outer_mm": 243.3,
+     "families": 0,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "rotor": {
+     "sharp": null,
+     "sharp_mm": 0,
+     "outer_mm": 0,
+     "families": 0,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "cyclo_disc_1": {
+     "sharp": 0.0,
+     "sharp_mm": 0,
+     "outer_mm": 4620.0,
+     "families": 0,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": null
+    },
+    "cyclo_disc_2": {
+     "sharp": 0.0,
+     "sharp_mm": 0,
+     "outer_mm": 4620.0,
+     "families": 0,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": null
+    },
+    "output_flange": {
+     "sharp": 0.0,
+     "sharp_mm": 0,
+     "outer_mm": 598.2,
+     "families": 0,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 1
+    }
+   },
+   "score": 96.7,
+   "t_measure": 10.1,
+   "t_render": 7.5,
+   "wall_s": 40.6,
+   "kind": "mechanism"
+  },
+  "hexa_racer": {
+   "prog": "cad_bench/projects/hexa_racer.py",
+   "ok": true,
+   "t_program": 11.7,
+   "n_parts": 67,
+   "n_designed": 5,
+   "sharp": 0.065,
+   "sharp_parts": [
+    "cam_plate_l",
+    "cam_plate_r"
+   ],
+   "ledges": 0,
+   "families": 4,
+   "seams": 0,
+   "scoops": 4,
+   "stacked": 0,
+   "boxes": [],
+   "per_part": {
+    "bottom_plate": {
+     "sharp": 0.022,
+     "sharp_mm": 81.1,
+     "outer_mm": 3622.4,
+     "families": 4,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "top_plate": {
+     "sharp": 0.0,
+     "sharp_mm": 0,
+     "outer_mm": 1382.0,
+     "families": 3,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "cam_plate_l": {
+     "sharp": 0.95,
+     "sharp_mm": 152.0,
+     "outer_mm": 160.0,
+     "families": 2,
+     "seams": 0,
+     "scoops": 2,
+     "ledges": 0
+    },
+    "cam_plate_r": {
+     "sharp": 0.95,
+     "sharp_mm": 152.0,
+     "outer_mm": 160.0,
+     "families": 2,
+     "seams": 0,
+     "scoops": 2,
+     "ledges": 0
+    },
+    "antenna_mount": {
+     "sharp": 0.0,
+     "sharp_mm": 0,
+     "outer_mm": 555.6,
+     "families": 2,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    }
+   },
+   "score": 85.1,
+   "t_measure": 5.3,
+   "t_render": 2.2,
+   "wall_s": 20.4,
+   "kind": "mechanism"
+  },
+  "phone_stand": {
+   "prog": "cad_bench/projects/phone_stand.py",
+   "ok": true,
+   "t_program": 3.4,
+   "n_parts": 18,
+   "n_designed": 3,
+   "sharp": 0.118,
+   "sharp_parts": [],
+   "ledges": 0,
+   "families": 2,
+   "seams": 0,
+   "scoops": 0,
+   "stacked": 0,
+   "boxes": [],
+   "per_part": {
+    "base": {
+     "sharp": 0.243,
+     "sharp_mm": 483.4,
+     "outer_mm": 1989.7,
+     "families": 2,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "cradle": {
+     "sharp": 0.066,
+     "sharp_mm": 161.1,
+     "outer_mm": 2451.2,
+     "families": 2,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "kickstand": {
+     "sharp": 0.0,
+     "sharp_mm": 0,
+     "outer_mm": 1022.9,
+     "families": 1,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    }
+   },
+   "score": 94.7,
+   "t_measure": 1.7,
+   "t_render": 1.7,
+   "wall_s": 8.0,
+   "kind": "mvp"
+  },
+  "led_task_lamp": {
+   "prog": "cad_bench/projects/led_task_lamp.py",
+   "ok": true,
+   "t_program": 4.7,
+   "n_parts": 34,
+   "n_designed": 8,
+   "sharp": 0.166,
+   "sharp_parts": [],
+   "ledges": 0,
+   "families": 3,
+   "seams": 1,
+   "scoops": 3,
+   "stacked": 0,
+   "boxes": [],
+   "per_part": {
+    "base_shell": {
+     "sharp": 0.264,
+     "sharp_mm": 439.8,
+     "outer_mm": 1668.2,
+     "families": 3,
+     "seams": 0,
+     "scoops": 1,
+     "ledges": 0
+    },
+    "knob": {
+     "sharp": 0.181,
+     "sharp_mm": 119.1,
+     "outer_mm": 659.7,
+     "families": 1,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "stem_cap": {
+     "sharp": 0.02,
+     "sharp_mm": 7.3,
+     "outer_mm": 365.7,
+     "families": 1,
+     "seams": 0,
+     "scoops": 1,
+     "ledges": 0
+    },
+    "arm": {
+     "sharp": 0.174,
+     "sharp_mm": 99.0,
+     "outer_mm": 568.8,
+     "families": 2,
+     "seams": 1,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "head": {
+     "sharp": 0.191,
+     "sharp_mm": 554.6,
+     "outer_mm": 2908.6,
+     "families": 1,
+     "seams": 0,
+     "scoops": 1,
+     "ledges": 0
+    },
+    "diffuser": {
+     "sharp": 0.117,
+     "sharp_mm": 124.8,
+     "outer_mm": 1068.8,
+     "families": 1,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "end_cap_l": {
+     "sharp": 0.0,
+     "sharp_mm": 0,
+     "outer_mm": 431.8,
+     "families": 1,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "end_cap_r": {
+     "sharp": 0.0,
+     "sharp_mm": 0,
+     "outer_mm": 431.8,
+     "families": 1,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    }
+   },
+   "score": 85.5,
+   "t_measure": 4.1,
+   "t_render": 2.4,
+   "wall_s": 12.9,
+   "kind": "product"
+  },
+  "chair": {
+   "prog": "cad_bench/projects/chair.py",
+   "ok": true,
+   "t_program": 4.0,
+   "n_parts": 61,
+   "n_designed": 17,
+   "sharp": 0.048,
+   "sharp_parts": [],
+   "ledges": 0,
+   "families": 2,
+   "seams": 0,
+   "scoops": 0,
+   "stacked": 0,
+   "boxes": [],
+   "per_part": {
+    "leg_fl": {
+     "sharp": 0.118,
+     "sharp_mm": 424.8,
+     "outer_mm": 3593.9,
+     "families": 2,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "leg_rl": {
+     "sharp": 0.128,
+     "sharp_mm": 882.5,
+     "outer_mm": 6882.3,
+     "families": 1,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "leg_fr": {
+     "sharp": 0.118,
+     "sharp_mm": 424.8,
+     "outer_mm": 3593.9,
+     "families": 2,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "leg_rr": {
+     "sharp": 0.128,
+     "sharp_mm": 882.5,
+     "outer_mm": 6882.3,
+     "families": 1,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "apron_f": {
+     "sharp": 0.0,
+     "sharp_mm": 0,
+     "outer_mm": 2896.0,
+     "families": 1,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "apron_b": {
+     "sharp": 0.0,
+     "sharp_mm": 0,
+     "outer_mm": 2896.0,
+     "families": 1,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "apron_l": {
+     "sharp": 0.0,
+     "sharp_mm": 0,
+     "outer_mm": 2754.6,
+     "families": 1,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "stretcher_l": {
+     "sharp": 0.0,
+     "sharp_mm": 0,
+     "outer_mm": 3101.8,
+     "families": 1,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "apron_r": {
+     "sharp": 0.0,
+     "sharp_mm": 0,
+     "outer_mm": 2754.6,
+     "families": 1,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "stretcher_r": {
+     "sharp": 0.0,
+     "sharp_mm": 0,
+     "outer_mm": 3101.8,
+     "families": 1,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "rail_lumbar": {
+     "sharp": 0.0,
+     "sharp_mm": 0,
+     "outer_mm": 2896.0,
+     "families": 1,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "rail_top": {
+     "sharp": 0.0,
+     "sharp_mm": 0,
+     "outer_mm": 2901.8,
+     "families": 2,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "seat": {
+     "sharp": 0.0,
+     "sharp_mm": 0,
+     "outer_mm": 6444.3,
+     "families": 2,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "block_fl": {
+     "sharp": 0.0,
+     "sharp_mm": 0,
+     "outer_mm": 912.9,
+     "families": 1,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "block_fr": {
+     "sharp": 0.0,
+     "sharp_mm": 0,
+     "outer_mm": 912.9,
+     "families": 1,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "block_bl": {
+     "sharp": 0.0,
+     "sharp_mm": 0,
+     "outer_mm": 913.0,
+     "families": 1,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "block_br": {
+     "sharp": 0.0,
+     "sharp_mm": 0,
+     "outer_mm": 913.0,
+     "families": 1,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    }
+   },
+   "score": 97.8,
+   "t_measure": 3.6,
+   "t_render": 3.2,
+   "wall_s": 11.9,
+   "kind": "product"
+  },
+  "sports_bottle": {
+   "prog": "cad_bench/projects/sports_bottle.py",
+   "ok": true,
+   "t_program": 5.9,
+   "n_parts": 6,
+   "n_designed": 5,
+   "sharp": 0.084,
+   "sharp_parts": [],
+   "ledges": 1,
+   "families": 5,
+   "seams": 2,
+   "scoops": 0,
+   "stacked": 0,
+   "boxes": [],
+   "per_part": {
+    "body": {
+     "sharp": 0.116,
+     "sharp_mm": 225.4,
+     "outer_mm": 1944.4,
+     "families": 2,
+     "seams": 1,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "lid": {
+     "sharp": 0.015,
+     "sharp_mm": 49.6,
+     "outer_mm": 3342.8,
+     "families": 3,
+     "seams": 1,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "gasket": {
+     "sharp": null,
+     "sharp_mm": 0,
+     "outer_mm": 0,
+     "families": 0,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "hood": {
+     "sharp": 0.315,
+     "sharp_mm": 166.6,
+     "outer_mm": 529.6,
+     "families": 5,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 1
+    },
+    "pad": {
+     "sharp": 1.0,
+     "sharp_mm": 50.3,
+     "outer_mm": 50.3,
+     "families": 0,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    }
+   },
+   "score": 88.2,
+   "t_measure": 6.0,
+   "t_render": 2.0,
+   "wall_s": 15.2,
+   "kind": "styled"
+  },
+  "glass_bottle": {
+   "prog": "cad_bench/projects/glass_bottle.py",
+   "ok": true,
+   "t_program": 2.4,
+   "n_parts": 3,
+   "n_designed": 2,
+   "sharp": 0.029,
+   "sharp_parts": [],
+   "ledges": 0,
+   "families": 1,
+   "seams": 2,
+   "scoops": 0,
+   "stacked": 0,
+   "boxes": [],
+   "per_part": {
+    "bottle": {
+     "sharp": 0.018,
+     "sharp_mm": 211.8,
+     "outer_mm": 11977.3,
+     "families": 0,
+     "seams": 1,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "cap": {
+     "sharp": 0.34,
+     "sharp_mm": 153.3,
+     "outer_mm": 450.5,
+     "families": 1,
+     "seams": 1,
+     "scoops": 0,
+     "ledges": 0
+    }
+   },
+   "score": 96.7,
+   "t_measure": 1.5,
+   "t_render": 1.3,
+   "wall_s": 6.5,
+   "kind": "styled"
+  },
+  "teapot": {
+   "prog": "cad_bench/projects/teapot/teapot.py",
+   "ok": true,
+   "t_program": 2.1,
+   "n_parts": 2,
+   "n_designed": 2,
+   "sharp": 0.021,
+   "sharp_parts": [],
+   "ledges": 0,
+   "families": 2,
+   "seams": 0,
+   "scoops": 0,
+   "stacked": 0,
+   "boxes": [],
+   "per_part": {
+    "pot": {
+     "sharp": 0.049,
+     "sharp_mm": 47.1,
+     "outer_mm": 958.6,
+     "families": 1,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    },
+    "lid": {
+     "sharp": 0.0,
+     "sharp_mm": 0,
+     "outer_mm": 1259.7,
+     "families": 2,
+     "seams": 0,
+     "scoops": 0,
+     "ledges": 0
+    }
+   },
+   "score": 99.1,
+   "t_measure": 4.6,
+   "t_render": 1.0,
+   "wall_s": 8.8,
+   "kind": "styled"
+  }
+ }
+}
