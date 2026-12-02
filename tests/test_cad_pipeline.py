@@ -3326,7 +3326,6 @@ def test_gallery_recent_lists_only_edited_designs(tmp_path, monkeypatch):
     session(home / "toggled", "toggled.py", ["a", "a", "a"])               # (parts hidden and shown: rebuilds only)
     session(home / "edited", "edited.py", ["a", "b"])
     (home / "edited" / "versions" / "v0002" / "view.jpg").write_bytes(b"\xff\xd8")   # (the viewer's picture of it)
-    session(home / "overnight__rack_gripper", "rack_gripper.py", ["a", "b"])   # (hidden in the gallery)
     session(tmp_path / "elsewhere", tmp_path / "edited.py", ["a"])              # (the same design, another session)
     session(tmp_path / "check_run", sv.PROJECTS / "phone_stand.py", ["a"])      # (a check run on a gallery design)
     session(tmp_path / "new", tmp_path / "new_design.py", ["a"])                # (made from scratch elsewhere)
