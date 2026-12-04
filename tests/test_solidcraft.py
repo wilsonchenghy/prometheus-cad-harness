@@ -575,3 +575,13 @@ def test_limb_tapers_along_a_3d_curve():
     import scraft
     with scdesign.Design() as d, pytest.raises(scraft.SolidCraftError, match="fold through itself"):
         d.limb("k", [(0.0, 0.0, 0.0), (20.0, 0.0, 10.0), (0.0, 0.0, 20.0)], 15.0, 15.0)   # a hairpin, 15 mm thick
+
+
+def test_a_catalogue_part_packaged_for_solidcraft_inserts_by_its_code_in_its_colours(tmp_path):
+    from cad_bench import sc_library
+    pkg = sc_library.build("bearing_608", tmp_path, sc_library.catalogue())
+    with scraft.Session() as s:
+        got = s.call("call_command", id="generator.insert", params={"generator": str(pkg), "code": "BEARING-608"})
+        assert got["bodies"]
+        b = s.call("inspect_design")["bodies"][0]
+        assert abs(b["bbox"]["max"][0] - b["bbox"]["min"][0] - 22.0) < 0.01         # a 608: 22 mm outside

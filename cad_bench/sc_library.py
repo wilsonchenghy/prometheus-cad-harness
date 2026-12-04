@@ -1,0 +1,128 @@
+"""The harness's bought-part catalogue as SolidCraft part packages (generators), so a person in the SolidCraft app
+inserts the same servos, motors, bearings, inserts, rails and boards the harness's programs use: Insert > Part by its
+code (`SG90`, `RPI5`, `608`), or `generator.insert {generator: "prometheus-sg90"}` over MCP.
+
+    python -m cad_bench.sc_library build [OUT_DIR] [--only sg90,rpi5]    # default OUT_DIR: SolidCraft's generators folder
+    python -m cad_bench.sc_library list
+
+Each package is a folder `prometheus-<key>/` with `generator.toml` and the part as a `.sc` (one body per colour, in
+the part's real colours: the harness's render colours, or the maker's STEP colours). Screws, nuts, washers and pins are
+not packaged: SolidCraft has its own (`parts.insert`). Boards whose real model is downloaded (Raspberry Pi, KiCad)
+fetch it once on the first build.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "occ_services"))
+
+GENERATORS = Path(os.environ.get("SOLIDCRAFT_GENERATORS_DIR",
+                                 Path.home() / "Library" / "Application Support" / "SolidCraft" / "generators"
+                                 if sys.platform == "darwin" else Path.home() / ".local" / "share" / "solidcraft" / "generators"))
+
+SERVO_BLUE, BLACK, STEEL, BRASS, ALU = "#2f5fb3", "#1d1e21", "#c4c8ce", "#c9a44c", "#b9bec5"
+
+
+def catalogue() -> dict:
+    """key -> (name, build() -> shape, colour for a part with no colours of its own)"""
+    import pcad
+    import boards
+    cat = {
+        "sg90": ("SG90 micro servo", lambda: pcad.sg90(), SERVO_BLUE),
+        "sts3215": ("Feetech STS3215 serial bus servo", lambda: pcad.sts3215(), BLACK),
+        "std_servo": ("Standard-size hobby servo", lambda: pcad.std_servo(), BLACK),
+        "microswitch": ("Lever microswitch", lambda: pcad.microswitch(), BLACK),
+        "n20": ("N20 micro gearmotor", lambda: pcad.n20_gearmotor(), STEEL),
+        "ak60_6": ("CubeMars AK60-6 actuator", lambda: pcad.ak60_6(), BLACK),
+    }
+    for k in pcad.FPV_MOTORS:
+        cat[f"fpv_{k}"] = (f"FPV brushless motor {k}", lambda k=k: pcad.fpv_motor(k), BLACK)
+    for k in pcad.BEARINGS:
+        cat[f"bearing_{k}"] = (f"Ball bearing {k}", lambda k=k: pcad.ball_bearing(k), STEEL)
+    for k in pcad.INSERTS:
+        cat[f"insert_{k}"] = (f"Heat-set insert {k}", lambda k=k: pcad.heat_set_insert(k), BRASS)
+    for k in pcad.ROD_ENDS:
+        cat[f"rod_end_{k}"] = (f"Rod end {k}", lambda k=k: pcad.rod_end(size=k), STEEL)
+    for k in pcad.MGN:
+        cat[f"{k.lower()}_carriage"] = (f"{k} linear guide carriage", lambda k=k: pcad.mgn_carriage(k), STEEL)
+    for k, c in boards.CATALOG.items():
+        cat[k] = (c.get("name") or k, lambda k=k: _board(k), "#1f6b3a")
+    return cat
+
+
+def _board(key):
+    """a board's real model with its render colours (as pbr_render shows it), else its checked envelope"""
+    import boards
+    from cad_bench.pbr_render import _catalogue_groups
+    det = boards.detail(key)
+    groups = _catalogue_groups(key, det) if det is not None else None
+    if groups:
+        return [(shp, "#%02x%02x%02x" % tuple(c) if not isinstance(c, str) else c) for shp, c, _fin in groups]
+    return boards.board(key)
+
+
+def _groups(shape, colour):
+    """(solid shape, '#rrggbb') pieces: a part's coloured children, or the part in its family colour"""
+    if isinstance(shape, list):
+        return shape
+    kids = [k for k in getattr(shape, "children", ()) if getattr(k, "color", None) is not None]
+    if kids:
+        return [(k, "#%02x%02x%02x" % tuple(int(round(255 * v)) for v in tuple(k.color)[:3])) for k in kids]
+    return [(shape, colour)]
+
+
+def build(key: str, out: Path, cat: dict) -> Path:
+    import scdesign
+    name, fn, colour = cat[key]
+    gid = "prometheus-" + re.sub(r"[^a-z0-9]+", "-", key.lower()).strip("-")
+    pkg = out / gid
+    pkg.mkdir(parents=True, exist_ok=True)
+    d = scdesign.Design()
+    try:
+        by_colour: dict = {}
+        for i, (shp, col) in enumerate(_groups(fn(), colour)):
+            body = d.shape(f"{key}_{i}", shp, probe=False)
+            by_colour.setdefault(col, []).append(body)
+        for col, bodies in by_colour.items():
+            d.s.call("call_command", id="appearance.assign", params={"bodies": bodies, "color": col})
+        d.save(pkg / f"{gid}.sc")
+    finally:
+        d.s.close()
+    code = key.upper().replace("_", "-")
+    (pkg / "generator.toml").write_text(
+        f'format = "solidcraft-generator/2"\nid = "{gid}"\nname = "{name} (Prometheus)"\nlicense = "Apache-2.0"\n'
+        f'model = "{gid}.sc"\nmin_solidcraft = "0.52.0"\n\n[[template]]\npattern = "{code}"\n'
+        f'description = "{name}"\n')
+    return pkg
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("cmd", choices=["build", "list"])
+    ap.add_argument("out", nargs="?", default=str(GENERATORS))
+    ap.add_argument("--only", default="")
+    a = ap.parse_args(argv)
+    cat = catalogue()
+    if a.cmd == "list":
+        for k, (n, _f, _c) in cat.items():
+            print(f"{k:28s} {n}")
+        return
+    keys = [k for k in a.only.split(",") if k] or list(cat)
+    bad = []
+    for k in keys:
+        try:
+            print("built", build(k, Path(a.out), cat), flush=True)
+        except Exception as e:                       # one part that will not build does not stop the rest
+            bad.append(k)
+            print(f"FAILED {k}: {str(e)[:200]}", flush=True)
+    print(f"{len(keys) - len(bad)} of {len(keys)} packages in {a.out}" + (f"; failed: {', '.join(bad)}" if bad else ""))
+
+
+if __name__ == "__main__":
+    main()

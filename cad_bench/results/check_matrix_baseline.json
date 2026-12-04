@@ -487,50 +487,6 @@
     "checks_wall": 56.89,
     "export_model_and_report": 0.0
    }
-  },
-  "pan_tilt_camera_sc": {
-   "kind": "mechanism",
-   "prog": "cad_bench/projects/solidcraft/pan_tilt_camera.py",
-   "wall_s": 4.4,
-   "exit": 3,
-   "ok": true,
-   "error": null,
-   "tier": "quick",
-   "plan": {
-    "intent": [
-     "mechanism"
-    ],
-    "advisory": {
-     "assembly_seq": "advisory by default",
-     "edge_breaks": "advisory by default (a looks measure)",
-     "ledges": "advisory by default (a looks measure)",
-     "seams": "advisory by default (a looks measure)",
-     "radius_families": "advisory by default (a looks measure)",
-     "near_coaxial": "advisory by default (a looks measure)"
-    },
-    "unchecked": {
-     "drive": "declare DRIVE: DRIVE torque paths",
-     "structure": "declare STRUCTURE: FEA per load case",
-     "electrical": "declare ELECTRICAL: circuit ratings, budget, wire routes",
-     "_": "not run: nothing declared for them. Declare what the design has (a motor: ACTUATORS, DRIVE; a load: STRUCTURE; power: ELECTRICAL)."
-    }
-   },
-   "by_check": {},
-   "feedback": [],
-   "advisory": [],
-   "timings": {
-    "program": 0.89,
-    "mass": 0.91,
-    "export_parts": 0.03,
-    "interference_floating": 0.23,
-    "motion": 1.91,
-    "checks": 1.17,
-    "joints": 0.14,
-    "screw_access": 0.0,
-    "feature_audit": 0.0,
-    "checks_wall": 2.35,
-    "export_model_and_report": 0.0
-   }
   }
  }
 }
