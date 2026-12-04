@@ -748,12 +748,32 @@ def _edge_break(part, size, chamfer, keep, max_len, outer_edges, budget_s, isola
 
 
 _EB_POOL = None
+_EB_FORKED = False                                   # this process is a fork (a MOTION pose of the build)
+
+
+def _eb_mark_fork():
+    global _EB_FORKED, _EB_POOL
+    _EB_FORKED = True
+    _EB_POOL = None                                  # (the parent's: its manager thread did not come along)
+
+
+try:
+    import os as _os_fork
+    _os_fork.register_at_fork(after_in_child=_eb_mark_fork)
+except AttributeError:                               # (no fork on this platform)
+    pass
 
 
 def _eb_pool():
     """one spawned worker for edge_break's fallbacks, reused across parts and MOTION re-runs (spawn, not fork: OCC's
-    thread pools deadlock a forked child)"""
+    thread pools deadlock a forked child). Not in a forked process: a MOTION pose forked from the build inherited the
+    parent's pool, whose manager thread lives only in the parent, so a submit waited out the 180 s limit and kept a
+    partial round (the phone stand's cradle came out 70069.7 mm3 in the poses and 69848.5 in the build, a false
+    "changes shape", found by the SolidCraft port, Nov 27), and a new spawn pool made in the fork hung outright.
+    There the caller runs the fallback as a plain child process instead (_edge_break_isolated)."""
     global _EB_POOL
+    if _EB_FORKED:
+        raise RuntimeError("edge_break: no worker pool in a forked process")
     if _EB_POOL is None:
         import concurrent.futures as _cf
         import multiprocessing as _mp

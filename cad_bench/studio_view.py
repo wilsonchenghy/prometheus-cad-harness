@@ -1833,6 +1833,48 @@ class Viewer:
                 return out
         return {}
 
+    def _sc_note(self, files) -> str:
+        """What changed in SolidCraft designs since the last version built from them: parameters and timeline
+        features, as ``scraft.describe_diff`` says it (the version's note, and the agent's ``next``)."""
+        snaps = getattr(self, "_sc_snaps", None)
+        if snaps is None:
+            snaps = self._sc_snaps = {}
+        lines = []
+        for f in files:
+            try:
+                now = Path(f).read_bytes()
+            except OSError:
+                continue
+            old = snaps.get(f)
+            snaps[f] = now
+            if old is None:
+                continue
+            try:
+                import tempfile
+                sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "occ_services"))
+                import scraft
+                with tempfile.NamedTemporaryFile(suffix=".sc", delete=False) as t:
+                    t.write(old)
+                try:
+                    txt = scraft.describe_diff(scraft.diff(t.name, f, measure=False))
+                finally:
+                    os.unlink(t.name)
+                lines.append(f"{Path(f).name} (SolidCraft): " + "; ".join(txt.splitlines()[:8]))
+            except Exception as e:                       # the rebuild still happens
+                lines.append(f"{Path(f).name} changed ({e.__class__.__name__})")
+        return " | ".join(lines)
+
+    def _snap_sc(self, deps):
+        snaps = getattr(self, "_sc_snaps", None)
+        if snaps is None:
+            snaps = self._sc_snaps = {}
+        for f in deps:
+            if f.endswith(".sc") and f not in snaps:
+                try:
+                    snaps[f] = Path(f).read_bytes()
+                except OSError:
+                    pass
+
     def _watch(self):
         prog = Path(self.store.program)
         deps, deps_from = {}, None
@@ -1842,6 +1884,7 @@ class Viewer:
             key = (latest, latest is not None and (self.store.vdir(latest) / "geom.json").exists())
             if key != deps_from:                        # (a new version built: the helpers it imported, as they are now)
                 deps_from, deps = key, self._deps()
+                self._snap_sc(deps)
             changed = []
             for f, m0 in deps.items():                  # (a helper module edited: the program rebuilt, same text)
                 try:
@@ -1853,8 +1896,19 @@ class Viewer:
                     changed.append(Path(f).name)
             if changed:
                 time.sleep(0.15)
+                note = f"{', '.join(changed[:3])} changed"
+                sc = [f for f in deps if f.endswith(".sc") and Path(f).name in changed]
+                if sc:                                  # a SolidCraft design saved (in the app, or by the agent):
+                    note = self._sc_note(sc) or note    # say what changed in it, as the person did it
                 try:
-                    self.builder.request(prog.read_text(), "saved", f"{', '.join(changed[:3])} changed", force=True)
+                    import scraft                       # a bare .sc's program: written again (new parameters, an
+                    new = scraft.regenerate(prog)       # edited <design>.harness.py)
+                    if new is not None:
+                        self._mtime = prog.stat().st_mtime
+                except Exception:
+                    pass
+                try:
+                    self.builder.request(prog.read_text(), "saved", note, force=True)
                 except OSError:
                     pass
                 continue
@@ -2511,9 +2565,19 @@ def main(argv: List[str]) -> int:
     if not Path(a.program).is_file():
         print(f"{a.program}: no such program", file=sys.stderr)
         return 2
+    a.program = _sc_program(a.program)
     serve(a.program, a.out, a.port, not a.no_open, full=a.full, watch=not a.no_watch, renders=not a.no_renders,
           checks=not a.no_checks, build_first=not a.no_build)
     return 0
+
+
+def _sc_program(prog: str) -> str:
+    """a bare SolidCraft design (.sc) opens through the harness program scraft.program writes for it"""
+    if not str(prog).endswith(".sc"):
+        return prog
+    sys.path.insert(0, str(BACKEND / "occ_services"))
+    import scraft
+    return scraft.program(prog)
 
 
 # ------------------------------------------------------------------------------------------------------- start page

@@ -1548,6 +1548,9 @@ def test_stacked_plates_a_hairline_apart_are_flagged():
     seated = Pos(5, 0, 4 + 2) * Box(50, 40, 4)            # touching: a mate
     assert stacked_faces([("a", base), ("b", near)])[0]["gap_mm"] == 1.0
     assert not stacked_faces([("a", base), ("b", far)]) and not stacked_faces([("a", base), ("b", seated)])
+    for eps in (-1e-12, 1e-12):                           # exactly at the 0.5 mm bound: a fit, whatever the last digit
+        fit = Pos(5, 0, 4 + 0.5 + eps + 2) * Box(50, 40, 4)
+        assert not stacked_faces([("a", base), ("b", fit)])
 
 
 def test_bought_part_poking_through_an_opening_is_flagged():

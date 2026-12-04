@@ -781,3 +781,21 @@ def test_the_pcb_board_cache_carries_no_triangulation(tmp_path, monkeypatch):
     assert files and not any(_has_triangulation(build123d.import_brep(str(f))) for f in files)
     again = b.parts(0.0, models=False)                   # (read back from the cache)
     assert set(again) == set(first) and not any(_has_triangulation(s) for s in again.values())
+
+
+def test_a_compound_built_from_another_s_children_leaves_it_whole():
+    """build123d's Compound(children=...) took each child out of the Compound it was in. Under the statement cache a
+    MOTION pose got the modelled pose's child objects back and emptied its part (the dog's 4-header hdr_bus became
+    one header: 9 false 0 mm near misses). incr_cache.keep_compounds_whole gives such a child as a copy."""
+    bd = pytest.importorskip("build123d")
+    import incr_cache
+    incr_cache.keep_compounds_whole()
+    a, b, c = bd.Box(1, 1, 1), bd.Pos(3, 0, 0) * bd.Box(1, 1, 1), bd.Pos(6, 0, 0) * bd.Box(1, 1, 1)
+    a.label = "hdr"
+    first = bd.Compound(children=[a, b, c], label="hdr_bus")
+    again = bd.Compound(children=[a, b, c], label="hdr_bus")          # a pose's program, the same child objects
+    assert len(first.solids()) == 3 and len(again.solids()) == 3
+    assert abs(first.volume - 3.0) < 1e-9 and a.parent is first
+    assert [ch.label for ch in again.children][0] == "hdr" and again.children[1].location.position.X == 3.0
+    nested = bd.Compound(children=[first])                            # an assembly of it keeps all of it
+    assert len(nested.solids()) == 3 and len(first.solids()) == 3

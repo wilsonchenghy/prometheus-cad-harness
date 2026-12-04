@@ -1,0 +1,1206 @@
+"""Write SolidCraft designs from Python, the way a harness program writes build123d: primitives, booleans, placements,
+rounded profiles, and the harness's own ``edge_break`` rule, each as a SolidCraft timeline feature. The result is a
+``.sc`` file a person opens in SolidCraft and edits with its history (every dimension that names a parameter follows
+it), and that ``scraft.parts`` turns back into harness parts.
+
+    from scdesign import Design
+    d = Design()
+    d.param("T", 12)                                      # mm
+    base = d.profile("base", [(-142, -48), (14, -48), (14, 48), (-142, 48)], 12, height="T", z0=3)
+    d.cut(base, d.cyl_y("bore", 2, -40, 40, z=21))
+    d.edge_break(base, 2.0, keep=lambda e: e["mid"][2] < 3.05)
+    d.save("stand.sc")
+
+Every call runs at once in a headless SolidCraft session (``scraft.Session``; ``Design(connect=True)`` builds in the
+app a person has open, step by step in front of them). A failed step raises with SolidCraft's own message and leaves
+the design as it was. Names: every body is named by the caller, temporary tool bodies get ``_t<N>`` names and are used
+up by the boolean that takes them.
+
+Numbers are mm and degrees. Any number may instead be a SolidCraft expression string naming parameters (``"T + 9"``,
+``"55 deg + NOTCH * 8 deg"``): that dimension then follows the parameter, in the app and in ``scraft.parts(...,
+NAME=value)``. Edge and face picks are plain numbers (SolidCraft resolves a pick once, then follows its edge).
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import re
+import tempfile
+from pathlib import Path
+from typing import Any, Callable, Iterable, Optional, Sequence
+
+import scraft
+
+Num = Any                                   # a number or an expression string
+
+
+def _v(x: Num):
+    if isinstance(x, (int, float)) and not isinstance(x, bool):
+        return float(x)
+    return str(x)
+
+
+def _p3(p: Sequence[Num]):
+    return [_v(c) for c in p]
+
+
+class Design:
+    def __init__(self, connect=False, session: Optional[scraft.Session] = None, log: bool = False):
+        self.s = session or scraft.Session(connect=connect)
+        self._n = 0
+        self.log = log
+        self.steps: list = []                       # every command sent, in order (the design's recipe)
+        self.notes: list = []                       # what did not come out as asked (edge_break fallbacks)
+        self.kernel_ms = 0.0                        # sum of the features' own times (SolidCraft's "ms")
+        self.exact: dict = {}                       # bought parts written beside the design as BREP on save
+        self.keep_exact = False                     # every shape() kept as BREP too (sc_import: the program's
+        #   parts exactly as it made them; the STEP SolidCraft keeps of the game controller's bottom shell read
+        #   back 0.03 % small, and its export of it was empty)
+        self.meta: dict = {}                        # inserted parts' labels / colours, beside the design on save
+        self.own: dict = {}                         # placed inserted parts in their own frame (BREP on save)
+        self.verify = os.environ.get("SCDESIGN_VERIFY_BOOLEANS", "") not in ("", "0")   # every boolean replayed in
+        #   OCCT on the same bodies and the volumes compared ("strict": a disagreement raises); SolidCraft 0.52 cut a
+        #   freeform body silently wrong once (sc_freeform_bench envelope_cuts: 24 000 mm3 removed for 12 525)
+        self.verified: list = []                    # each verified boolean: target, op, volumes, ok
+
+    # ---- plumbing ----------------------------------------------------------------------------------------------
+    def run(self, command: str, **params):
+        params = {k: v for k, v in params.items() if v is not None}
+        if self.log:
+            print("sc>", command, {k: v for k, v in params.items() if k != "points"})
+        got = self.s.batch([{"command": command, "params": params}], verbose=True)
+        self.steps.append({"command": command, "params": params})
+        res = (got.get("results") or [None])[-1] if isinstance(got, dict) else got
+        if isinstance(res, dict) and isinstance(res.get("ms"), (int, float)):
+            self.kernel_ms += float(res["ms"])           # the feature's own compute time, as SolidCraft reports it
+        if isinstance(res, dict):
+            w = res.get("param_warnings")
+            if w:
+                raise scraft.SolidCraftError(f"{command}: {w}")
+        return res
+
+    def tmp(self, stem: str = "t") -> str:
+        self._n += 1                                    # (a stem ending in a digit gets a "_": "_sk3" + 6 was
+        return f"_{stem}{'_' if stem[-1:].isdigit() else ''}{self._n}"   #  "_sk36", "_sk" + 36's name)
+
+    def param(self, name: str, value: Num, unit: Optional[str] = None, comment: Optional[str] = None):
+        """A user parameter. A bare number is mm (or unitless with unit=""); a string is an expression."""
+        expr = value if isinstance(value, str) else (f"{float(value)!r} mm" if unit is None else
+                                                    f"{float(value)!r}{(' ' + unit) if unit else ''}")
+        r = self.run("parameters.add", name=name, expression=expr, unit=unit if unit is not None else None)
+        if comment:
+            self.run("parameters.comment", name=name, comment=comment)
+        return r
+
+    def set(self, name: str, expr: Num):
+        return self.run("parameters.change", name=name, expression=str(expr) if not isinstance(expr, str) else expr)
+
+    # ---- primitives (each a new body) ---------------------------------------------------------------------------
+    def box(self, name: Optional[str], size: Sequence[Num], center: Sequence[Num] = (0, 0, 0), feature=None) -> str:
+        name = name or self.tmp("box")
+        self.run("solid.box", length=_v(size[0]), width=_v(size[1]), height=_v(size[2]), center=_p3(center),
+                 body_name=name, name=feature)
+        return name
+
+    def box_corner(self, name: Optional[str], size: Sequence[Num], corner: Sequence[Num], feature=None) -> str:
+        name = name or self.tmp("box")
+        self.run("solid.box", length=_v(size[0]), width=_v(size[1]), height=_v(size[2]), corner=_p3(corner),
+                 body_name=name, name=feature)
+        return name
+
+    def cylinder(self, name: Optional[str], r: Num, h: Num, base: Sequence[Num] = (0, 0, 0), axis="Z",
+                 feature=None) -> str:
+        """A cylinder from the centre of its bottom face ``base`` along ``axis`` (X / Y / Z or [x, y, z])."""
+        name = name or self.tmp("cyl")
+        ax = axis if isinstance(axis, str) else [_v(a) for a in axis]
+        self.run("solid.cylinder", radius=_v(r), height=_v(h), base=_p3(base), axis=ax, body_name=name, name=feature)
+        return name
+
+    def cyl_y(self, name: Optional[str], r: Num, y0: float, y1: float, x: Num = 0.0, z: Num = 0.0) -> str:
+        """pcad's ``along_y``: a cylinder of radius r along Y from y0 to y1 through (x, z)."""
+        return self.cylinder(name, r, float(y1) - float(y0), (x, float(y0), z), "Y")
+
+    def tube(self, name: Optional[str], od: Num, id_: Num, h: Num, base: Sequence[Num] = (0, 0, 0),
+             centered: bool = False) -> str:
+        """pcad's ``tube``: a hollow cylinder along Z from ``base`` (``centered``: base is its middle)."""
+        bx, by, bz = base
+        z0 = (f"({bz}) - ({h}) / 2" if not isinstance(bz, (int, float)) or not isinstance(h, (int, float))
+              else bz - h / 2) if centered else bz
+        t = self.cylinder(name, f"({od}) / 2" if isinstance(od, str) else od / 2, h, (bx, by, z0))
+        if (isinstance(id_, str) or id_ > 0):
+            z1 = f"({z0}) - 1 mm" if isinstance(z0, str) else z0 - 1.0
+            hh = f"({h}) + 2 mm" if isinstance(h, str) else h + 2.0
+            self.cut(t, self.cylinder(None, f"({id_}) / 2" if isinstance(id_, str) else id_ / 2, hh, (bx, by, z1)))
+        return t
+
+    def sphere(self, name: Optional[str], r: Num, center: Sequence[Num] = (0, 0, 0)) -> str:
+        name = name or self.tmp("sph")
+        self.run("solid.sphere", radius=_v(r), center=_p3(center), body_name=name)
+        return name
+
+    def profile(self, name: Optional[str], points: Sequence[Sequence[float]], radii=0.0, height: Num = 1.0,
+                z0: Num = 0.0, plane: Optional[dict] = None, feature=None, direction: str = "positive") -> str:
+        """pcad's ``rounded_profile``: a closed polygon (sketch x, y) with each corner rounded (one radius or one per
+        corner, 0 = sharp), extruded ``height`` along the sketch normal. Default plane: XY at z = ``z0``.
+        ``plane``: {origin, x_dir, y_dir} (numbers) for any other."""
+        name = name or self.tmp("prof")
+        pts = [[_v(x), _v(y)] for x, y in points]          # expressions: the point follows its parameters
+        n = len(pts)
+        rr = list(radii) if isinstance(radii, (list, tuple)) else [radii] * n
+        if plane is None:
+            if isinstance(z0, (int, float)):
+                pl: Any = {"origin": [0.0, 0.0, float(z0)], "x_dir": [1.0, 0.0, 0.0], "y_dir": [0.0, 1.0, 0.0]}
+                off = None
+            else:
+                pl, off = "XY", str(z0)
+        else:
+            pl, off = plane, None
+        sk = self.tmp("sk")
+        self.run("sketch.create", plane=pl, offset=off, name=sk)
+        made = self.run("sketch.line", points=pts, closed=True)
+        # a corner given as plain numbers is not held by them (SolidCraft: only an expression naming a parameter fixes
+        # a point): fix those, or a later parameter change lets the solver move them (the profile goes skew)
+        ids = ((made or {}).get("created") or {}).get("points") or []
+        loose = [ids[i] for i, (x, y) in enumerate(pts) if i < len(ids) and isinstance(x, float) and isinstance(y, float)]
+        if loose:
+            self.run("sketch.constraint.fix", entities=loose, fixed=True)
+        # corner i is where line i-1 (l{i}) meets line i (l{i+1}); sketch.line numbers lines l1..ln from point 0
+        groups: dict = {}
+        for i in range(n):
+            r = rr[i]
+            if isinstance(r, str) or (r and float(r) > 0):
+                a, b = f"l{i if i else n}", f"l{i + 1}"
+                groups.setdefault(_v(r), []).append({"a": a, "b": b})
+        for r, corners in groups.items():
+            self.run("sketch.fillet", points=corners, radius=r)
+        st = self.s.execute("sketch.solve")
+        dof = (st or {}).get("dof") if isinstance(st, dict) else None
+        if dof not in (0, None):
+            raise scraft.SolidCraftError(f"profile {name}: the sketch is left with {dof} degrees of freedom: it would "
+                                         f"move when a parameter changes")
+        self.run("sketch.finish")
+        self.run("solid.extrude", distance=_v(height), body_name=name, name=feature, direction=direction,
+                 sketch=sk)
+        return name
+
+    def _closed_sketch(self, plane, pts, offset=None) -> str:
+        """a closed polyline sketch, every plain-number corner fixed; returns the sketch's name"""
+        sk = self.tmp("sk")
+        self.run("sketch.create", plane=plane, offset=offset, name=sk)
+        made = self.run("sketch.line", points=[[_v(x), _v(y)] for x, y in pts], closed=True)
+        ids = ((made or {}).get("created") or {}).get("points") or []
+        loose = [ids[i] for i, (x, y) in enumerate(pts) if i < len(ids) and isinstance(x, (int, float))
+                 and isinstance(y, (int, float))]
+        if loose:
+            self.run("sketch.constraint.fix", entities=loose, fixed=True)
+        return sk
+
+    def revolve(self, name: Optional[str], rz_points: Sequence[Sequence[float]], angle: Num = 360.0,
+                feature=None, to_axis: bool = False) -> str:
+        """pcad's ``revolve_profile``: a closed (r, z) polyline turned about world Z, closed from its last point
+        straight back to its first. ``to_axis``: first back to the axis at the last z (a lathe() as the glass
+        bottle program writes it)."""
+        name = name or self.tmp("rev")
+        pts = [(float(r), float(z)) for r, z in rz_points]
+        if to_axis and pts[-1][0] != 0.0:
+            pts.append((0.0, pts[-1][1]))
+        if pts[0] == pts[-1]:
+            pts = pts[:-1]
+        sk = self._closed_sketch({"origin": [0.0, 0.0, 0.0], "x_dir": [1.0, 0.0, 0.0], "y_dir": [0.0, 0.0, 1.0]}, pts)
+        self.run("sketch.finish")
+        self.run("solid.revolve", sketch=sk, axis="Z", angle=(f"{float(angle)!r} deg" if isinstance(angle, (int, float))
+                                                            else angle), body_name=name, name=feature)
+        return name
+
+    def helical_ridge(self, name: Optional[str], section: Sequence[Sequence[float]], r: float, z0: float,
+                      turns: float, pitch: Num, left: bool = False, feature=None) -> str:
+        """A thread ridge: the closed ``section`` (sketch x radial out, y down the axis, as build123d's
+        Plane(origin=(r, 0, z0), x_dir=(1, 0, 0), z_dir=(0, 1, 0)) sketches it) swept along a helix of radius r
+        from z0, ``turns`` turns of ``pitch`` (right hand unless ``left``): build123d's sweep along Helix, as
+        SolidCraft's Coil feature."""
+        name = name or self.tmp("thr")
+        sk = self._closed_sketch({"origin": [float(r), 0.0, float(z0)], "x_dir": [1.0, 0.0, 0.0],
+                                  "y_dir": [0.0, 0.0, -1.0]}, section)
+        self.run("sketch.finish")
+        self.run("solid.coil", revolutions=float(turns), pitch=_v(pitch), sketch=sk, clockwise=bool(left),
+                 base=[0.0, 0.0, float(z0)], axis="Z", body_name=name, name=feature)
+        return name
+
+    # ---- loft, sweep, shell, pattern (build123d's loft / sweep / offset(openings=) / PolarLocations) ---------------
+    def _section_sketch(self, plane, sec) -> str:
+        """a closed section on ``plane``: a polygon [(x, y) ...] or a circle given as its radius (centred) or
+        ("circle", cx, cy, r); every plain number held (SolidCraft keeps only expression points), the sketch left
+        finished. Returns the sketch's name."""
+        if isinstance(sec, (tuple, list)) and sec and sec[0] == "airfoil":    # ("airfoil", "2412", chord[, pivot])
+            sk = self.tmp("sk")                                                #  a NACA 4-digit section, leading edge at
+            self.run("sketch.create", plane=plane, name=sk)                   #  the origin (or its pivot share there)
+            made = self.run("sketch.insert_airfoil", text=naca4_dat(str(sec[1])), chord=float(sec[2]),
+                            pivot=float(sec[3]) if len(sec) > 3 else 0.0)
+            cr = (made or {}).get("created") or {}
+            if cr.get("points"):
+                self.run("sketch.constraint.fix", entities=cr["points"], fixed=True)
+            st = self.s.execute("sketch.solve")
+            dof = (st or {}).get("dof") if isinstance(st, dict) else None
+            if dof not in (0, None):
+                raise scraft.SolidCraftError(f"airfoil section {sk}: {dof} degrees of freedom left")
+            self.run("sketch.finish")
+            return sk
+        if isinstance(sec, (tuple, list)) and sec and sec[0] == "ellipse":    # ("ellipse", a, b): centred, a along x
+            sk = self.tmp("sk")
+            self.run("sketch.create", plane=plane, name=sk)
+            made = self.run("sketch.ellipse", center=[0.0, 0.0], major=[_v(sec[1]), 0.0], minor_radius=_v(sec[2]))
+            cr = (made or {}).get("created") or {}
+            if cr.get("points"):
+                self.run("sketch.constraint.fix", entities=cr["points"], fixed=True)
+            st = self.s.execute("sketch.solve")
+            dof = (st or {}).get("dof") if isinstance(st, dict) else None
+            if dof not in (0, None):
+                raise scraft.SolidCraftError(f"ellipse section {sk}: {dof} degrees of freedom left")
+            self.run("sketch.finish")
+            return sk
+        if isinstance(sec, (tuple, list)) and sec and sec[0] == "spline":     # a smooth closed curve through points
+            sk = self.tmp("sk")
+            self.run("sketch.create", plane=plane, name=sk)
+            made = self.run("sketch.spline.fit_point", points=[[_v(x), _v(y)] for x, y in sec[1]], periodic=True)
+            cr = (made or {}).get("created") or {}
+            if cr.get("points"):                                      # held: the fit points and their handles
+                self.run("sketch.constraint.fix", entities=cr["points"], fixed=True)
+            st = self.s.execute("sketch.solve")
+            dof = (st or {}).get("dof") if isinstance(st, dict) else None
+            if dof not in (0, None):
+                raise scraft.SolidCraftError(f"spline section {sk}: {dof} degrees of freedom left")
+            self.run("sketch.finish")
+            return sk
+        if isinstance(sec, (int, float, str)) or (isinstance(sec, (tuple, list)) and sec and sec[0] == "circle"):
+            cx, cy, r = (0.0, 0.0, sec) if not isinstance(sec, (tuple, list)) else sec[1:]
+            sk = self.tmp("sk")
+            self.run("sketch.create", plane=plane, name=sk)
+            made = self.run("sketch.circle.center", center=[_v(cx), _v(cy)], radius=_v(r))
+            cr = (made or {}).get("created") or {}
+            pts = cr.get("points") or []
+            if pts and isinstance(cx, (int, float)) and isinstance(cy, (int, float)):
+                self.run("sketch.constraint.fix", entities=pts, fixed=True)
+            if isinstance(r, (int, float)) and not cr.get("dimensions") and cr.get("curves"):
+                dim = self.run("sketch.dimension", entities=cr["curves"][:1], value=2.0 * float(r))
+                if (dim or {}).get("type") != "DiameterDimension":      # (a circle's dimension is its diameter)
+                    raise scraft.SolidCraftError(f"section circle: expected a diameter dimension, got {dim}")
+        else:
+            sk = self._closed_sketch(plane, sec)
+        st = self.s.execute("sketch.solve")
+        dof = (st or {}).get("dof") if isinstance(st, dict) else None
+        if dof not in (0, None):
+            raise scraft.SolidCraftError(f"section sketch {sk}: {dof} degrees of freedom left: it would move when a "
+                                         f"parameter changes")
+        self.run("sketch.finish")
+        return sk
+
+    @staticmethod
+    def _plane(origin, z_dir, x_dir=None) -> dict:
+        """{origin, x_dir, y_dir} of the plane through ``origin`` square to ``z_dir`` (x_dir as build123d's Plane
+        picks it when not given)"""
+        import numpy as np
+        z = np.asarray(z_dir, float)
+        z /= np.linalg.norm(z)
+        if x_dir is None:
+            ref = np.array([0.0, 0.0, 1.0]) if abs(z[2]) < 0.9 else np.array([1.0, 0.0, 0.0])
+            x = np.cross(ref, z) if abs(z[2]) < 0.9 else ref - z * (ref @ z)
+        else:
+            x = np.asarray(x_dir, float) - z * (np.asarray(x_dir, float) @ z)
+        x /= np.linalg.norm(x)
+        y = np.cross(z, x)
+        return {"origin": [float(c) for c in origin], "x_dir": [float(c) for c in x], "y_dir": [float(c) for c in y]}
+
+    # ---- freeform: 3D curves, rails, surfaces (Nov 29) ---------------------------------------------------------------
+    def curve3d(self, points: Sequence[Sequence[float]], sketch: Optional[str] = None, closed: bool = False) -> tuple:
+        """a smooth 3D curve through world ``points`` in a 3D sketch (a new one unless ``sketch``), its fit points
+        held; ``closed``: back through the first point. Returns (sketch, [curve ids]); the sketch is left finished."""
+        pts = [list(map(float, q)) for q in points]
+        if closed and pts[0] != pts[-1]:
+            pts.append(pts[0])
+        if sketch is None:
+            sketch = self.tmp("sk3")
+            self.run("sketch.create3d", name=sketch)
+        else:
+            self.run("sketch.edit", sketch=sketch)
+        made = self.run("sketch.spline3d", points=pts)
+        cr = (made or {}).get("created") or {}
+        if cr.get("points"):
+            self.run("sketch.constraint.fix", entities=cr["points"], fixed=True)
+        self.run("sketch.finish")                     # (a 3D spline is a wire, "w1": its points are its own)
+        return sketch, list(cr.get("curves") or cr.get("wires") or (made or {}).get("curves") or [])
+
+    def pipe3d(self, name: Optional[str], points: Sequence[Sequence[float]], diameter: Num, feature=None) -> str:
+        """a round tube along a smooth 3D curve through ``points`` (``sweep`` needs a flat path; a bike saddle's
+        rails, a cable, a handlebar bend in 3D)"""
+        name = name or self.tmp("pipe")
+        sk, cv = self.curve3d(points)
+        self.run("solid.pipe", path_sketch=sk, path=cv, diameter=_v(diameter), body_name=name, name=feature)
+        return name
+
+    def limb(self, name: Optional[str], points: Sequence[Sequence[float]], r0: float, r1: float, n: int = 6,
+             aspect: float = 1.0, feature=None) -> str:
+        """A tapering tube along a smooth 3D curve (a Catmull-Rom curve through ``points``): a loft of ``n`` ellipses
+        on planes square to the curve, radius ``r0`` -> ``r1`` (the second half axis ``aspect`` times it). For
+        branches, limbs, horns, tails: ``pipe3d`` keeps one diameter and ``sweep`` needs a planar path."""
+        path = catmull_rom(points, 8)
+        idx = [round(i * (len(path) - 1) / (n - 1)) for i in range(n)]
+        for k in range(1, n - 1):                      # the loft bending tighter (through its sections' centres) than
+            a_, b_, c_ = path[idx[k - 1]], path[idx[k]], path[idx[k + 1]]   # the tube is thick folds through itself
+            ab, bc, ac = math.dist(a_, b_), math.dist(b_, c_), math.dist(a_, c_)   # (SolidCraft then refuses a later
+            cr = [(b_[1] - a_[1]) * (c_[2] - a_[2]) - (b_[2] - a_[2]) * (c_[1] - a_[1]),   # boolean: "Bad Infinite
+                  (b_[2] - a_[2]) * (c_[0] - a_[0]) - (b_[0] - a_[0]) * (c_[2] - a_[2]),   #  Region")
+                  (b_[0] - a_[0]) * (c_[1] - a_[1]) - (b_[1] - a_[1]) * (c_[0] - a_[0])]
+            area2 = math.sqrt(sum(v * v for v in cr))
+            if area2 > 1e-9:
+                rc = ab * bc * ac / (2 * area2)        # the circle through three sections' centres
+                r_here = (r0 + (r1 - r0) * k / (n - 1)) * max(1.0, aspect)
+                # (measured: the loft folded at 0.98 x the tube's radius - the sea serpent's first wave; built designs
+                #  sit at 1.7 x and up)
+                if 1.2 * r_here <= rc < 1.6 * r_here:
+                    self.notes.append({"limb": name, "bend_radius": round(rc, 1), "tube_radius": round(r_here, 1),
+                                       "at": [round(v, 1) for v in b_]})
+                elif rc < 1.2 * r_here:
+                    raise scraft.SolidCraftError(
+                        f"limb {name or ''}: the curve bends with a {rc:.1f} mm radius near {tuple(round(v, 1) for v in b_)}, "
+                        f"under 1.2 x the tube's {r_here:.1f} mm: the loft would fold through itself - spread the "
+                        f"points or thin the tube there")
+        secs = []
+        for k, i in enumerate(idx):
+            p = path[i]
+            q, o = path[min(i + 1, len(path) - 1)], path[max(i - 1, 0)]
+            t = [q[j] - o[j] for j in range(3)]
+            m = math.sqrt(sum(c * c for c in t)) or 1.0
+            t = [c / m for c in t]
+            a = [0.0, 0.0, 1.0] if abs(t[2]) < 0.9 else [1.0, 0.0, 0.0]
+            x = [a[1] * t[2] - a[2] * t[1], a[2] * t[0] - a[0] * t[2], a[0] * t[1] - a[1] * t[0]]
+            mx = math.sqrt(sum(c * c for c in x))
+            x = [c / mx for c in x]
+            y = [t[1] * x[2] - t[2] * x[1], t[2] * x[0] - t[0] * x[2], t[0] * x[1] - t[1] * x[0]]
+            r = r0 + (r1 - r0) * k / (n - 1)
+            secs.append(({"origin": [float(c) for c in p], "x_dir": x, "y_dir": y}, ("ellipse", r, r * aspect)))
+        return self.loft(name, secs, feature=feature)
+
+    def polyline3d(self, points: Sequence[Sequence[float]], sketch: Optional[str] = None) -> tuple:
+        """straight 3D lines through world ``points`` (a 3D sketch), held. Returns (sketch, [curve ids])."""
+        if sketch is None:
+            sketch = self.tmp("sk3")
+            self.run("sketch.create3d", name=sketch)
+        else:
+            self.run("sketch.edit", sketch=sketch)
+        made = self.run("sketch.line3d", points=[list(map(float, q)) for q in points])
+        cr = (made or {}).get("created") or {}
+        if cr.get("points"):
+            self.run("sketch.constraint.fix", entities=cr["points"], fixed=True)
+        self.run("sketch.finish")
+        return sketch, list(cr.get("curves") or [])
+
+    def surface_loft(self, name: Optional[str], sections: Sequence, continuity=("g0", "g0"), crown=(0.0, 0.0),
+                     closed: bool = True, feature=None) -> str:
+        """an open surface (no caps) through sections in order: each (z | plane, section) as ``loft``'s, or a 3D
+        point list (a smooth curve through them; ``closed`` ones closed)"""
+        name = name or self.tmp("srf")
+        secs = []
+        for sec in sections:
+            if isinstance(sec, (list, tuple)) and sec and isinstance(sec[0], (list, tuple)) and len(sec[0]) == 3:
+                sk, cv = self.curve3d(sec, closed=closed)
+                secs.append({"sketch": sk, "curves": cv})
+            else:
+                where, sc = sec
+                pl = (where if isinstance(where, dict) else
+                      {"origin": [0.0, 0.0, float(where)], "x_dir": [1.0, 0.0, 0.0], "y_dir": [0.0, 1.0, 0.0]})
+                secs.append({"sketch": self._section_sketch(pl, sc)})
+        self.run("surface.loft", sections=secs, continuity=list(continuity), crown=[float(c) for c in crown],
+                 body_name=name, name=feature)
+        return name
+
+    def network(self, name: Optional[str], u: Sequence, v: Sequence = (), feature=None) -> str:
+        """a surface through a curve network (Coons / Gordon): ``u`` curves one way, ``v`` across them, each a list
+        of 3D points (a smooth curve through them) or a {"point": [x, y, z]} (a side collapsed to a point)"""
+        name = name or self.tmp("net")
+        def one(c):
+            if isinstance(c, dict):
+                return c
+            sk, cv = self.curve3d(c)
+            return {"sketch": sk, "curves": cv}
+        self.run("surface.boundary", u=[one(c) for c in u], **({"v": [one(c) for c in v]} if v else {}),
+                 body_name=name, name=feature)
+        return name
+
+    def edge_points(self, body: str, keep: Callable[[dict], bool]) -> list:
+        """the mid point of each of ``body``'s edges that ``keep`` takes (an edge: {start, mid, end, length, name}):
+        picks for patch / blend / fillet on a loop a loft split into several edges"""
+        return [list(map(float, e["mid"])) for e in self.edges(body) if keep(e)]
+
+    def patch(self, name: Optional[str], body: str, edges: Sequence[Sequence[float]], continuity="g1",
+              points: Sequence = (), crown: float = 0.0, feature=None) -> str:
+        """a smooth face filling a closed loop of ``body``'s edges (points on them), meeting the faces beside it
+        with ``continuity``; ``points`` it passes through, ``crown`` how full"""
+        name = name or self.tmp("pch")
+        kw = {"points": [list(map(float, q)) for q in points]} if points else {}
+        if crown:
+            kw["crown"] = float(crown)
+        self.run("surface.patch", body=body, edges=[list(map(float, q)) for q in edges], continuity=continuity,
+                 body_name=name, name=feature, **kw)
+        return name
+
+    def blend(self, name: Optional[str], a: tuple, b: tuple, continuity=("g1", "g1"), bulge=(0.0, 0.0),
+              stitch: bool = False, feature=None) -> str:
+        """a blend surface from edge chain a = (body, [points on its edges]) to b, G1 / G2 to the faces there"""
+        name = name or self.tmp("bln")
+        self.run("surface.blend", **{"from": {"body": a[0], "edges": [list(map(float, q)) for q in a[1]]},
+                                     "to": {"body": b[0], "edges": [list(map(float, q)) for q in b[1]]}},
+                 continuity=list(continuity), bulge=[float(x) for x in bulge], stitch=bool(stitch),
+                 body_name=name, name=feature)
+        return name
+
+    def stitch(self, bodies: Sequence[str], tolerance: Num = None, feature=None) -> str:
+        """sew surface bodies into the first (a solid when they close); returns the first's name"""
+        kw = {"tolerance": _v(tolerance)} if tolerance is not None else {}
+        self.run("surface.stitch", bodies=list(bodies), name=feature, **kw)
+        return bodies[0]
+
+    def thicken(self, name: Optional[str], bodies, thickness: Num, symmetric: bool = False, feature=None) -> str:
+        """surface bodies made solid ``thickness`` thick along their normals (negative: against them)"""
+        name = name or self.tmp("thk")
+        self.run("surface.thicken", bodies=[bodies] if isinstance(bodies, str) else list(bodies),
+                 thickness=_v(thickness), symmetric=bool(symmetric), body_name=name, name=feature)
+        return name
+
+    def hollow_loft(self, name: Optional[str], sections: Sequence, wall: float, open_end: Optional[str] = "top",
+                    feature=None, axis: str = "z") -> str:
+        """a freeform vessel: a loft through horizontal closed spline sections [(z, [(x, y) ...]) ...] (bottom up),
+        hollowed by a cavity lofted through the same sections offset ``wall`` inward (each outline moved along its
+        own normals) - SolidCraft's Shell cannot offset most spline lofts (Nov 29) and refuses a thickened stitched
+        surface. ``open_end``: "top" or "bottom" (the cavity runs out through that end) or None (closed: the cavity
+        stops a wall short of both ends). Returns the body's name."""
+        name = name or self.tmp("vessel")
+        pz = (lambda z: {"origin": [0.0, 0.0, float(z)], "x_dir": [1.0, 0.0, 0.0], "y_dir": [0.0, 1.0, 0.0]}) \
+            if axis == "z" else \
+            (lambda x: {"origin": [float(x), 0.0, 0.0], "x_dir": [0.0, 1.0, 0.0], "y_dir": [0.0, 0.0, 1.0]})
+        #   (axis "x": the sections lie in YZ planes at x (their points (y, z)), lofted along X; "top" is the far end)
+        secs = [(float(z), [tuple(map(float, q)) for q in pts]) for z, pts in sections]
+        self.loft(name, [(pz(z), ("spline", pts)) for z, pts in secs])
+        z0, z1 = secs[0][0], secs[-1][0]
+        inner = []
+        for z, pts in secs:
+            zc = z
+            if z == z0 and open_end != "bottom":
+                zc = z0 + wall                     # a floor a wall thick
+            if z == z1 and open_end != "top":
+                zc = z1 - wall                     # a roof a wall thick
+            inner.append((zc, offset_outline(pts, wall)))
+        inner = [q for i, q in enumerate(inner) if i == 0 or q[0] > inner[i - 1][0] + 1e-6]
+        cav = self.loft(None, [(pz(z), ("spline", pts)) for z, pts in inner])
+        #   the open end: a short prism of the end's inner outline through it, fused on (an extra loft section past
+        #   the end bends the whole smooth loft: the robot head's cavity bulged out through its wall 30 mm up, Nov 29)
+        if open_end in ("top", "bottom"):
+            ze, pe = (z1, inner[-1][1]) if open_end == "top" else (z0, inner[0][1])
+            plug = self.loft(None, [(pz(ze - wall), ("spline", pe)), (pz(ze + wall), ("spline", pe))])
+            self.fuse(cav, plug)
+        self.cut(name, cav, feature=feature)
+        return name
+
+    def loft(self, name: Optional[str], sections: Sequence, ruled: bool = False, feature=None,
+             rails: Sequence = (), rail_fit: Optional[str] = None) -> str:
+        """build123d's loft through closed sections, in order: each ``(z, section)`` (on the XY plane at height z)
+        or ``(plane, section)`` with plane {origin, x_dir, y_dir}; a section is a polygon [(x, y) ...], a radius
+        (a centred circle), ("circle", cx, cy, r) or ("spline", [(x, y) ...]) (a smooth closed curve through the
+        points). ``rails``: guide curves (3D point lists) from the first section to the last, through every
+        section's outline, which the loft follows between the sections. Smooth through the sections (``ruled`` is not offered by
+        SolidCraft's Loft: refused rather than built differently)."""
+        if ruled:
+            raise scraft.SolidCraftError("loft(ruled=True): SolidCraft's Loft is smooth only; loft pairs of sections")
+        name = name or self.tmp("loft")
+        sks = []
+        for where, sec in sections:
+            pl = (where if isinstance(where, dict) else
+                  {"origin": [0.0, 0.0, float(where)], "x_dir": [1.0, 0.0, 0.0], "y_dir": [0.0, 1.0, 0.0]})
+            sks.append(self._section_sketch(pl, sec))
+        kw = {}
+        if rails:                                      # guide rails: 3D point lists, smooth curves through them
+            kw["rails"] = [dict(zip(("sketch", "curves"), self.curve3d(r))) for r in rails]
+            if rail_fit:
+                kw["rail_fit"] = rail_fit
+        self.run("solid.loft", sections=[{"sketch": s} for s in sks], body_name=name, name=feature, **kw)
+        return name
+
+    def sweep(self, name: Optional[str], section, path: Sequence[Sequence[float]], smooth: bool = False,
+              twist: Num = None, scale: Num = None, feature=None) -> str:
+        """build123d's sweep of a closed ``section`` (a polygon in the plane square to the path at its start, x
+        across the path's plane, or a radius: a round wire) along a planar ``path`` of 3D points: straight lines
+        (mitred at the corners, build123d's Transition.RIGHT) or, ``smooth``, build123d's ``Spline`` through them
+        (the same B-spline: its poles and knots)."""
+        import numpy as np
+        name = name or self.tmp("swp")
+        P = np.asarray(path, float)
+        if len(P) < 2:
+            raise ValueError("sweep: a path needs two points")
+        t0 = P[1] - P[0]
+        n = None                                       # the path's plane normal (any for a straight path)
+        for k in range(2, len(P)):
+            c = np.cross(P[1] - P[0], P[k] - P[0])
+            if np.linalg.norm(c) > 1e-9 * max(1.0, np.linalg.norm(t0) ** 2):
+                n = c / np.linalg.norm(c)
+                break
+        if n is None:
+            n = np.cross(t0, [0.0, 0.0, 1.0] if abs(t0[2]) < 0.9 * np.linalg.norm(t0) else [1.0, 0.0, 0.0])
+            n /= np.linalg.norm(n)
+        off = [float(np.dot(p - P[0], n)) for p in P]
+        if max(abs(o) for o in off) > 1e-6:
+            raise ValueError("sweep: the path must lie in one plane (SolidCraft's path is a 2D sketch here)")
+        ppl = self._plane(P[0], n, x_dir=t0)
+        X, Y = np.asarray(ppl["x_dir"]), np.asarray(ppl["y_dir"])
+        uv = [[float((p - P[0]) @ X), float((p - P[0]) @ Y)] for p in P]
+        psk = self.tmp("path")
+        self.run("sketch.create", plane=ppl, name=psk)
+        if smooth:                                     # build123d's own Spline through the points, given to SolidCraft
+            made = self.run("sketch.spline.control_knots", **_bspline_uv(P, P[0], X, Y))   # as its exact B-spline
+        else:
+            made = self.run("sketch.line", points=uv, closed=False)
+        cr = (made or {}).get("created") or {}
+        if cr.get("points"):
+            self.run("sketch.constraint.fix", entities=cr["points"], fixed=True)
+        curves = cr.get("curves") or []
+        self.run("sketch.finish")
+        if smooth:                                     # square to the spline where it starts (not to the first chord:
+            from build123d import Spline               #  the sweep keeps the section's tilt all along: 5-13 % short)
+            tv = Spline(*[tuple(map(float, p)) for p in P]).tangent_at(0)
+            t0 = np.array([tv.X, tv.Y, tv.Z])
+        sk = self._section_sketch(self._plane(P[0], t0, x_dir=n), section)
+        self.run("solid.sweep", sketch=sk, path_sketch=psk, path=curves, body_name=name, name=feature,
+                 twist=(f"{float(twist)!r} deg" if isinstance(twist, (int, float)) else twist),
+                 scale=_v(scale) if scale is not None else None)
+        return name
+
+    def shell(self, body: str, open_faces: Sequence[Sequence[float]] = (), thickness: Num = 1.0,
+              direction: str = "inside", feature=None):
+        """build123d's offset(openings=...) / Shell: the body hollowed to walls ``thickness`` thick, the faces through
+        the points ``open_faces`` removed (none: closed inside)."""
+        return self.run("solid.shell", body=body, faces=[[float(c) for c in p] for p in open_faces],
+                        thickness=_v(thickness), direction=direction, name=feature)
+
+    def pattern_circular(self, bodies, count: int, axis: Sequence[Sequence[float]] = ((0, 0, 0), (0, 0, 1)),
+                         angle: Num = 360.0, join: bool = False, feature=None) -> list:
+        """PolarLocations: ``count`` copies of ``bodies`` about the axis (origin, direction) over ``angle`` (360:
+        evenly round, the original one of them). Returns the copies' body names."""
+        bodies = [bodies] if isinstance(bodies, str) else list(bodies)
+        before = set(self.bodies())
+        self.run("solid.pattern.circular", bodies=bodies, count=int(count),
+                 axis={"origin": [float(c) for c in axis[0]], "dir": [float(c) for c in axis[1]]},
+                 angle=(f"{float(angle)!r} deg" if isinstance(angle, (int, float)) else angle), join=join or None,
+                 name=feature)
+        return [b for b in self.bodies() if b not in before]
+
+    def rounded_rect(self, name: Optional[str], L: Num, W: Num, r: Num, height: Num, center=(0.0, 0.0),
+                     z0: Num = 0.0, plane=None) -> str:
+        """A centred rounded rectangle extruded; L, W (and the centre) may be expressions."""
+        cx, cy = center
+        if all(isinstance(v, (int, float)) for v in (L, W, cx, cy)):
+            pts = [(cx - L / 2, cy - W / 2), (cx + L / 2, cy - W / 2), (cx + L / 2, cy + W / 2), (cx - L / 2, cy + W / 2)]
+        else:
+            X = lambda sg, v: f"({cx}) {sg} ({v}) / 2" if not isinstance(cx, (int, float)) or cx else f"{sg}({v}) / 2"
+            Y = lambda sg, v: f"({cy}) {sg} ({v}) / 2" if not isinstance(cy, (int, float)) or cy else f"{sg}({v}) / 2"
+            pts = [(X("-", L), Y("-", W)), (X("+", L), Y("-", W)), (X("+", L), Y("+", W)), (X("-", L), Y("+", W))]
+        return self.profile(name, pts, r, height, z0=z0, plane=plane)
+
+    def insert_step(self, path, name: Optional[str] = None) -> list:
+        """A STEP file's solids as bodies (a bought part: a screw, a motor). Returns the new body names; a single
+        solid is renamed ``name``."""
+        before = set(self.bodies())
+        self.run("file.insert_step", path=str(Path(path).resolve()), flatten=True, name=name)
+        new = [b for b in self.bodies() if b not in before]
+        if name and len(new) == 1:
+            self.rename(new[0], name)
+            new = [name]
+        return new
+
+    def shape(self, name: str, shape, probe: bool = True) -> str:
+        """A build123d shape as a body (through STEP): for bought parts drawn by pcad (screws, nuts, bearings, servos).
+        A shape of several solids becomes bodies ``name#0``, ``name#1`` ... (one part again in ``scraft.parts``).
+
+        ``probe``: also a tiny asymmetric tetrahedron ``name#probe`` that every move of ``name`` carries
+        (``move`` moves a name's ``#`` companions with it). ``scraft.parts`` reads the part's rigid placement off it and
+        places the exact shape stored in the design (the Import feature's STEP), not SolidCraft's re-export of it:
+        exact, and immune to SolidCraft's STEP writer (which gives OCCT an unsound ball bearing)."""
+        from build123d import export_step, Compound, Solid
+        name = name or self.tmp("lib")
+        fd, path = tempfile.mkstemp(suffix=".step", prefix="scd_")
+        os.close(fd)
+        try:
+            try:                                      # (a part still in an assembly fails to write as it is)
+                export_step(scraft._detached(shape), path)
+            except RuntimeError:
+                export_step(Compound(children=[Solid(s.wrapped) for s in shape.solids()]), path)
+            try:
+                got = self.insert_step(path, name)
+            except scraft.SolidCraftError as e:
+                if not probe or "STEP import" not in str(e):
+                    raise
+                got, why = None, str(e)[-120:]        # SolidCraft cannot read it (a solid its STEP reader does not
+        finally:                                      # support yet: "SMLib renumbered the solid's faces", one part
+            os.unlink(path)                           # of the QDD quadruped, Nov 28)
+        if got is None:                               # a stand-in: its bounding box as a body, the exact shape
+            bb = shape.bounding_box()                 # kept beside the design and placed by the probe (scraft.parts
+            got = [self.box_corner(name, [max(bb.max.X - bb.min.X, 1e-3), max(bb.max.Y - bb.min.Y, 1e-3),
+                                          max(bb.max.Z - bb.min.Z, 1e-3)], [bb.min.X, bb.min.Y, bb.min.Z])]
+            self.exact[name] = shape                  # trusts it where the stand-in's box is the shape's)
+            self.notes.append(f"{name}: SolidCraft could not import it ({why}); a box stands in for it in "
+                              "the app, the exact shape is kept beside the design")
+        if len(got) > 1:                              # several solids: one body each, "name#k", which scraft.parts
+            for k, b in enumerate(got):               # gathers back into one part
+                self.rename(b, f"{name}#{k}")
+        meta = {}                                     # what the harness reads off a library part besides its shape
+        lab = getattr(shape, "label", None)           # (a board's "board:esp32_devkit:...": the board checks find
+        if lab:                                       #  it by that; a cable's "curve:..."), kept beside the design
+            meta["label"] = str(lab)
+        col = getattr(shape, "color", None)
+        if col is not None:
+            try:
+                meta["color"] = [float(c) for c in col.to_tuple()]
+            except Exception:
+                pass
+        try:                                          # its placement as a Location (Pos(...) * board(...)): a board's
+            T = shape.location.wrapped.Transformation()   # checks read the placement there, not off the geometry
+            m34 = [[T.Value(i, j) for j in range(1, 5)] for i in range(1, 4)]
+            if any(abs(m34[i][j] - (1.0 if i == j else 0.0)) > 1e-12 for i in range(3) for j in range(4)):
+                from build123d import Location as _Loc
+                meta["location"] = m34                # and its shape in its own frame (<name>.own.brep), which
+                self.own[name] = scraft._detached(shape).located(_Loc())   # scraft places at probe move x this
+                #   location (detached first: located() on a part still in an assembly deep-copies the whole
+                #   assembly, 14 s and 0.7 GB a part: the 5-inch quad's import ran out of memory, Nov 28)
+        except Exception:
+            pass
+        if meta:
+            self.meta[name] = meta
+        if probe:
+            self._probe(name)
+            if self.keep_exact or not _step_round_trips(shape):   # OCCT cannot read it back from STEP (pcad's ball
+                self.exact[name] = shape              # bearings: invalid, 5-10 % too big): kept as BREP beside the
+        return name                                   # design on save (<design>.parts/<name>.brep)
+
+    def _probe(self, name: str):
+        from build123d import export_step
+        fd, path = tempfile.mkstemp(suffix=".step", prefix="scd_probe_")
+        os.close(fd)
+        try:
+            export_step(scraft.probe_solid(), path)
+            got = self.insert_step(path, f"{name}#probe")
+        finally:
+            os.unlink(path)
+        if len(got) == 1 and got[0] != f"{name}#probe":
+            self.rename(got[0], f"{name}#probe")
+
+    # ---- booleans, placement ------------------------------------------------------------------------------------
+    def _combine(self, target, tools, op, feature=None, keep_tools=False):
+        """One Combine feature; when SolidCraft's boolean refuses the set (a tool that only touches another along
+        a line or a point), the tools one at a time, then (a join) the tools joined to each other first. Each
+        fallback is noted in ``self.notes``."""
+        kw = {"keep_tools": keep_tools} if keep_tools else {}
+        if op == "join":                           # build123d's fuse keeps touching pieces in one shape
+            kw["touching"] = "one_body"
+        before = set(self.bodies())
+
+        def strays():                              # a join that left a piece apart: "<target> (1)" ...
+            return [b for b in self.bodies() if b not in before and b.startswith(target + " (")]
+
+        def go(tgt, tls, **k):
+            self.run("solid.combine", target=tgt, tools=list(tls), operation=op, **k)
+            s = strays()
+            if s and op == "join":
+                raise scraft.SolidCraftError(f"join left {s} apart from {target}")
+
+        try:
+            go(target, tools, name=feature, **kw)
+            if op != "join":                       # a cut that splits the target: its pieces are one part, as
+                self._gather(target, strays())      # build123d keeps them ("target#k", gathered by scraft.parts)
+            return
+        except scraft.SolidCraftError as e:
+            first = str(e)
+            self._undo_to(before)
+        if op == "join" and len(tools) >= 2:       # the tools joined to each other first (they usually overlap)
+            try:
+                self.run("solid.combine", target=tools[0], tools=list(tools[1:]), operation="join",
+                         touching="one_body")
+                go(target, [tools[0]], **kw)
+                self.notes.append({"combine": target, "op": op, "fallback": "tools joined first", "why": first[:300]})
+                return
+            except scraft.SolidCraftError:
+                self._undo_to(before)
+        if len(tools) >= 2:                        # one at a time
+            try:
+                for t in tools:
+                    go(target, [t], **kw)
+                if op != "join":
+                    self._gather(target, strays())
+                self.notes.append({"combine": target, "op": op, "fallback": "one tool at a time", "why": first[:300]})
+                return
+            except scraft.SolidCraftError:
+                self._undo_to(before)
+        raise scraft.SolidCraftError(first)
+
+    def _gather(self, target: str, pieces: list):
+        have = {b for b in self.bodies() if b.startswith(target + "#")}
+        k = 1
+        for p in pieces:
+            while f"{target}#{k}" in have:
+                k += 1
+            self.rename(p, f"{target}#{k}")
+            have.add(f"{target}#{k}")
+
+    def _undo_to(self, bodies_before: set):
+        """Undo whole steps until the bodies are those of ``bodies_before`` again (a fallback's partial work)."""
+        for _ in range(12):
+            if set(self.bodies()) == bodies_before:
+                return
+            self.s.execute("edit.undo")
+            if self.steps:
+                self.steps.pop()
+
+    def fuse(self, target: str, *tools: str, feature=None) -> str:
+        tools = [t for t in tools if t]
+        if tools:
+            self._verified(target, tools, "join", lambda: self._combine(target, tools, "join", feature))
+        return target
+
+    def pieces(self, target: str) -> list:
+        """the target and the pieces an earlier cut split off it ("target#1", ...; not its "#probe")"""
+        pat = re.compile(re.escape(target) + r"(#\d+)*$")
+        return [b for b in self.bodies() if pat.match(b)] or [target]
+
+    def cut(self, target: str, *tools: str, keep_tools: bool = False, feature=None) -> str:
+        """A cut of the target and of every piece an earlier cut split off it (they are one part): before, a later
+        cut reached only the first piece (found Nov 29: a band split in two by its third cut kept its second
+        piece uncut by the next six)."""
+        tools = [t for t in tools if t]
+        if tools:
+            ps = self.pieces(target)
+            if len(ps) > 1:
+                self.notes.append({"cut": target, "pieces": ps})
+            for k, p in enumerate(ps):
+                last = k == len(ps) - 1
+                self._verified(p, tools, "cut", lambda p=p, last=last: self._combine(
+                    p, tools, "cut", feature if last else None, keep_tools=keep_tools or not last))
+        return target
+
+    def intersect(self, target: str, *tools: str, feature=None) -> str:
+        ps = self.pieces(target)
+        if len(ps) > 1:
+            self.notes.append({"intersect": target, "pieces": ps})
+        for k, p in enumerate(ps):
+            last = k == len(ps) - 1
+            kw = {} if last else {"keep_tools": True}
+            try:
+                self._verified(p, tools, "intersect", lambda p=p, kw=kw: self.run(
+                    "solid.combine", target=p, tools=list(tools), operation="intersect", name=feature if last else None,
+                    **kw))
+            except scraft.SolidCraftError as e:
+                if len(ps) == 1:
+                    raise
+                self.remove(p)                     # (a piece the tools do not reach: nothing of it is left)
+                self.notes.append({"intersect": target, "piece_removed": p, "why": str(e)[-160:]})
+        return target
+
+    def _verified(self, target: str, tools, op: str, do):
+        """``do()`` (a boolean on ``target``); with ``self.verify``, the same boolean in OCCT on the bodies as
+        SolidCraft had them, and SolidCraft's result's volume (OCCT measuring both) against OCCT's."""
+        if not self.verify:
+            return do()
+        try:
+            a = self.body_shape(target)
+            ts = [self.body_shape(t) for t in tools]
+        except Exception as e:                      # (a body STEP cannot carry: unverified, said so)
+            self.verified.append({"target": target, "op": op, "ok": None, "why": f"export: {str(e)[:120]}"})
+            return do()
+        before = set(self.bodies())
+        out = do()
+        try:
+            mine = [target] + [b for b in self.bodies() if b not in before and b.startswith(target + "#")]
+            v_sc = sum(self.body_shape(b).volume for b in mine if b in self.bodies())
+            ref = {"join": lambda: a.fuse(*ts), "cut": lambda: a.cut(*ts), "intersect": lambda: a.intersect(*ts)}[op]()
+            v_oc = sum(x.volume for x in ref) if isinstance(ref, (list, tuple)) else ref.volume
+            v_a = a.volume
+        except Exception as e:
+            self.verified.append({"target": target, "op": op, "ok": None, "why": f"OCCT: {str(e)[:120]}"})
+            return out
+        tol = max(1.0, 1e-3 * max(abs(v_a), abs(v_oc)))
+        rec = {"target": target, "op": op, "tools": list(tools), "before_mm3": round(v_a, 2),
+               "solidcraft_mm3": round(v_sc, 2), "occt_mm3": round(v_oc, 2), "ok": abs(v_sc - v_oc) <= tol}
+        self.verified.append(rec)
+        if not rec["ok"]:
+            msg = (f"{op} on {target} by {list(tools)}: SolidCraft's result is {v_sc:.1f} mm3, OCCT's {v_oc:.1f} mm3 "
+                   f"(from {v_a:.1f}): the kernels disagree past {tol:.1f} mm3")
+            self.notes.append({"boolean_check": msg})
+            if os.environ.get("SCDESIGN_VERIFY_BOOLEANS") == "strict":
+                raise scraft.SolidCraftError(msg)
+        return out
+
+    def _expand(self, bodies) -> list:
+        """names -> bodies, a part's "#" companions (its solids, its probe) included"""
+        bodies = [bodies] if isinstance(bodies, str) else list(bodies)
+        allb = self.bodies()
+        out = []
+        for n in bodies:
+            out += [n] if n in allb and not any(b.startswith(n + "#") for b in allb) else \
+                [b for b in allb if b == n or b.startswith(n + "#")]
+        return list(dict.fromkeys(out)) or bodies
+
+    def move(self, bodies, translate: Sequence[Num] = None, axis: Sequence[float] = None, angle: Num = None,
+             origin: Sequence[Num] = None, copy: bool = False, body_name: Optional[str] = None, feature=None):
+        bodies = self._expand(bodies) if not copy else ([bodies] if isinstance(bodies, str) else list(bodies))
+        return self.run("solid.move", bodies=bodies, translate=_p3(translate) if translate is not None else None,
+                        axis=[float(a) for a in axis] if axis is not None else None,
+                        angle=(f"{float(angle)!r} deg" if isinstance(angle, (int, float)) else angle),
+                        origin=_p3(origin) if origin is not None else None, copy=copy or None,
+                        body_name=body_name, name=feature)
+
+    def transform(self, bodies, matrix: Sequence[Sequence[float]], copy: bool = False, body_name=None, feature=None):
+        """A rigid 3x4 / 4x4 row-major matrix (numbers)."""
+        bodies = self._expand(bodies) if not copy else ([bodies] if isinstance(bodies, str) else list(bodies))
+        flat = [float(x) for row in matrix for x in row][:12]
+        return self.run("solid.move", bodies=bodies, matrix=flat, copy=copy or None, body_name=body_name, name=feature)
+
+    def locate(self, bodies, origin: Sequence[float], x_dir: Sequence[float], z_dir: Sequence[float], copy=False,
+               body_name=None):
+        """Place bodies built in their own frame on a build123d-style Plane(origin, x_dir, z_dir) (numbers)."""
+        x = _unit(x_dir)
+        z = _unit(z_dir)
+        y = _cross(z, x)
+        m = [[x[0], y[0], z[0], float(origin[0])], [x[1], y[1], z[1], float(origin[1])],
+             [x[2], y[2], z[2], float(origin[2])]]
+        return self.transform(bodies, m, copy=copy, body_name=body_name)
+
+    def group(self, name: str) -> list:
+        """the bodies of a part: ``name`` itself, or the ``name#k`` bodies ``shape()`` made of a multi-solid part"""
+        bs = self.bodies()
+        return [b for b in bs if b == name or b.startswith(name + "#")]
+
+    def copy(self, body: str, name: str) -> str:
+        self.run("solid.move", bodies=[body], translate=[0.0, 0.0, 0.0], copy=True, body_name=name)
+        return name
+
+    def rename(self, body: str, name: str) -> str:
+        """Features refer to bodies by name and look the names up again on every recompute: a body renamed to the
+        name of a tool an earlier Combine used up makes that Combine join the body to itself ("a body cannot be
+        combined with itself") when the design is opened. Such a name is refused."""
+        for st in self.steps:
+            if st["command"] == "solid.combine" and name in (st["params"].get("tools") or []):
+                raise scraft.SolidCraftError(f"rename {body!r} -> {name!r}: an earlier Combine used up a body of that "
+                                             f"name; features would find this one instead. Pick another name.")
+        self.run("body.rename", body=body, name=name)
+        return name
+
+    def remove(self, *bodies: str):
+        self.run("solid.remove", bodies=list(bodies))
+
+    def mirror(self, bodies, plane, name: Optional[str] = None, combine: bool = False):
+        bodies = [bodies] if isinstance(bodies, str) else list(bodies)
+        r = self.run("solid.mirror", bodies=bodies, plane=plane, combine=combine or None)
+        made = (r or {}).get("created_bodies") or []
+        if name and len(made) == 1:
+            self.rename(made[0], name)
+            return name
+        return made
+
+    def fillet(self, body: str, edges: Sequence[Sequence[float]], r: Num, tangent_chain: bool = True, feature=None):
+        return self.run("solid.fillet", body=body, edges=[[float(c) for c in e] for e in edges], radius=_v(r),
+                        tangent_chain=tangent_chain, name=feature)
+
+    def chamfer(self, body: str, edges, d: Num, feature=None):
+        return self.run("solid.chamfer", body=body, edges=[[float(c) for c in e] for e in edges], distance=_v(d),
+                        name=feature)
+
+    # ---- the harness's finishing rule ---------------------------------------------------------------------------
+    def edge_break(self, body: str, size: float, keep: Optional[Callable[[dict], bool]] = None,
+                   chamfer: bool = False, max_len: float = 0.0) -> dict:
+        """pcad.edge_break on a SolidCraft body: the same edges (the exposed convex outer edges whose faces turn
+        >= 60 deg, found by the harness's ``form_check.outer_edges`` on the body as SolidCraft built it), rounded
+        in SolidCraft as one Fillet feature (editable: its radius, its edges). ``keep(edge)`` -> True leaves an edge
+        sharp; ``edge`` is {"mid", "start", "end", "length", "edge" (build123d)}. When the whole set will not take
+        the size at once, chains that will are found by halving, then the rest at half the size, as pcad does."""
+        solid = self.body_shape(body)
+        try:
+            from form_check import outer_edges
+        except ImportError:
+            from .form_check import outer_edges
+        rows = []
+        for r in (outer_edges(solid) or []):
+            if not r["sharp"] or (max_len > 0 and r["length"] > max_len):
+                continue
+            e = r["edge"]
+            p0, p1, pm = e.position_at(0), e.position_at(1), e.position_at(0.5)
+            d = {"edge": e, "length": r["length"], "mid": (pm.X, pm.Y, pm.Z), "start": (p0.X, p0.Y, p0.Z),
+                 "end": (p1.X, p1.Y, p1.Z)}
+            if keep is not None and keep(d):
+                continue
+            rows.append(d)
+        if not rows or size <= 0:
+            return {"edges": 0, "applied": 0}
+        do = self.chamfer if chamfer else self.fillet
+
+        def attempt(es, r):
+            try:
+                do(body, [e["mid"] for e in es], r)
+                return True
+            except scraft.SolidCraftError:
+                return False
+
+        if attempt(rows, size):
+            return {"edges": len(rows), "applied": len(rows), "size": size}
+        applied, left = 0, rows
+        for r in (size, size * 0.5):
+            stack, nxt = [left], []
+            budget = 48
+            while stack and budget > 0:
+                g = stack.pop()
+                budget -= 1
+                if attempt(g, r):
+                    applied += len(g)
+                elif len(g) > 1:
+                    stack += [g[len(g) // 2:], g[:len(g) // 2]]
+                else:
+                    nxt += g
+            left = nxt + [e for g in stack for e in g]
+            if not left:
+                break
+        note = {"body": body, "asked": size, "edges": len(rows), "applied": applied, "left_sharp": len(left)}
+        if left:
+            self.notes.append(note)
+        return note
+
+    # ---- reading back -------------------------------------------------------------------------------------------
+    def bodies(self) -> list:
+        info = self.s.call("inspect_design", measure=False, sketches=False)
+        return [b["name"] for b in (info.get("bodies") or [])]
+
+    def measure(self, body: Optional[str] = None) -> dict:
+        m = self.s.measure(summary=False) if body is None else self.s.measure(body=body)
+        return {b["name"]: b for b in (m.get("bodies") or [])}
+
+    def edges(self, body: str) -> list:
+        got = self.s.execute("model.edges", body=body)
+        return got.get("edges", []) if isinstance(got, dict) else got
+
+    def body_shape(self, body: str):
+        """The body as SolidCraft has it now, as a build123d Solid (through STEP)."""
+        fd, path = tempfile.mkstemp(suffix=".step", prefix="scd_")
+        os.close(fd)
+        try:
+            self.s.export(path, format="step", bodies=[body])
+            return scraft._load_step(path)
+        finally:
+            os.unlink(path)
+
+    def save(self, path, overwrite: bool = True):
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        got = self.s.save(str(Path(path).resolve()), overwrite=overwrite)
+        if self.exact or self.meta or self.own:     # the bought parts OCCT cannot read back from STEP, exact; the
+            import json as _json                    # placed ones in their own frame; labels, colours, placements
+            from build123d import export_brep
+            side = scraft.sidecar(path)
+            side.mkdir(parents=True, exist_ok=True)
+            for n, shp in self.exact.items():
+                export_brep(shp, str(side / f"{n}.brep"))
+            for n, shp in self.own.items():
+                export_brep(shp, str(side / f"{n}.own.brep"))
+            if self.meta:
+                (side / "meta.json").write_text(_json.dumps(self.meta, indent=1, sort_keys=True))
+        return got
+
+    def close(self):
+        self.s.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.close()
+
+
+def _step_round_trips(shape) -> bool:
+    """does OCCT read ``shape`` back from its own STEP as the same solid?"""
+    from build123d import export_step, import_step
+    fd, path = tempfile.mkstemp(suffix=".step", prefix="scd_rt_")
+    os.close(fd)
+    try:
+        try:
+            export_step(shape, path)
+        except RuntimeError:                         # (a part still parented to a program's result: its solids,
+            from build123d import Compound, Solid    #  as shape() exports it)
+            export_step(Compound(children=[Solid(x.wrapped) for x in shape.solids()]), path)
+        back = import_step(path)
+        return back.is_valid and abs(back.volume - shape.volume) <= 1e-6 * max(1.0, abs(shape.volume))
+    except Exception:
+        return False
+    finally:
+        os.unlink(path)
+
+
+def naca4_dat(code: str, n: int = 40) -> str:
+    """a NACA 4-digit section (``"2412"``) as Selig .dat text: unit chord, cosine-spaced, a closed trailing edge"""
+    m, p, t = int(code[0]) / 100.0, int(code[1]) / 10.0, int(code[2:]) / 100.0
+    up, lo = [], []
+    for i in range(n + 1):
+        x = 0.5 * (1 - math.cos(math.pi * i / n))
+        yt = 5 * t * (0.2969 * math.sqrt(x) - 0.1260 * x - 0.3516 * x ** 2 + 0.2843 * x ** 3 - 0.1036 * x ** 4)
+        if p and x < p:
+            yc, dy = m / p ** 2 * (2 * p * x - x * x), 2 * m / p ** 2 * (p - x)
+        elif p:
+            yc, dy = m / (1 - p) ** 2 * (1 - 2 * p + 2 * p * x - x * x), 2 * m / (1 - p) ** 2 * (p - x)
+        else:
+            yc, dy = 0.0, 0.0
+        th = math.atan(dy)
+        up.append((x - yt * math.sin(th), yc + yt * math.cos(th)))
+        lo.append((x + yt * math.sin(th), yc - yt * math.cos(th)))
+    pts = list(reversed(up)) + lo[1:]
+    pts[0] = pts[-1] = (1.0, (pts[0][1] + pts[-1][1]) / 2)          # the trailing edge closed
+    return f"NACA {code}\n" + "\n".join(f"{x:.6f} {y:.6f}" for x, y in pts) + "\n"
+
+
+def catmull_rom(pts, n: int = 8) -> list:
+    """points along the Catmull-Rom curve through ``pts`` (n per span, the end points repeated)"""
+    P = [tuple(pts[0])] + [tuple(p) for p in pts] + [tuple(pts[-1])]
+    out = []
+    for i in range(1, len(P) - 2):
+        for k in range(n):
+            t = k / n
+            out.append(tuple(0.5 * ((2 * P[i][j]) + (-P[i - 1][j] + P[i + 1][j]) * t +
+                                   (2 * P[i - 1][j] - 5 * P[i][j] + 4 * P[i + 1][j] - P[i + 2][j]) * t * t +
+                                   (-P[i - 1][j] + 3 * P[i][j] - 3 * P[i + 1][j] + P[i + 2][j]) * t ** 3)
+                             for j in range(len(P[i]))))
+    out.append(tuple(pts[-1]))
+    return out
+
+
+def offset_outline(pts, d: float) -> list:
+    """a closed outline [(x, y) ...] moved ``d`` inward along its own normals (either winding; the normals from the
+    neighbouring points): the section of a wall ``d`` thick inside it"""
+    n = len(pts)
+    area = 0.5 * sum(pts[i][0] * pts[(i + 1) % n][1] - pts[(i + 1) % n][0] * pts[i][1] for i in range(n))
+    sgn = 1.0 if area > 0 else -1.0                # counter-clockwise: inward is the left normal
+    out = []
+    for i in range(n):
+        (x0, y0), (x1, y1), (x2, y2) = pts[i - 1], pts[i], pts[(i + 1) % n]
+        tx, ty = x2 - x0, y2 - y0
+        m = math.hypot(tx, ty) or 1.0
+        out.append((x1 - sgn * ty / m * d, y1 + sgn * tx / m * d))
+    return out
+
+
+def _unit(v):
+    n = math.sqrt(sum(float(c) ** 2 for c in v))
+    return [float(c) / n for c in v]
+
+
+def _cross(a, b):
+    return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+
+
+# ---- a design written inside a harness program ------------------------------------------------------------------
+
+def _fn_key(fn, kw) -> str:
+    """a function's identity for build_once: its code (nested code too), the simple values of the globals and
+    closure cells it reads, and the keyword arguments"""
+    import hashlib
+    import types
+
+    def code_sig(co):
+        return (co.co_code, tuple(code_sig(c) if isinstance(c, types.CodeType) else repr(c) for c in co.co_consts))
+
+    def val(v, depth=0):
+        if isinstance(v, (int, float, str, bool, type(None))):
+            return repr(v)
+        if isinstance(v, (list, tuple)) and depth < 3:
+            return "(" + ",".join(val(x, depth + 1) for x in v) + ")"
+        if isinstance(v, dict) and depth < 3:
+            return "{" + ",".join(f"{k!r}:{val(x, depth + 1)}" for k, x in sorted(v.items(), key=lambda t: str(t[0]))) + "}"
+        if callable(v) and hasattr(v, "__code__") and depth < 2:
+            return repr(code_sig(v.__code__))
+        return type(v).__name__
+
+    def names(co):
+        out = set(co.co_names)
+        for c in co.co_consts:
+            if isinstance(c, types.CodeType):
+                out |= names(c)
+        return out
+    g = fn.__globals__
+    h = hashlib.sha256()
+    h.update(repr(code_sig(fn.__code__)).encode())
+    for n in sorted(names(fn.__code__)):
+        if n in g and not isinstance(g[n], types.ModuleType):
+            h.update(f"{n}={val(g[n])}".encode())
+    for c in (fn.__closure__ or ()):
+        h.update(val(c.cell_contents).encode())
+    h.update(repr(sorted((k, val(v)) for k, v in kw.items())).encode())
+    h.update(scraft.version().encode())
+    h.update(_helpers_key().encode())               # (a fix in these helpers rebuilds the designs: the robot head's
+    return h.hexdigest()[:20]                       #  hollow_loft fix was hidden behind its cached .sc, Nov 29)
+
+
+def _helpers_key() -> str:
+    """this module's own source, hashed: the helpers a design's build calls are part of what it builds"""
+    import hashlib
+    from pathlib import Path as _P
+    try:
+        return hashlib.sha256(_P(__file__).read_bytes()).hexdigest()[:12]
+    except OSError:
+        return ""
+
+
+def _bspline_uv(P, origin, X, Y) -> dict:
+    """build123d's Spline through the 3D points P as the B-spline SolidCraft's sketch.spline.control_knots draws: its
+    poles in the sketch's (u, v) (origin, x X, y Y), degree and the clamped (flat) knot vector"""
+    import numpy as np
+    from build123d import Spline
+    from OCP.BRep import BRep_Tool
+    e = Spline(*[tuple(map(float, p)) for p in P])
+    from OCP.GeomAdaptor import GeomAdaptor_Curve
+    bs = GeomAdaptor_Curve(BRep_Tool.Curve_s(e.wrapped, 0.0, 1.0)).BSpline()
+    poles = [bs.Pole(i) for i in range(1, bs.NbPoles() + 1)]
+    uv = [[float((np.array([q.X(), q.Y(), q.Z()]) - origin) @ X), float((np.array([q.X(), q.Y(), q.Z()]) - origin) @ Y)]
+          for q in poles]
+    knots = []
+    for i in range(1, bs.NbKnots() + 1):
+        knots += [float(bs.Knot(i))] * bs.Multiplicity(i)
+    if bs.IsRational():
+        raise ValueError("sweep(smooth=True): a rational spline (not what Spline makes)")
+    return {"points": uv, "degree": int(bs.Degree()), "knots": knots}
+
+
+def build_once(fn, out: Optional[str] = None, **kw) -> str:
+    """A SolidCraft design written inside a harness program: ``fn(d, **kw)`` builds it on a ``Design`` ``d``; the
+    .sc is built once and reused while the function's code and the values it reads are unchanged (MOTION's poses
+    re-run the program: the pose is a SolidCraft parameter, so the design is not rebuilt). Returns the design's
+    path (``out``, or the cache), which ``scraft.parts(path, NAME=value)`` reads and a person opens in SolidCraft.
+
+        def design(d):
+            d.param("NOTCH", 0, unit="")
+            ...
+        SC = scdesign.build_once(design)
+        parts = scraft.parts(SC, NOTCH=NOTCH)
+    """
+    key = _fn_key(fn, kw)
+    path = Path(out) if out else scraft.CACHE / "designs" / f"{getattr(fn, '__name__', 'design')}_{key}.sc"
+    stamp = path.with_name(path.name + ".key")
+    if path.exists() and stamp.exists() and stamp.read_text() == key:
+        return str(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.sc")
+    with Design() as d:
+        fn(d, **kw)
+        d.save(str(tmp))
+        notes = list(d.notes)
+    os.replace(tmp, path)
+    side = scraft.sidecar(tmp)
+    if side.exists():                                # (bought parts kept as BREP move with the design)
+        dst = scraft.sidecar(path)
+        import shutil
+        shutil.rmtree(dst, ignore_errors=True)
+        os.replace(side, dst)
+    stamp.write_text(key)
+    BUILD_NOTES[str(path)] = notes
+    return str(path)
+
+
+BUILD_NOTES: dict = {}                               # build_once: each design's Design.notes (fallbacks taken)

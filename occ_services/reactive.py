@@ -406,11 +406,27 @@ def _side_logs():
     return [m.FILLET_LOG] if m is not None and hasattr(m, "FILLET_LOG") else []
 
 
+# files a program reads through a geometry backend rather than imports (a SolidCraft design: scraft.parts): their
+# content is an input of every statement, as the environment is (a design saved from the app re-runs the program;
+# the viewer watches them too: studio_view_geom's deps)
+WATCHED: Dict[str, None] = {}
+
+
+def watch_file(path) -> None:
+    WATCHED[os.path.abspath(str(path))] = None
+
+
 def _env_fp() -> str:
     h = hashlib.sha1()
     for k in sorted(os.environ):                        # (an empty value reads as unset: pcad sets one to "")
         if not k.startswith(SKIP_ENV) and os.environ[k]:
             h.update(f"{k}={os.environ[k]}\0".encode())
+    for f in sorted(WATCHED):
+        try:
+            st = os.stat(f)
+            h.update(f"{f}:{st.st_size}:{st.st_mtime_ns}\0".encode())
+        except OSError:
+            h.update(f"{f}:missing\0".encode())
     return h.hexdigest()
 
 

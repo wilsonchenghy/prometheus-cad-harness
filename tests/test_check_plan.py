@@ -163,6 +163,24 @@ def test_alike_items_are_one_line_and_the_matrix_still_sees_each():
     assert len(s["feedback"]) == 1 and s["by_check"]["fastening"]["n"] == 3
 
 
+def test_twins_holds_a_port_to_the_checks_its_original_gets():
+    """check_matrix twins: a SolidCraft port must be judged as its build123d original: the same checks, as often,
+    with the same items. One extra item, or a check that stays quiet on the port only, is a difference."""
+    from cad_bench.check_matrix import twins
+    suite = {"designs": [{"name": "a"}, {"name": "a_sc", "twin": "a"}, {"name": "b_sc", "twin": "b"}]}
+    item = "Fastening: 'cap' is not fastened to anything: it only rests against ['base']."
+    row = lambda fb, n: {"ok": True, "feedback": fb, "advisory": [], "wall_s": 9,
+                         "by_check": {"fastening": {"n": n, "level": "block"}} if n else {}}
+    same, differ = twins({"designs": {"a": row([item], 1), "a_sc": row([item], 1)}}, suite)
+    assert not differ and same[0].startswith("a_sc vs a: same (1 blocking")
+    ls, differ = twins({"designs": {"a": row([item], 1), "a_sc": row([], 0)}}, suite)
+    assert differ and "fastening 1 / 0" in ls[0] and ls[1].startswith("   only a: Fastening: 'cap'")
+    ls, differ = twins({"designs": {"b_sc": row([], 0)}}, suite)                  # its twin not run: not a pass
+    assert differ and "not in this run" in ls[0]
+    ls, differ = twins({"designs": {"a": row([], 0), "a_sc": {"ok": False, "error": "boom"}}}, suite)
+    assert differ and "builds True / False" in ls[0]
+
+
 def test_joint_torque_limit_found_by_the_joint_name_as_stance_uses_it():
     """The sweep labels a joint by its part; STANCE / ACTUATORS by JOINTS' "name". One TORQUE_LIMIT keyed by name
     must reach the gravity-torque check too (on the robot dog it was keyed one way and matched only the other)."""

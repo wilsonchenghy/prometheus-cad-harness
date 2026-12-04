@@ -1,0 +1,1120 @@
+"""SolidCraft as a geometry backend for the harness.
+
+SolidCraft (https://solidcraft.io, MIT / Apache-2.0) is a parametric CAD app with an editable feature timeline, a
+desktop / browser UI, a headless CLI and an MCP server. This module lets a harness program take its ``parts`` from a
+SolidCraft design, so every check (MOTION, interference, STRUCTURE, STANCE, drawings, renders, URDF / MJCF ...) runs on
+geometry a person can open and edit in SolidCraft, with its history:
+
+    import scraft
+    NOTCH = 0                                    # a MOTION parameter, as in any program
+    parts = scraft.parts("phone_stand.sc", NOTCH=NOTCH)
+
+``parts(design, **params)`` sets each named SolidCraft parameter (``--param NAME=EXPR``, the file is not touched),
+exports every body as STEP and loads it, one build123d shape per body, keyed by the body's name. Results are cached
+by the design's bytes, the parameters and the CLI's version, so MOTION re-runs of an unchanged pose cost nothing.
+
+``Session`` is a client of ``solidcraft-cli mcp`` (headless, or ``connect=True`` to drive the app a person has open):
+the agent's side of co-design. ``design.build`` (``scdesign.py``) writes designs through it.
+
+The CLI is found as ``$SOLIDCRAFT_CLI``, then ``solidcraft-cli`` on PATH, then a source build under
+``~/tangency-labs/solidcraft`` or ``/home/user/tangency-labs/solidcraft``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+from pathlib import Path
+from typing import Any, Optional
+
+CACHE = Path(os.environ.get("SCRAFT_CACHE", Path.home() / ".cache" / "prometheus" / "scraft"))
+_SOURCE_BUILDS = [Path.home() / "tangency-labs" / "solidcraft", Path("/home/user/tangency-labs/solidcraft")]
+
+
+class SolidCraftError(RuntimeError):
+    pass
+
+
+def cli() -> str:
+    """The solidcraft-cli executable, or raise with how to get one."""
+    env = os.environ.get("SOLIDCRAFT_CLI")
+    if env and Path(env).exists():
+        return env
+    found = shutil.which("solidcraft-cli")
+    if found:
+        return found
+    for root in _SOURCE_BUILDS:
+        for kind in ("release", "debug"):
+            p = root / "target" / kind / "solidcraft-cli"
+            if p.exists():
+                return str(p)
+    raise SolidCraftError("solidcraft-cli not found: install SolidCraft (https://solidcraft.io/download), or build it "
+                          "(cargo build --release -p solidcraft-cli) and set SOLIDCRAFT_CLI")
+
+
+_VERSION: dict = {}
+
+
+def version() -> str:
+    exe = cli()
+    if exe not in _VERSION:
+        out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=60)
+        st = os.stat(exe)
+        _VERSION[exe] = (out.stdout.strip() or out.stderr.strip()) + f" {st.st_size}:{int(st.st_mtime)}"
+    return _VERSION[exe]
+
+
+def _run(args: list, timeout: float = 600, cwd: Optional[str] = None) -> subprocess.CompletedProcess:
+    p = subprocess.run([cli(), *args], capture_output=True, text=True, timeout=timeout, cwd=cwd)
+    if p.returncode != 0:
+        raise SolidCraftError(f"solidcraft-cli {' '.join(map(str, args[:3]))} failed ({p.returncode}):\n"
+                              f"{p.stderr.strip()[-3000:] or p.stdout.strip()[-3000:]}")
+    return p
+
+
+def _expr(v: Any) -> str:
+    """A Python value as a SolidCraft expression: a bare number is given in the parameter's own unit."""
+    if isinstance(v, bool):
+        return "1" if v else "0"
+    if isinstance(v, (int, float)):
+        return repr(float(v)) if isinstance(v, float) else str(v)
+    return str(v)
+
+
+def _key(design: Path, params: dict, extra: str = "") -> str:
+    h = hashlib.sha256()
+    h.update(design.read_bytes())
+    h.update(json.dumps({k: _expr(v) for k, v in sorted(params.items())}).encode())
+    h.update(version().encode())
+    h.update(extra.encode())
+    h.update(b"scraft-cache-3")                  # bump when what a cache entry holds changes (2: volumes.json)
+    return h.hexdigest()[:24]
+
+
+def evaluate(design, **params) -> dict:
+    """``solidcraft-cli eval``: the design's bodies measured (volume, area, centre of mass, bounding box ...), with
+    the parameters set. A command script (.json) is run first."""
+    design = Path(design).resolve()
+    with tempfile.TemporaryDirectory(prefix="scraft_") as td:
+        args = ["eval", str(design), "--json-out", f"{td}/m.json", "--quiet"]
+        if params:
+            Path(td, "p.json").write_text(json.dumps({k: _expr(v) for k, v in params.items()}))
+            args += ["--params-file", f"{td}/p.json"]
+        _run(args)
+        return json.loads(Path(td, "m.json").read_text())
+
+
+def body_names(measured: dict) -> list:
+    bodies = measured.get("bodies") if isinstance(measured, dict) else None
+    if isinstance(bodies, list):
+        return [b.get("name") for b in bodies if isinstance(b, dict) and b.get("name")]
+    if isinstance(bodies, dict):
+        return list(bodies)
+    raise SolidCraftError(f"no bodies in the measurement: {str(measured)[:300]}")
+
+
+def export_bodies(design, out_dir, params: Optional[dict] = None, names: Optional[list] = None) -> dict:
+    """Every body of ``design`` (with ``params`` set) as its own STEP file in ``out_dir``: {body name: path}."""
+    design, out_dir = Path(design).resolve(), Path(out_dir).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    params = params or {}
+    measured = evaluate(design, **params)
+    if names is None:
+        names = body_names(measured)
+    vols = {b.get("name"): b.get("volume_mm3") for b in measured.get("bodies") or [] if isinstance(b, dict)}
+    files, cmds = {}, []
+    for i, n in enumerate(names):
+        f = out_dir / f"{i:03d}.step"
+        files[n] = f
+        cmds.append({"command": "file.export", "params": {"path": str(f), "format": "step", "bodies": [n]}})
+    script = out_dir / "export.json"
+    script.write_text(json.dumps({"commands": cmds}))
+    args = ["run", str(script), "--in", str(design), "--quiet"]
+    if params:
+        pf = out_dir / "params.json"
+        pf.write_text(json.dumps({k: _expr(v) for k, v in params.items()}))
+        args += ["--params-file", str(pf)]
+    if design.suffix == ".json":                   # a command script: run it, then export from what it built
+        build = out_dir / "built.sc"
+        _run(["run", str(design), "--save", str(build), "--quiet"] + (args[4:] if params else []))
+        args[3] = str(build)
+        if params:
+            args = args[:5]
+    _run(args)
+    (out_dir / "volumes.json").write_text(json.dumps({n: vols.get(n) for n in names}))
+    (out_dir / "bodies.json").write_text(json.dumps({n: f.name for n, f in files.items()}))
+    return files
+
+
+MESH_CHORD = float(os.environ.get("SCRAFT_MESH_CHORD", "0.01"))   # mm: the fallback mesh's chord (see _check_body)
+WARNINGS: list = []                                # bodies the bridge had to load another way (see parts())
+
+
+def _mesh_solid(stl_path):
+    """a closed STL as a B-rep solid: one planar face per triangle on shared vertices and edges (no sewing pass:
+    80k triangles in seconds, not minutes)"""
+    import numpy as np
+    import trimesh
+    from build123d import Solid
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex, BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeWire, \
+        BRepBuilderAPI_MakeFace
+    from OCP.TopoDS import TopoDS, TopoDS_Shell, TopoDS_Solid
+    from OCP.gp import gp_Pnt
+    m = trimesh.load(str(stl_path), force="mesh")
+    m.merge_vertices()
+    m.update_faces(m.nondegenerate_faces())
+    V = np.asarray(m.vertices, dtype=float)
+    verts = [BRepBuilderAPI_MakeVertex(gp_Pnt(*v)).Vertex() for v in V]
+    edges: dict = {}
+
+    def edge(i, j):
+        k = (i, j) if i < j else (j, i)
+        e = edges.get(k)
+        if e is None:
+            e = edges[k] = BRepBuilderAPI_MakeEdge(verts[k[0]], verts[k[1]]).Edge()
+        return e if i < j else TopoDS.Edge(e.Reversed())
+    bld = BRep_Builder()
+    shell = TopoDS_Shell()
+    bld.MakeShell(shell)
+    for a, b_, c in np.asarray(m.faces):
+        w = BRepBuilderAPI_MakeWire(edge(a, b_), edge(b_, c), edge(c, a))
+        if w.IsDone():
+            bld.Add(shell, BRepBuilderAPI_MakeFace(w.Wire(), True).Face())
+    shell.Closed(True)
+    sol = TopoDS_Solid()
+    bld.MakeSolid(sol)
+    bld.Add(sol, shell)
+    out = Solid(sol)
+    if out.volume < 0:
+        out = Solid(TopoDS.Solid(sol.Reversed()))
+    return out
+
+
+def _check_body(design, params, d: Path, name: str, shape, want):
+    """``shape`` as loaded from SolidCraft's STEP against SolidCraft's own volume for the body. OCCT can read a STEP
+    shape back unsoundly (pcad's ball bearing, balls trimmed into the races: invalid and 1.6-10 % too big, from
+    OCCT's own STEP as from SolidCraft's, while SolidCraft reads and measures it right): then the body is loaded
+    from SolidCraft's own tessellation instead (a faceted solid, its volume within the
+    chord of the true one), and the swap is recorded in ``WARNINGS``. A body neither way agrees on raises."""
+    if not want:
+        try:
+            sound = shape.is_valid
+        except Exception:
+            sound = False
+        if sound:
+            return shape
+        try:                                       # (session exports carry no volumes: measure this body alone)
+            m = evaluate(design, **params)
+            want = next((b.get("volume_mm3") for b in m.get("bodies") or [] if b.get("name") == name), None)
+        except SolidCraftError:
+            want = None
+        if not want:
+            return shape
+    got = shape.volume
+    if abs(got - want) <= 1e-4 * max(1.0, abs(want)):
+        return shape
+    stl = d / (Path(name.replace("/", "_")).name + ".fallback.stl")
+    if not stl.exists():
+        script = d / "fallback.json"
+        script.write_text(json.dumps({"commands": [{"command": "file.export", "params": {
+            "path": str(stl), "format": "stl", "bodies": [name], "chord": MESH_CHORD}}]}))
+        args = ["run", str(script), "--in", str(design), "--quiet"]
+        if params:
+            pf = d / "params.json"
+            pf.write_text(json.dumps({k: _expr(v) for k, v in params.items()}))
+            args += ["--params-file", str(pf)]
+        _run(args)
+    mesh = _mesh_solid(stl)
+    if abs(mesh.volume - want) <= 1e-2 * max(1.0, abs(want)):     # (the chords cut inside curved faces)
+        WARNINGS.append({"body": name, "design": str(design), "step_volume": round(got, 3),
+                         "solidcraft_volume": round(want, 3), "loaded": "mesh", "mesh_volume": round(mesh.volume, 3)})
+        return mesh
+    raise SolidCraftError(f"{design.name}: body {name!r} reads {got:.3f} mm3 from SolidCraft's STEP and "
+                          f"{mesh.volume:.3f} from its mesh; SolidCraft measures {want:.3f}")
+
+
+UNIFY = os.environ.get("SCRAFT_UNIFY", "1") != "0"
+
+
+def _unify(solid):
+    """SolidCraft shows a body by its *logical* faces (one per surface), while its STEP export writes the kernel's
+    faces, which a boolean can leave split along a line on one plane or cylinder. Merge those back (OCCT's
+    ShapeUpgrade_UnifySameDomain: same surface, same geometry), so the harness sees the faces SolidCraft shows (and
+    its "seams" check does not count split faces that are not on the model)."""
+    from build123d import Solid
+    try:
+        from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
+        u = ShapeUpgrade_UnifySameDomain(solid.wrapped, True, True, True)
+        u.Build()
+        out = Solid(u.Shape())
+        if out.is_valid and abs(out.volume - solid.volume) <= 1e-6 * max(1.0, abs(solid.volume)):
+            return out
+    except Exception:
+        pass
+    return solid
+
+
+def _load_step(path, unify: Optional[bool] = None):
+    from build123d import import_step, Compound, Solid
+    unify = UNIFY if unify is None else unify
+    shape = import_step(str(path))
+    solids = shape.solids() if hasattr(shape, "solids") else [shape]
+    solids = [_unify(Solid(s.wrapped)) if unify else Solid(s.wrapped) for s in solids]
+    if len(solids) == 1:
+        return solids[0]
+    return Compound(children=solids) if solids else shape
+
+
+def _unify_shape(shape):
+    from build123d import Compound, Solid
+    solids = shape.solids() if hasattr(shape, "solids") else [shape]
+    solids = [_unify(Solid(x.wrapped)) if UNIFY else Solid(x.wrapped) for x in solids]
+    return solids[0] if len(solids) == 1 else (Compound(children=solids) if solids else shape)
+
+
+def _vertices(shape):
+    """the points a rigid move is read from, in the shape's own order: every vertex, every edge's middle (a
+    revolved disc's vertices all lie on its seam, one line, which leaves its turn about that line open: the glass
+    bottle's liner was placed 3 mm off by a turn its vertices could not see)"""
+    import numpy as np
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_VERTEX
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+    out = []
+    ex = TopExp_Explorer(shape.wrapped, TopAbs_VERTEX)
+    while ex.More():
+        q = BRep_Tool.Pnt_s(TopoDS.Vertex(ex.Current()))
+        out.append((q.X(), q.Y(), q.Z()))
+        ex.Next()
+    ex = TopExp_Explorer(shape.wrapped, TopAbs_EDGE)
+    while ex.More():
+        e = TopoDS.Edge(ex.Current())
+        if not BRep_Tool.Degenerated_s(e):
+            c = BRepAdaptor_Curve(e)
+            q = c.Value(0.5 * (c.FirstParameter() + c.LastParameter()))
+            out.append((q.X(), q.Y(), q.Z()))
+        ex.Next()
+    from OCP.BRepAdaptor import BRepAdaptor_Surface          # and every face's middle (a surface that bulges
+    from OCP.TopAbs import TopAbs_FACE                       #  between edges that stay put)
+    ex = TopExp_Explorer(shape.wrapped, TopAbs_FACE)
+    while ex.More():
+        f = BRepAdaptor_Surface(TopoDS.Face(ex.Current()))
+        q = f.Value(0.5 * (f.FirstUParameter() + f.LastUParameter()), 0.5 * (f.FirstVParameter() + f.LastVParameter()))
+        out.append((q.X(), q.Y(), q.Z()))
+        ex.Next()
+    return np.array(out, dtype=float)
+
+
+def _rigid(A, B, tol: float = 1e-7):
+    """the rigid move (R, t), B = R A + t, of two vertex lists in the same order, or None (not one: a body whose
+    shape changed, or a mirror)"""
+    import numpy as np
+    if A.shape != B.shape or len(A) < 3:
+        return None
+    ca, cb = A.mean(0), B.mean(0)
+    size = max(1.0, float(np.ptp(A, axis=0).max()))
+    if np.linalg.svd(A - ca, compute_uv=False)[-1] < 1e-6 * size:      # flat or on a line: the move is not pinned
+        return None
+    U, _, Vt = np.linalg.svd((A - ca).T @ (B - cb))
+    D = np.diag([1.0, 1.0, np.sign(np.linalg.det(Vt.T @ U.T))])
+    R = Vt.T @ D @ U.T
+    if float(np.abs((A - ca) @ R.T + cb - B).max()) > tol * size or np.linalg.det(R) < 0.5:
+        return None
+    return R, cb - R @ ca
+
+
+def _detached(shape):
+    """a copy of the reference shape on no assembly: the program puts the parts it gets into its result Compound,
+    and build123d's moved() deep-copies a shape with its parent - the whole assembly, once per moved body (the robot
+    dog's poses: 1 GB and 10 s more each, then out of memory in MOTION's workers)"""
+    #   Not copy.copy: build123d's __copy__ is a deepcopy, of the parent too (and of the geometry, by
+    #   BRepBuilderAPI_Copy), so it was the very trap: on the monocopter, the drill and the 5-inch quad every pose
+    #   worker copied the assembly once per part, past 4 GB (Nov 28). A part with no children of its own is copied
+    #   field by field here, off its parent, onto a new handle on the same geometry (the same TShape: the mesh and
+    #   check caches hit, and placing the copy leaves the original); one with children (a board's pads) is deep
+    #   copied with its parent left out, then put back on the same geometry.
+    import copy
+    try:
+        from build123d.topology.shape_core import downcast
+    except ImportError:
+        from build123d.topology import downcast
+    w = getattr(shape, "wrapped", None)
+    kids = list(getattr(shape, "children", ()) or ())
+    if not kids and hasattr(shape, "__dict__"):
+        c = shape.__class__.__new__(shape.__class__)
+        for k, v in shape.__dict__.items():
+            if k in ("_NodeMixin__parent", "_NodeMixin__children"):
+                continue
+            c.__dict__[k] = copy.copy(v) if isinstance(v, (dict, list)) else v
+    else:
+        memo = {}
+        par = getattr(shape, "parent", None)
+        if par is not None:
+            memo[id(par)] = None
+        c = copy.deepcopy(shape, memo)
+    if w is not None:
+        c.wrapped = downcast(w.Located(w.Location()))
+    try:
+        c.parent = None
+    except Exception:
+        pass
+    return c
+
+
+def _rigid_location(R, t):
+    """a build123d Location that is exactly a rigid move (OCC's rotation form, from a quaternion, plus a translation):
+    gp_Trsf.SetValues with a fitted matrix (orthonormal to ~1e-15) leaves a general transform with a scale, and the
+    robot dog's MOTION poses then crashed or ran out of memory meshing such shapes"""
+    import numpy as np
+    from build123d import Location
+    from OCP.gp import gp_Mat, gp_Quaternion, gp_Trsf, gp_Vec
+    U, _, Vt = np.linalg.svd(R)                        # the nearest exact rotation
+    Q = U @ Vt
+    q = gp_Quaternion(gp_Mat(*[float(Q[i, j]) for i in range(3) for j in range(3)]))
+    T = gp_Trsf()
+    T.SetRotation(q)
+    T.SetTranslationPart(gp_Vec(float(t[0]), float(t[1]), float(t[2])))
+    return Location(T)
+
+
+_REF: dict = {}                                    # (design, mtime, body) -> (vertices, the checked shape): a pose
+
+
+def _load_body(design: Path, params: dict, d: Path, name: str, f: str, want):
+    """one exported body as a harness shape. SolidCraft writes a moved body with its coordinates moved (no
+    placement), so every MOTION pose's export was a new shape to the harness: meshed, keyed and checked again (the
+    glass bottle's cap: its thread re-meshed at each of 6 poses). When the export is the reference pose's body
+    rigidly moved (the same vertices in the same order, to 1e-7 of its size), the reference shape - merged and
+    checked once - comes back placed by that move: the build123d way (Pos * Rot * part), so the harness's mesh and
+    check caches hit as for a build123d program."""
+    k = (str(design), design.stat().st_mtime_ns, name)
+    ref = _REF.get(k) if RIGID else None
+    data = (d / f).read_bytes()
+    i = data.find(b"DATA;")                            # (the header carries the time it was written)
+    h = hashlib.sha1(data[i:] if i >= 0 else data).hexdigest()
+    if ref is not None and ref[2] == h:                # the very same body: not even read
+        STATS["same"] += 1
+        return _detached(ref[1])
+    brep, vfile = d / (f + ".brep"), d / (f + ".pts.npy")
+    if ref is None and brep.exists() and vfile.exists():      # merged and checked by an earlier process: read back
+        import numpy as np                                     # (BREP: 0.02 s for the phone stand's 26 bodies,
+        from build123d import import_brep                      #  against 0.85 s to parse STEP and merge again)
+        try:
+            shape, V = import_brep(str(brep)), np.load(vfile)
+            STATS["brep"] += 1
+            _REF[k] = (V, _detached(shape), h)
+            return shape
+        except Exception:
+            pass
+    raw = _load_step(d / f, unify=False)
+    V = _vertices(raw)
+    if ref is not None and ref[0].shape == V.shape and \
+            float(abs(ref[0] - V).max()) <= 1e-9 * max(1.0, float(abs(V).max())):
+        STATS["same"] += 1
+        return _detached(ref[1])
+    if ref is not None:
+        m = _rigid(ref[0], V)
+        if m is not None:
+            R, t = m
+            import numpy as np
+            if np.allclose(R, np.eye(3), atol=1e-12) and np.allclose(t, 0.0, atol=1e-9):
+                return _detached(ref[1])
+            STATS["rigid"] += 1
+            return _detached(ref[1]).moved(_rigid_location(R, t))
+    shape = _check_body(design, params, d, name, _unify_shape(raw), want)
+    STATS["loaded"] += 1
+    try:                                               # for the next process (atomic: MOTION's workers race)
+        import numpy as np
+        from build123d import export_brep
+        tmp = d / f".{f}.{os.getpid()}.brep"
+        export_brep(shape, str(tmp))
+        np.save(d / f".{f}.{os.getpid()}.npy", V)
+        os.replace(d / f".{f}.{os.getpid()}.npy", vfile)
+        os.replace(tmp, brep)
+    except Exception:
+        pass
+    if len(_REF) > 4000:
+        _REF.clear()
+    _REF[k] = (V, _detached(shape), h)
+    return shape
+
+
+STATS = {"rigid": 0, "loaded": 0, "same": 0, "brep": 0}
+RIGID = os.environ.get("SCRAFT_RIGID", "1") != "0"
+
+
+_LOCK = threading.Lock()
+LOADED: dict = {}                                  # every design parts() read in this process (the viewer watches them)
+
+
+def parts(design, prefix: str = "", only: Optional[list] = None, rename: Optional[dict] = None, **params) -> dict:
+    """A harness ``parts`` dict from a SolidCraft design: {body name: build123d shape}, world placed, in mm.
+
+    ``params``: SolidCraft parameters to set (their names as in the design). ``rename``: {body name: part name}.
+    ``only``: the bodies to take (default all). Cached under ``$SCRAFT_CACHE`` by content."""
+    design = Path(design)
+    if not design.is_absolute():
+        design = Path.cwd() / design
+    design = design.resolve()
+    LOADED[str(design)] = None
+    try:                                           # its content is an input of the program (reactive re-runs)
+        import reactive
+        reactive.watch_file(design)
+    except Exception:
+        pass
+    key = _key(design, params)
+    d = CACHE / key
+    with _LOCK:
+        if not (d / "bodies.json").exists():
+            tmp = Path(tempfile.mkdtemp(prefix=key + "_", dir=str(_mk(CACHE))))
+            if SESSION:
+                try:
+                    _session_export(design, tmp, params)
+                except SolidCraftError:            # (the CLI path: a fresh process, the same answer)
+                    _SESS.pop(str(design), None)
+                    export_bodies(design, tmp, params)
+            else:
+                export_bodies(design, tmp, params)
+            try:
+                tmp.rename(d)
+            except OSError:                        # another process got there first
+                shutil.rmtree(tmp, ignore_errors=True)
+        names = json.loads((d / "bodies.json").read_text())
+    rename = rename or {}
+    out, groups = {}, {}
+    vols = json.loads((d / "volumes.json").read_text()) if (d / "volumes.json").exists() else {}
+    probes = {n.split("#", 1)[0]: f for n, f in names.items() if n.endswith("#probe")}
+    exact = {}
+    for base, f in probes.items():                     # a bought part: the exact stored shape, placed by its probe
+        if only is not None and base not in only:
+            continue
+        M = probe_transform(_load_step(d / f, unify=False))
+        src = stored_shape(design, base) if M is not None else None
+        if src is not None:
+            L0 = (part_meta(design).get(base) or {}).get("location")
+            own = sidecar(design) / f"{base}.own.brep"
+            exact[base] = _place(src, M) if not (L0 and own.exists()) else _place_own(own, M, L0)
+    verified = _verified(design)
+    for n, f in names.items():
+        if n.endswith("#probe"):
+            continue
+        base = n.split("#", 1)[0] if "#" in n else n          # "brg_rear#0", "#1" ...: one multi-solid part
+        if only is not None and base not in only:
+            continue
+        if base in exact:
+            if base not in verified:                       # (checked once per version of the design: later poses
+                groups.setdefault(base, []).append(("export", d / f))     # trust the probe, the export unread)
+            continue
+        groups.setdefault(base, []).append(_load_body(design, params, d, n, f, vols.get(n)))
+    newly = []
+    for base, ex in exact.items():                     # trust it only where it sits where SolidCraft has the body
+        if base in verified:
+            groups[base] = [ex]
+            continue
+        loaded = [_load_step(p, unify=False) for k, p in groups.get(base, []) if k == "export"]
+        from build123d import Compound as _C
+        there = loaded[0] if len(loaded) == 1 else _C(children=[s for x in loaded for s in x.solids()]) if loaded else None
+        if there is not None and not there.solids():  # SolidCraft's body exports as nothing (the drill's battery
+            WARNINGS.append({"body": base, "design": str(design), "probe": "SolidCraft's export of it is empty: "
+                             "the exact shape used, placed by its probe"})   # cable, Nov 28): nothing to place by
+            there = None                              #   but the probe, which still moves with it
+        if there is None or _bbox_close(ex, there, max(1e-2, 5e-3 * _diag(ex))):   # (relative: OCC's box of a
+            #   swept B-spline is loose, and not the same for the same surface written twice: 0.31 mm on the 5-inch
+            #   quad's 40 mm battery lead; a body moved apart from its probe by hand is moved by more)
+            groups[base] = [ex]
+            if there is not None:
+                newly.append(base)
+        else:
+            WARNINGS.append({"body": base, "design": str(design), "probe": "moved apart from its part: SolidCraft's "
+                             "export used"})
+            groups[base] = [_check_body(design, params, d, base, there, None)]
+    if newly:
+        _verified(design, add=newly)
+    from build123d import Compound
+    meta = part_meta(design)
+    for base, shapes in groups.items():
+        shp = shapes[0] if len(shapes) == 1 else \
+            Compound(children=[s for sh in shapes for s in (sh.solids() if hasattr(sh, "solids") else [sh])])
+        m = meta.get(base) or {}
+        if m.get("label"):
+            if str(m["label"]).startswith("board:") and not isinstance(shp, Compound):
+                from build123d import Location as _Loc   # (a board is a Compound in the harness, as boards.board makes
+                loc = shp.location                       #  it: wrapped with its placement kept as the Location)
+                shp = Compound(children=[shp.located(_Loc())]).moved(loc)
+            shp.label = m["label"]
+        if m.get("color"):
+            try:
+                from build123d import Color
+                shp.color = Color(*m["color"])
+            except Exception:
+                pass
+        out[prefix + rename.get(base, base)] = shp
+    return out
+
+
+def part_meta(design) -> dict:
+    """{part: {"label", "color"}} of the parts scdesign.shape() inserted (<design>.parts/meta.json)"""
+    f = sidecar(design) / "meta.json"
+    try:
+        return json.loads(f.read_text()) if f.exists() else {}
+    except Exception:
+        return {}
+
+
+# ---- exact bought parts: the shape stored in the design, placed by its probe ---------------------------------------
+
+PROBE = [(0.0, 0.0, 0.0), (0.6, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.5)]   # mm; every edge a different length
+
+
+def probe_solid():
+    """the tetrahedron ``scdesign.shape`` puts beside a bought part (``name#probe``): its four vertices, told apart by
+    their edge lengths, give the rigid move the part has had since it was inserted"""
+    from build123d import Solid, Shell, Face, Wire, Vector
+    P = [Vector(*p) for p in PROBE]
+    faces = [Face(Wire.make_polygon([P[a], P[b], P[c]], close=True)) for a, b, c in ((0, 2, 1), (0, 1, 3), (0, 3, 2), (1, 2, 3))]
+    return Solid(Shell(faces))
+
+
+def _vertex_signature(V):
+    import numpy as np
+    D = np.linalg.norm(V[:, None, :] - V[None, :, :], axis=2)
+    return [tuple(np.round(np.sort(D[i]), 4)) for i in range(len(V))]
+
+
+def probe_transform(shape):
+    """the 4 x 4 rigid transform taking PROBE to the probe body ``shape`` (None if it is not a clean probe)"""
+    import numpy as np
+    V = np.array([tuple(v) for v in shape.vertices()], dtype=float)
+    P = np.array(PROBE, dtype=float)
+    if len(V) != 4:
+        return None
+    sp, sv = _vertex_signature(P), _vertex_signature(V)
+    try:
+        order = [sv.index(sig) for sig in sp]            # each reference vertex's match, by its distances
+    except ValueError:
+        return None
+    Q = V[order]
+    cp, cq = P.mean(0), Q.mean(0)
+    U, _, Wt = np.linalg.svd((P - cp).T @ (Q - cq))
+    dgn = np.diag([1.0, 1.0, np.sign(np.linalg.det(Wt.T @ U.T))])
+    R = Wt.T @ dgn @ U.T
+    t = cq - R @ cp
+    if np.abs(P @ R.T + t - Q).max() > 1e-4:
+        return None
+    M = np.eye(4)
+    M[:3, :3], M[:3, 3] = R, t
+    return M
+
+
+_BLOBS: dict = {}
+
+
+def sidecar(design) -> Path:
+    """the folder beside a design for the bought parts OCCT cannot read back from STEP: <design>.parts/<name>.brep"""
+    p = Path(design)
+    return p.with_name(p.name + ".parts")
+
+
+def stored_shape(design: Path, name: str):
+    """the exact shape a bought part was inserted as: <design>.parts/<name>.brep when scdesign kept one (a shape
+    OCCT cannot read back from STEP), else its Import feature's STEP, kept inside the .sc"""
+    import zipfile
+    key = (str(design), design.stat().st_mtime_ns, name)
+    if key in _BLOBS:
+        return _BLOBS[key]
+    shape = None
+    brep = sidecar(design) / f"{name}.brep"
+    if brep.exists():
+        from build123d import import_brep
+        shape = import_brep(str(brep))
+    elif zipfile.is_zipfile(design):
+        with zipfile.ZipFile(design) as z:
+            doc = json.loads(z.read("document.json"))
+            f = next((f for f in doc.get("features") or [] if f.get("type") == "import" and f.get("name") == name
+                      and f.get("step_blob")), None)
+            if f is not None:
+                with tempfile.NamedTemporaryFile(suffix=".step", delete=False) as t:
+                    t.write(z.read(f["step_blob"]))
+                try:
+                    from build123d import import_step
+                    shape = import_step(t.name)
+                finally:
+                    os.unlink(t.name)
+    _BLOBS[key] = shape
+    return shape
+
+
+def _place(shape, M):
+    from build123d import Location, Compound, Solid
+    from OCP.gp import gp_Trsf
+    tr = gp_Trsf()
+    tr.SetValues(*[float(M[i][j]) for i in range(3) for j in range(4)])
+    moved = shape.moved(Location(tr))
+    sol = moved.solids() if hasattr(moved, "solids") else [moved]
+    return Solid(sol[0].wrapped) if len(sol) == 1 else Compound(children=[Solid(x.wrapped) for x in sol])
+
+
+def _place_own(own_brep, M, L0):
+    """a part inserted with a placement L0 (``Pos(...) * board(...)``): its own-frame shape (kept beside the design)
+    with the whole move (the probe's M after L0) as its Location, the way build123d holds a placed part (the board
+    checks rebuild the board at shape.location and compare); the geometry is not rewritten"""
+    import numpy as np
+    from build123d import Location, import_brep
+    from OCP.gp import gp_Trsf
+    A = np.eye(4)
+    A[:3, :] = np.array(L0, dtype=float)
+    total = np.asarray(M, dtype=float) @ A
+    t = gp_Trsf()
+    t.SetValues(*[float(total[i][j]) for i in range(3) for j in range(4)])
+    return import_brep(str(own_brep)).moved(Location(t))
+
+
+def _diag(a) -> float:
+    try:
+        return float(a.bounding_box().diagonal)
+    except Exception:
+        return 0.0
+
+
+def _bbox_close(a, b, tol=1e-3) -> bool:
+    ba, bb = a.bounding_box(), b.bounding_box()
+    return max(abs(x - y) for x, y in zip((ba.min.X, ba.min.Y, ba.min.Z, ba.max.X, ba.max.Y, ba.max.Z),
+                                          (bb.min.X, bb.min.Y, bb.min.Z, bb.max.X, bb.max.Y, bb.max.Z))) <= tol
+
+
+def _verified(design: Path, add: Optional[list] = None) -> set:
+    """bought parts whose probe placement was checked against SolidCraft's own export for this version of the
+    design (its bytes): later poses place them by the probe without reading the export (one file per version)"""
+    h = hashlib.sha256(design.read_bytes()).hexdigest()[:16]
+    f = _mk(CACHE) / f"verified_{h}.json"
+    have = set(json.loads(f.read_text())) if f.exists() else set()
+    if add:
+        have |= set(add)
+        tmp = f.with_suffix(f".tmp{os.getpid()}")
+        tmp.write_text(json.dumps(sorted(have)))
+        tmp.replace(f)
+    return have
+
+
+SESSION = os.environ.get("SCRAFT_SESSION", "1") != "0"
+_SESS: dict = {}
+
+
+def _session_export(design: Path, out_dir: Path, params: dict) -> None:
+    """export_bodies through one long-lived MCP session per design and process: the design is opened once, a pose
+    only sets its parameters and exports (0.4 s for the actuator's 123 bodies, against ~12 s for two CLI runs that
+    reopen and recompute it). Parameters a previous call set and this one does not are put back to the file's
+    expressions. Reopened when the file changes; never shared across a fork (MOTION's workers open their own).
+    No volumes.json here: a body OCCT reads as invalid is measured on its own (_check_body)."""
+    st = design.stat()
+    e = _SESS.get(str(design))
+    if e is None or e["pid"] != os.getpid() or e["mtime"] != st.st_mtime_ns:
+        if e is not None and e["pid"] == os.getpid():
+            try:
+                e["s"].close()
+            except Exception:
+                pass
+        sess = Session(design=design)
+        rows = sess.execute("parameters.list").get("parameters") or []
+        defaults = {r["name"]: r.get("expression") for r in rows if r.get("source") == "user"}
+        e = _SESS[str(design)] = {"pid": os.getpid(), "mtime": st.st_mtime_ns, "s": sess, "defaults": defaults,
+                                  "current": dict(defaults)}
+    sess = e["s"]
+    want = dict(e["defaults"])
+    unknown = [k for k in params if k not in want]
+    if unknown:
+        raise SolidCraftError(f"{design.name}: no parameter {unknown} in the design")
+    want.update({k: _expr(v) for k, v in params.items()})
+    for k, v in want.items():
+        if e["current"].get(k) != v:
+            got = sess.call("set_parameter", name=k, value=v)
+            if isinstance(got, dict) and got.get("errors"):
+                raise SolidCraftError(f"{design.name}: {k} = {v}: {got['errors']}")
+            e["current"][k] = v
+    info = sess.call("inspect_design", measure=False, sketches=False)
+    names = [b["name"] for b in (info.get("bodies") or []) if b.get("visible", True)]
+    files, cmds = {}, []
+    for i, n in enumerate(names):
+        f = out_dir / f"{i:03d}.step"
+        files[n] = f
+        cmds.append({"command": "file.export", "params": {"path": str(f), "format": "step", "bodies": [n]}})
+    sess.batch(cmds)
+    (out_dir / "bodies.json").write_text(json.dumps({n: f.name for n, f in files.items()}))
+
+
+def _mk(p: Path) -> Path:
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def parameters(design) -> dict:
+    """The design's parameters {name: {expression, value, unit, ...}} (``parameters.list``)."""
+    with Session(design) as s:
+        got = s.execute("parameters.list")
+    rows = got.get("parameters", got) if isinstance(got, dict) else got
+    if isinstance(rows, list):
+        return {r.get("name"): r for r in rows if isinstance(r, dict)}
+    return rows
+
+
+def values(design, user_only: bool = True, **params) -> dict:
+    """The design's parameter values with ``params`` set: {name: number} in the design's units (mm, deg, or
+    unitless). A harness program reads its dimensions from here, so the .sc file is the one place they live and an
+    edit in the app reaches the program's OUTPUTS too. Cached like parts()."""
+    design = Path(design).resolve()
+    LOADED[str(design)] = None
+    try:
+        import reactive
+        reactive.watch_file(design)
+    except Exception:
+        pass
+    f = CACHE / ("values_" + _key(design, params, "values") + ".json")
+    if f.exists():
+        rows = json.loads(f.read_text())
+    else:
+        with Session(design=design) as s:
+            for k, v in params.items():
+                s.call("set_parameter", name=k, value=_expr(v))
+            got = s.execute("parameters.list")
+        rows = [{k: r.get(k) for k in ("name", "value", "unit", "source", "expression", "error")}
+                for r in (got.get("parameters") or [])]
+        _mk(CACHE)
+        tmp = f.with_suffix(".tmp%d" % os.getpid())
+        tmp.write_text(json.dumps(rows))
+        tmp.replace(f)
+    bad = [r for r in rows if r.get("error")]
+    if bad:
+        raise SolidCraftError(f"{design.name}: parameter errors: {[(r['name'], r['error']) for r in bad][:5]}")
+    return {r["name"]: r["value"] for r in rows if not user_only or r.get("source") == "user"}
+
+
+# ---- MCP client -----------------------------------------------------------------------------------------------------
+
+class Session:
+    """``solidcraft-cli mcp`` over stdio. ``design``: open it at start (headless); ``connect``: drive the running
+    app instead (``True`` finds it; or "127.0.0.1:PORT"), so the person sees every step and the agent sees their edits.
+
+        with Session() as s:
+            s.batch([{"command": "solid.box", "params": {"length": 10, "width": 10, "height": 10}}])
+            s.save("/tmp/box.sc")
+    """
+
+    def __init__(self, design=None, connect=False, allow: Optional[list] = None, timeout: float = 600,
+                 param_check: str = "warn"):
+        args = [cli(), "mcp", "--compact", "--param-check", param_check]
+        if connect:
+            if isinstance(connect, str):
+                args += ["--connect", connect]
+        else:
+            args += ["--headless"]
+        if design is not None:
+            args += ["--in", str(Path(design).resolve())]
+        for a in (allow or []):
+            args += ["--allow-path", str(Path(a).resolve())]
+        if not allow:
+            args += ["--allow-any-path"]           # the harness's own folders (outputs, caches) are chosen by code
+        self.timeout = timeout
+        self.p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  text=True, bufsize=1)
+        self._id = 0
+        self._err: list = []
+        threading.Thread(target=self._drain, daemon=True).start()
+        self._rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                 "clientInfo": {"name": "prometheus-harness", "version": "1"}})
+        self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+    def _drain(self):
+        for line in self.p.stderr:
+            self._err.append(line)
+            del self._err[:-200]
+
+    def _send(self, msg):
+        self.p.stdin.write(json.dumps(msg) + "\n")
+        self.p.stdin.flush()
+
+    def _rpc(self, method, params):
+        self._id += 1
+        mid = self._id
+        self._send({"jsonrpc": "2.0", "id": mid, "method": method, "params": params})
+        while True:
+            line = self.p.stdout.readline()
+            if not line:
+                raise SolidCraftError("the SolidCraft MCP server exited:\n" + "".join(self._err[-30:]))
+            try:
+                msg = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if msg.get("id") != mid:
+                continue
+            if "error" in msg:
+                raise SolidCraftError(f"{method}: {msg['error']}")
+            return msg.get("result")
+
+    def call(self, tool: str, **arguments):
+        """A tool call; the reply's JSON text parsed (images kept as {"image": base64} entries)."""
+        res = self._rpc("tools/call", {"name": tool, "arguments": arguments})
+        texts, images = [], []
+        for c in (res or {}).get("content", []):
+            if c.get("type") == "text":
+                texts.append(c.get("text", ""))
+            elif c.get("type") == "image":
+                images.append(c.get("data"))
+        body: Any = None
+        for t in texts:
+            try:
+                body = json.loads(t)
+                break
+            except (json.JSONDecodeError, TypeError):
+                continue
+        if body is None:
+            body = "\n".join(texts)
+        if res and res.get("isError"):
+            raise SolidCraftError(f"{tool}: {body if isinstance(body, str) else json.dumps(body)[:3000]}")
+        if images:
+            return {"reply": body, "images": images}
+        return body
+
+    def execute(self, command: str, verbose: bool = False, **params):
+        return self.call("execute", command=command, params=params, verbose=verbose)
+
+    def batch(self, commands: list, verbose: bool = False, rollback: bool = True):
+        got = self.call("batch", commands=commands, verbose=verbose, rollback=rollback)
+        if isinstance(got, dict) and got.get("failed"):
+            f = got["failed"]
+            raise SolidCraftError(f"step {f.get('index')} {f.get('command')}: {f.get('error')}")
+        return got
+
+    def measure(self, **kw):
+        return self.call("measure", **kw)
+
+    def topology(self, body: str, faces: str = "all"):
+        return self.call("body_topology", body=body, faces=faces)
+
+    def export(self, path, **kw):
+        return self.call("export", path=str(path), **kw)
+
+    def save(self, path, overwrite: bool = True):
+        return self.call("save", path=str(path), overwrite=overwrite)
+
+    def close(self):
+        try:
+            self.p.stdin.close()
+            self.p.wait(timeout=10)
+        except Exception:
+            self.p.kill()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.close()
+
+
+# ---- what changed between two versions of a design (a person's edit in the app, read by the agent) ---------------
+
+_PLAIN = re.compile(r"^\s*(-?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)\s*(mm|deg|°)?\s*$")
+
+
+def program(design, out=None) -> str:
+    """A harness program for a bare .sc (``studio_view design.sc OUT``, ``agent_build design.sc OUT``): its parts,
+    with each of the design's own parameters that is a plain number (``"12 mm"``, ``"30 deg"``, ``"4"``) as a
+    top-level constant passed back in, so the viewer's parameter controls and the statement cache drive the design;
+    parameters written as expressions stay in the design (they follow the ones they name). No declarations: the
+    checks that need none run (interference, floating parts, print / form, mass) unless the design has a
+    ``<design>.harness.py`` beside it (``phone_stand.harness.py``): run after the parts are loaded, it declares what
+    the checks read (MOTION, JOINTS, JOINS, ACTUATORS, OUTPUTS ...; ``parts``, the constants and pcad are in
+    scope), and an edit to it rebuilds like an edit to the design. Written to ``out`` or the cache, again whenever
+    the design's parameters change."""
+    design = Path(design).resolve()
+    doc = document(design)
+    lines = [f"{GENERATED} {design.name} (written by scraft.program; edit the design",
+             "# in SolidCraft, or the numbers below: each is the design's parameter of the same name).",
+             "from build123d import Compound", "import scraft", "", f"SC = {str(design)!r}"]
+    passed = []
+    for p in doc.get("params") or []:
+        name, expr = p.get("name"), str(p.get("expr", ""))
+        m = _PLAIN.match(expr)
+        if not name or not m or not name.isidentifier() or name in ("SC", "parts", "result"):
+            continue
+        unit = m.group(2) or ""
+        unit = "deg" if unit == "°" else unit
+        note = "  # " + (unit + (": " if p.get("comment") else "") if unit else "") + (p.get("comment") or "") \
+            if (unit or p.get("comment")) else ""
+        lines.append(f"{name} = {float(m.group(1))!r}{note}")
+        passed.append(f"{name}=f\"{{float({name})}} {unit}\"" if unit else f"{name}={name}")
+    lines += ["", f"parts = scraft.parts(SC{', ' if passed else ''}{', '.join(passed)})",
+              "result = Compound(children=list(parts.values()))",
+              "scraft.watch_declarations(SC)", ""]
+    h = _declarations_file(design)
+    if h.exists():                                     # inlined, not exec'd: INTENT / CHECKS are read from the text
+        lines += [f"# ---- declarations: {h.name} (edit that file: this program is rewritten from it) ----",
+                  "from build123d import *", "from pcad import *", h.read_text(), ""]
+    text = "\n".join(lines)
+    path = Path(out) if out else CACHE / "programs" / hashlib.sha1(str(design).encode()).hexdigest()[:10] / f"{design.stem}.py"
+    if not path.exists() or path.read_text() != text:
+        _mk(path.parent)
+        tmp = path.with_suffix(".tmp%d" % os.getpid())
+        tmp.write_text(text)
+        tmp.replace(path)
+    return str(path)
+
+
+def _declarations_file(design) -> Path:
+    return Path(str(Path(design).resolve())[:-3] + ".harness.py")
+
+
+def watch_declarations(design) -> None:
+    """``<design>.harness.py`` as an input of the build (an edit to it, or a new one, rebuilds)"""
+    try:
+        import reactive
+        reactive.watch_file(_declarations_file(design))
+    except Exception:
+        pass
+
+
+GENERATED = "# A SolidCraft design opened in the harness:"
+
+
+def regenerate(prog) -> Optional[str]:
+    """a program scraft.program wrote, written again from its design and declarations as they are now: the new
+    text (None for any other program)"""
+    try:
+        text = Path(prog).read_text()
+    except OSError:
+        return None
+    if not text.startswith(GENERATED):
+        return None
+    m = re.search(r"^SC = (['\"])(.*?)\1$", text, re.M)
+    if not m or not Path(m.group(2)).exists():
+        return None
+    return Path(program(m.group(2), out=prog)).read_text()
+
+
+def document(design) -> dict:
+    """The design's document (``document.json`` of a .sc container; a design JSON file as it is)."""
+    import zipfile
+    p = Path(design)
+    if zipfile.is_zipfile(p):
+        with zipfile.ZipFile(p) as z:
+            return json.loads(z.read("document.json"))
+    d = json.loads(p.read_text())
+    return d.get("document", d) if isinstance(d, dict) else d
+
+
+def _feature_rows(doc: dict) -> dict:
+    rows = {}
+    for f in doc.get("features") or []:
+        if isinstance(f, dict) and "id" in f:
+            rows[f["id"]] = f
+    return rows
+
+
+def _kind(f: dict) -> str:
+    for k in ("type", "kind"):
+        if isinstance(f.get(k), str):
+            return f[k]
+    keys = [k for k in f if k not in ("id", "name", "suppressed", "rolled_back")]
+    return keys[0] if keys else "feature"
+
+
+def _changed_keys(a, b, path="", out=None, limit=40):
+    out = [] if out is None else out
+    if len(out) >= limit:
+        return out
+    if isinstance(a, dict) and isinstance(b, dict):
+        for k in sorted(set(a) | set(b), key=str):
+            if a.get(k) != b.get(k):
+                _changed_keys(a.get(k), b.get(k), f"{path}.{k}" if path else str(k), out, limit)
+    elif isinstance(a, list) and isinstance(b, list) and len(a) == len(b):
+        for i, (x, y) in enumerate(zip(a, b)):
+            if x != y:
+                _changed_keys(x, y, f"{path}[{i}]", out, limit)
+    else:
+        out.append({"at": path, "was": a, "now": b})
+    return out
+
+
+import re as _re
+_SOLVED = _re.compile(r"\.points\[\d+\]\.pos|\.solved|\.dof")
+_NUM = _re.compile(r"(?<![\w.])(\d+\.\d*|\d+)(?![\w.])")
+
+
+def _norm_expr(e) -> str:
+    """an expression with its numbers written alike (15.0 mm == 15 mm)"""
+    return _NUM.sub(lambda m: repr(float(m.group(1))), " ".join(str(e).split()))
+
+
+def diff(old, new, measure: bool = True) -> dict:
+    """What changed from design ``old`` to design ``new`` (files): parameters (expression changes, added, removed),
+    timeline features (added, removed, edited: which fields, from what to what; suppressed / unsuppressed), and,
+    with ``measure``, each body's volume and bounding box before and after. The agent's view of a person's edit."""
+    da, db = document(old), document(new)
+    pa = {p["name"]: p for p in da.get("params") or [] if isinstance(p, dict)}
+    pb = {p["name"]: p for p in db.get("params") or [] if isinstance(p, dict)}
+    params = {"changed": {n: {"was": pa[n].get("expr"), "now": pb[n].get("expr")} for n in pa
+                          if n in pb and _norm_expr(pa[n].get("expr")) != _norm_expr(pb[n].get("expr"))},
+              "added": {n: pb[n].get("expr") for n in pb if n not in pa},
+              "removed": {n: pa[n].get("expr") for n in pa if n not in pb}}
+    fa, fb = _feature_rows(da), _feature_rows(db)
+    feats = {"added": [{"id": i, "name": fb[i].get("name"), "kind": _kind(fb[i])} for i in fb if i not in fa],
+             "removed": [{"id": i, "name": fa[i].get("name"), "kind": _kind(fa[i])} for i in fa if i not in fb],
+             "edited": []}
+    for i in fa:
+        if i in fb and fa[i] != fb[i]:
+            ch = _changed_keys(fa[i], fb[i], limit=400)
+            ch = [c for c in ch if not str(c["at"]).startswith(("cache", "result", "ms"))
+                  and not _SOLVED.search(str(c["at"]))][:40]           # (a sketch's solved points follow its dimensions)
+            if ch:
+                feats["edited"].append({"id": i, "name": fb[i].get("name"), "kind": _kind(fb[i]), "changes": ch})
+    out = {"params": params, "features": feats}
+    if measure:
+        try:
+            ma = {b["name"]: b for b in evaluate(old).get("bodies", [])}
+            mb = {b["name"]: b for b in evaluate(new).get("bodies", [])}
+            bodies = {}
+            for n in sorted(set(ma) | set(mb)):
+                if n not in mb:
+                    bodies[n] = "removed"
+                elif n not in ma:
+                    bodies[n] = {"added": round(mb[n]["volume_mm3"], 3)}
+                else:
+                    va, vb = ma[n]["volume_mm3"], mb[n]["volume_mm3"]
+                    if abs(va - vb) > 1e-6 * max(1.0, abs(va)) or ma[n]["bbox"] != mb[n]["bbox"]:
+                        bodies[n] = {"volume": [round(va, 3), round(vb, 3)], "bbox": [ma[n]["bbox"], mb[n]["bbox"]]}
+            out["bodies"] = bodies
+        except SolidCraftError as e:
+            out["bodies_error"] = str(e)[:500]
+    return out
+
+
+def describe_diff(d: dict) -> str:
+    """``diff()`` as a few lines of text, for the agent's next turn."""
+    L = []
+    for n, c in d["params"]["changed"].items():
+        L.append(f"parameter {n}: {c['was']} -> {c['now']}")
+    for n, e in d["params"]["added"].items():
+        L.append(f"parameter {n} added: {e}")
+    for n in d["params"]["removed"]:
+        L.append(f"parameter {n} removed")
+    for f in d["features"]["added"]:
+        L.append(f"feature added: {f['name']} ({f['kind']})")
+    for f in d["features"]["removed"]:
+        L.append(f"feature removed: {f['name']} ({f['kind']})")
+    for f in d["features"]["edited"]:
+        bits = ", ".join(f"{c['at']}: {json.dumps(c['was'])[:60]} -> {json.dumps(c['now'])[:60]}" for c in f["changes"][:6])
+        L.append(f"feature edited: {f['name']} ({f['kind']}): {bits}")
+    for n, b in (d.get("bodies") or {}).items():
+        if isinstance(b, dict) and "volume" in b:
+            L.append(f"body {n}: volume {b['volume'][0]} -> {b['volume'][1]} mm3")
+        else:
+            L.append(f"body {n}: {b}")
+    return "\n".join(L) or "no change"
