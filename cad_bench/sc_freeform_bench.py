@@ -3,7 +3,7 @@ built both ways, each case timed, its success and the volumes compared.
 
     python -m cad_bench.sc_freeform_bench [--json out.json]
 
-Cases (each from a design in cad_bench/projects/solidcraft/):
+Cases (shapes the sculpted designs used):
   loft_slices     a loft through 9 closed spline slices (the mouse's body)
   hollow          that body hollowed 2 mm (OCCT: offset with the bottom open; SolidCraft: Shell, then hollow_loft)
   thicken_seat    a surface through 7 3D curves thickened 12 mm (the stool's seat)

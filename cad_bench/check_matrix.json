@@ -80,13 +80,6 @@
    "note": "the SolidCraft port of robot_dog: its parts come from a .sc (SolidCore kernel); `check_matrix twins` holds it to robot_dog",
    "backend": "solidcraft",
    "twin": "robot_dog"
-  },
-  {
-   "name": "pan_tilt_camera_sc",
-   "prog": "cad_bench/projects/solidcraft/pan_tilt_camera.py",
-   "kind": "mechanism",
-   "note": "designed natively in SolidCraft (no build123d twin)",
-   "backend": "solidcraft"
   }
  ]
 }

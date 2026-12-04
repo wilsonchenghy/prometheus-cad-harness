@@ -40,6 +40,14 @@ or writes the design inline with `scdesign` (`box`, `cylinder`, `revolve`, `prof
 | `cad_bench/sc_compare.py` | A harness program against a SolidCraft design, part by part |
 | `cad_bench/sc_kernel_bench.py` | OCCT against SolidCraft's kernel on the harness's own parts |
 | `cad_bench/sc_app.py` | The desktop app on a machine with no screen (a cloud container) |
-| `cad_bench/projects/solidcraft/` | Ported designs (`*_sc.py` + `.sc`) and 45 freeform designs made in SolidCraft from scratch |
+| `cad_bench/projects/solidcraft/` | SolidCraft versions of gallery designs (`*_sc.py` + `.sc`): the phone stand, glass bottle, cycloidal actuator and robot dog |
 
 Generated part caches (`*.sc.parts/*.brep`) are rebuilt on first use and are not committed.
+
+## The harness's parts in the app
+
+`python -m cad_bench.sc_library build` packages the harness's bought-part catalogue (servos, motors, bearings,
+heat-set inserts, rod ends, linear-guide carriages and every catalogue board, 112 parts) as SolidCraft part
+packages in its generators folder, each in its real colours. In the app, insert one by its code (`SG90`, `RPI5`,
+`BEARING-608`); an agent calls `generator.insert {generator: "prometheus-sg90"}`. Screws, nuts, washers and pins
+are SolidCraft's own (`parts.insert`).
