@@ -579,6 +579,10 @@ def _forget_modules(before: set) -> list:
         drop = True
     skip = tuple(str(Path(x).resolve()) for x in {sysconfig.get_paths().get(k) for k in ("stdlib", "platstdlib", "purelib", "platlib")} if x)
     files = []
+    watched = []                                        # designs read through a geometry backend (a SolidCraft .sc
+    for mn in ("reactive", "occ_services.reactive", "scraft", "occ_services.scraft"):   # saved from the app rebuilds
+        m = sys.modules.get(mn)                         # the version), read before the modules are dropped below
+        watched += [str(f) for f in (getattr(m, "WATCHED", None) or getattr(m, "LOADED", None) or {})]
     for name in [m for m in list(sys.modules) if m not in before]:
         f = getattr(sys.modules.get(name), "__file__", None) or ""
         if not f.endswith(".py"):
@@ -589,7 +593,7 @@ def _forget_modules(before: set) -> list:
         files.append(rf)
         if drop:
             sys.modules.pop(name, None)
-    return sorted(set(files))[:200]
+    return sorted(set(files + watched))[:200]
 
 
 def _handoff(Rx) -> None:

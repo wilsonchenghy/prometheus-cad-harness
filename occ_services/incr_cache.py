@@ -151,6 +151,42 @@ def keep_keys_on_copy() -> None:
     Shape._prometheus_copy_keys = True
 
 
+def keep_compounds_whole() -> None:
+    """build123d's ``Compound(children=[...])`` takes each child out of the Compound it was in, and that Compound
+    rebuilds its shape without it. Under the statement cache a pose's program gets the modelled pose's child objects
+    back and builds its Compound from them: the modelled pose's part shrank (the robot dog's 4-header ``hdr_bus`` to
+    one header, Nov 27: 9 false 0 mm near misses with every bus plug, the real closest passes hidden; found because
+    its SolidCraft port, whose parts are loaded fresh, did not report them). A child that is already in a Compound
+    is now given as a shallow copy (the same geometry, label, colour and placement), so no Compound loses a part."""
+    try:
+        from build123d import Compound
+    except Exception:                                          # noqa: BLE001
+        return
+    if getattr(Compound, "_prometheus_whole", False):
+        return
+    import copy as _copy
+    orig = Compound.__init__
+
+    def init(self, *a, children=None, **kw):
+        if children:
+            kept = []
+            for c in children:
+                if getattr(c, "parent", None) is not None:
+                    c2 = _copy.copy(c)
+                    try:
+                        c2.parent = None
+                    except Exception:                          # noqa: BLE001
+                        pass
+                    kept.append(c2)
+                else:
+                    kept.append(c)
+            children = kept
+        orig(self, *a, children=children, **kw)
+    init.__doc__ = orig.__doc__
+    Compound.__init__ = init
+    Compound._prometheus_whole = True
+
+
 def _local_key(w) -> str:
     """the fingerprint of a shape in its own frame: every vertex, and per face its surface type, orientation, five
     points over its parameter range and its u / v directions at the middle, per edge its curve type and middle point -

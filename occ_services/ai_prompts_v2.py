@@ -449,9 +449,41 @@ Real engineering parts: correct proportions, holes that go through, fillets wher
 '''
 
 
+SOLIDCRAFT_INSTRUCTION = r"""
+SOLIDCRAFT: the person wants this design in SolidCraft (an open-source parametric CAD app with a feature history),
+to open and edit it there. Write the geometry as a SolidCraft design inside the program, with occ_services/scdesign.py,
+and take `parts` from it; every declaration (MOTION, JOINTS, OUTPUTS, REQUIRE, ...) stays as usual:
+
+```python
+import scdesign, scraft
+ANGLE = 0.0                                    # MOTION parameter: also a SolidCraft parameter of the same name
+W, D, H, T = 80.0, 50.0, 30.0, 2.5
+
+def design(d):                                 # d: scdesign.Design; every number may be an expression of parameters
+    d.param("ANGLE", "0 deg"); d.param("W", W); d.param("D", D); d.param("H", H); d.param("T", T)
+    box = d.rounded_rect("box", "W", "D", 6.0, "H")                 # name, L, W, corner r, height (z0=...)
+    d.cut(box, d.rounded_rect(None, "W - 2 * T", "D - 2 * T", 3.5, "H", z0="T"))
+    lid = d.rounded_rect("lid", "W", "D", 6.0, "T", z0="H + 0.5 mm")
+    d.move(lid, axis=(1, 0, 0), angle="ANGLE", origin=(0, "-D / 2", "H + 0.5 mm"))   # posed by the parameter
+
+SC = scdesign.build_once(design)               # built once, cached; the build copies the .sc beside its files
+parts = scraft.parts(SC, ANGLE=f"{ANGLE} deg")
+```
+Helpers: box(name, (l, w, h), center), box_corner, cylinder(name, r, h, base, axis), tube, sphere, profile(name,
+points, radii, height, z0) (a rounded polygon), rounded_rect, revolve(name, rz_points), helical_ridge (a thread),
+fuse / cut / intersect(target, *tools), move(bodies, axis, angle, origin, translate), fillet(body, [edge midpoints],
+r), chamfer, edge_break(body, size, keep), shape(name, pcad_shape) (a bought part: servo, screw, board; keeps its
+label). Build a moving part in its own frame at zero pose, then move it by expressions of the MOTION parameters
+(child joint first, then its parents, each about its axis at the zero pose). Units in expressions: "LX - 2 mm".
+Avoid freeform surfaces (lofts, blends, sweeps other than threads): SolidCraft's booleans refuse many of them.
+"""
+
+
 def user_message_v2(prompt: str) -> str:
+    import re
+    extra = SOLIDCRAFT_INSTRUCTION if re.search(r"solid\s*craft|\.sc\b", prompt or "", re.I) else ""
     return (
-        f"Request: {prompt}\n\n"
+        f"Request: {prompt}\n\n" + extra +
         "Write the DESIGN SPEC, then the single ```python block (params, `result`, optional `parts`, `SPEC`)."
     )
 

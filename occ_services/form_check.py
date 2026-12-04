@@ -800,7 +800,9 @@ def stacked_faces(parts, skip=(), gap=(0.5, 3.0), min_area: float = 100.0, min_f
                     # other across air; negative = back to back with both parts' material between them (a pad
                     # seated under a roof: its underside and the roof's top are not a gap). abs() took both.
                     g = -(da + db)
-                    if not (gap[0] < g < gap[1] - 1e-6):    # (a reveal of exactly gap[1] is deliberate)
+                    if not (gap[0] + 1e-6 < g < gap[1] - 1e-6):   # (a reveal of exactly gap[1] is deliberate; a gap of
+                        #   exactly gap[0] is a fit: the glass bottle's 0.5 mm liner seat read 0.5 - 1e-15 from build123d
+                        #   and 0.5 + 1e-15 from SolidCraft's export, one judged a fit and the other a doubled plate)
                         continue
                     # both faces project onto the plane of fa; their overlap is the shared area
                     u = np.cross(na, [1.0, 0, 0] if abs(na[0]) < 0.9 else [0, 1.0, 0])

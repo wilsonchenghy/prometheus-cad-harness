@@ -94,6 +94,8 @@ def summarize(res: dict, summary: dict, plan=None, code: str = "") -> dict:
     plan = plan or check_plan.plan_for("")              # no plan: every check blocks
     sp = check_plan.split(res, plan, studio.check_feedback)
     summary["feedback"] = sp["feedback"]                # what blocks, under the program's INTENT / CHECKS
+    if res.get("solidcraft"):                           # the SolidCraft designs the parts came from (copied beside the
+        summary["solidcraft"] = res["solidcraft"]       # build: the person opens and edits them in SolidCraft)
     if sp["advisory"]:
         summary["advisory"] = sp["advisory"]            # raised, shown, not blocking for this intent
     summary["by_check"] = sp["by_check"]                # which check raised how many (cad_bench.check_matrix reads it)
@@ -187,6 +189,9 @@ def summarize(res: dict, summary: dict, plan=None, code: str = "") -> dict:
 
 def main(prog: str, out: str, drawings: bool = False, render: bool = True, log: str = None, quick: bool = False,
          view: bool = False) -> int:
+    if str(prog).endswith(".sc"):                       # a bare SolidCraft design: through its generated program
+        from cad_bench.studio_view import _sc_program
+        prog = _sc_program(prog)
     if view:                                            # --view: the browser viewer on out/ (one per folder, reused)
         from cad_bench import studio_view
         print(f"viewer: {studio_view.round_started(prog, out, 'quick' if quick else 'full')}", file=sys.stderr, flush=True)
@@ -453,6 +458,7 @@ def _run_program_memo(prog: str) -> dict:
     orn._memo_booleans()
     try:
         import incr_cache
+        incr_cache.keep_compounds_whole()
         incr_cache.keep_keys_on_copy()
     except Exception:                                    # noqa: BLE001
         pass

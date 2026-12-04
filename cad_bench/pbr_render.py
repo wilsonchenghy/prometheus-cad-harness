@@ -87,7 +87,9 @@ def _material(name: str, mat: str, rgb):
     lin = _srgb_to_linear(rgb)
     lum = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
     metal_name = any(k in n for k in ("screw", "bolt", "nut", "pin_", "washer")) and "washer_elbow" not in n
-    if ("alumin" in m and "mcpcb" not in m) or "steel" in m or "stainless" in m or "zinc" in m or metal_name:
+    coated = any(k in m for k in ("powder coat", "painted", "enamel"))   # a painted metal shows its paint
+    if not coated and (("alumin" in m and "mcpcb" not in m) or "steel" in m or "stainless" in m or "zinc" in m
+                       or metal_name):
         if lum < 0.08:                                    # black-oxide / anodised dark: a satin dark coating
             return {"type": "roughplastic", "distribution": "ggx", "alpha": 0.25,
                     "diffuse_reflectance": {"type": "rgb", "value": lin}}

@@ -1,0 +1,45 @@
+# SolidCraft as the CAD backend
+
+[SolidCraft](https://solidcraft.io) is an open-source parametric CAD app (MIT / Apache-2.0) with an editable feature
+timeline, a desktop app, a headless CLI and an MCP server. The harness can take a design's geometry from a SolidCraft
+`.sc` file instead of build123d, so every check (motion, interference, requirements, strength, renders) runs on a
+design you can also open and edit by hand in SolidCraft, with its history.
+
+## Install
+
+Download the app from [solidcraft.io/download](https://solidcraft.io/download) or the
+[releases](https://github.com/tangency-labs/solidcraft/releases); `solidcraft-cli` comes with it (on macOS:
+`SolidCraft.app/Contents/MacOS/solidcraft-cli`). The harness finds the CLI as `$SOLIDCRAFT_CLI`, then
+`solidcraft-cli` on `PATH`.
+
+## Use
+
+```bash
+export SOLIDCRAFT_CLI=/Applications/SolidCraft.app/Contents/MacOS/solidcraft-cli
+python -m cad_bench.agent_build cad_bench/projects/solidcraft/phone_stand_sc.py out/      # a round on a .sc design
+python -m cad_bench.sc_compare cad_bench/projects/phone_stand.py cad_bench/projects/solidcraft/phone_stand.sc
+```
+
+A program reads its parts and dimensions from the design, and keeps its declarations:
+
+```python
+import scraft
+V = scraft.values(SC_DESIGN, NOTCH=NOTCH)       # the design's parameters
+parts = scraft.parts(SC_DESIGN, NOTCH=NOTCH)    # every body, posed by the same parameter
+```
+
+or writes the design inline with `scdesign` (`box`, `cylinder`, `revolve`, `profile`, `fuse` / `cut`, `fillet`,
+`edge_break`, ...): `scdesign.build_once(design)` returns the `.sc` path, which the build hands back to open in the app.
+
+## The pieces
+
+| File | What it does |
+|---|---|
+| `occ_services/scraft.py` | The bridge: bodies as harness parts, parameters, a live `Session` with the open app (`connect="127.0.0.1:7878"`), diffs between saves |
+| `occ_services/scdesign.py` | Writing SolidCraft designs from Python |
+| `cad_bench/sc_compare.py` | A harness program against a SolidCraft design, part by part |
+| `cad_bench/sc_kernel_bench.py` | OCCT against SolidCraft's kernel on the harness's own parts |
+| `cad_bench/sc_app.py` | The desktop app on a machine with no screen (a cloud container) |
+| `cad_bench/projects/solidcraft/` | Ported designs (`*_sc.py` + `.sc`) and 45 freeform designs made in SolidCraft from scratch |
+
+Generated part caches (`*.sc.parts/*.brep`) are rebuilt on first use and are not committed.

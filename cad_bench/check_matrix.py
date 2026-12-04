@@ -4,6 +4,7 @@ The check matrix: every reference design against every check, so a harness chang
     python -m cad_bench.check_matrix run out.json [--only leader_arm,robot_dog] [--full] [--jobs 2]
     python -m cad_bench.check_matrix show out.json
     python -m cad_bench.check_matrix diff cad_bench/results/check_matrix_baseline.json out.json
+    python -m cad_bench.check_matrix twins out.json      # each SolidCraft port against its build123d twin
 
 The designs are listed in cad_bench/check_matrix.json (the owner's good ones: the leader arm, the early robot dog; an
 early generated arm whose known problems must keep being found; small products). ``run`` builds each one (no render)
@@ -137,6 +138,43 @@ def diff(a: dict, b: dict) -> tuple:
     return lines, worse
 
 
+def twins(res: dict, suite: dict = None) -> tuple:
+    """(report lines, differ: bool): each design that names a ``twin`` (a SolidCraft port of a build123d design)
+    against its twin in the same run: the same checks must speak, as often, with the same items. A port the harness
+    judges differently from its original is not a port (docs/handoff/solidcraft.md)."""
+    suite = suite or json.loads(SUITE.read_text())
+    ds = res["designs"]
+    lines, differ = [], False
+    for d in suite["designs"]:
+        t = d.get("twin")
+        if not t or d["name"] not in ds:
+            continue
+        a, b = ds.get(t), ds[d["name"]]
+        if a is None:
+            lines.append(f"{d['name']}: its twin {t} is not in this run (run both: --only {t},{d['name']})")
+            differ = True
+            continue
+        if bool(a.get("ok")) != bool(b.get("ok")):
+            lines.append(f"{d['name']} vs {t}: DIFFER: builds {a.get('ok')} / {b.get('ok')}: {str(b.get('error') or a.get('error'))[:200]}")
+            differ = True
+            continue
+        ca, cb = _counts(a), _counts(b)
+        bad = [f"{c} {ca.get(c, 0)} / {cb.get(c, 0)}" for c in sorted(set(ca) | set(cb)) if ca.get(c, 0) != cb.get(c, 0)]
+        fa, fb = list(a.get("feedback") or []), list(b.get("feedback") or [])
+        only_a = [f for f in fa if not _present(f, fb)]
+        only_b = [f for f in fb if not _present(f, fa)]
+        adv = (len(a.get("advisory") or []), len(b.get("advisory") or []))
+        if bad or only_a or only_b:
+            differ = True
+            lines.append(f"{d['name']} vs {t}: DIFFER: " + "; ".join(bad))
+            lines += [f"   only {t}: {f[:160]}" for f in only_a[:6]]
+            lines += [f"   only {d['name']}: {f[:160]}" for f in only_b[:6]]
+        else:
+            lines.append(f"{d['name']} vs {t}: same ({len(fb)} blocking, advisory {adv[1]} / {adv[0]}, "
+                         f"{b.get('wall_s', 0):g} s / {a.get('wall_s', 0):g} s)")
+    return lines, differ
+
+
 if __name__ == "__main__":
     a = [x for x in sys.argv[1:] if not x.startswith("--")]
     opt = lambda k, d=None: next((sys.argv[i + 1] for i, x in enumerate(sys.argv) if x == f"--{k}" and i + 1 < len(sys.argv)), d)
@@ -149,6 +187,10 @@ if __name__ == "__main__":
     elif a and a[0] == "diff":
         ls, bad = diff(json.loads(Path(a[1]).read_text()), json.loads(Path(a[2]).read_text()))
         print("\n".join(ls) + ("\nWORSE on at least one design" if bad else "\nno design got worse"))
+        sys.exit(1 if bad else 0)
+    elif a and a[0] == "twins":
+        ls, bad = twins(json.loads(Path(a[1]).read_text()))
+        print("\n".join(ls) + ("\nat least one port is judged differently from its twin" if bad else "\nevery port is judged as its twin"))
         sys.exit(1 if bad else 0)
     else:
         print(__doc__)

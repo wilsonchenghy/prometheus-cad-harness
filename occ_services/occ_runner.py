@@ -1347,6 +1347,17 @@ def _common_volume(a, b) -> float:
     return vol
 
 
+def _common_volume_cached(a, b) -> float:
+    """_common_volume through the incremental disk cache, keyed by both shapes' exact fingerprints and placements: a
+    pair met before (any earlier build, either backend) is not intersected again. SolidCraft's coil threads are
+    multi-span rational surfaces, slower in OCC's booleans than build123d's sweep (the glass bottle: 0.9 s a pair)."""
+    try:
+        import incr_cache as _ic
+    except ImportError:
+        from occ_services import incr_cache as _ic
+    return float(_ic.memo_value("interference_vol", lambda: _common_volume(a, b), (a, b), min_s=0.02))
+
+
 def _interference(parts, budget_s: float = 20.0):
     """Pairwise overlap volume between named parts of an assembly (bbox pre-filter, time-boxed)."""
     import time as _time
@@ -1368,8 +1379,8 @@ def _interference(parts, budget_s: float = 20.0):
             if (a.max.X < b.min.X or b.max.X < a.min.X or a.max.Y < b.min.Y or b.max.Y < a.min.Y
                     or a.max.Z < b.min.Z or b.max.Z < a.min.Z):
                 continue
-            try:
-                vol = _common_volume(parts[i][1], parts[j][1])
+            try:                                # (through the disk cache: the same two shapes where they were, the
+                vol = _common_volume_cached(parts[i][1], parts[j][1])      # same answer; seconds for threads)
             except Exception:
                 continue
             if vol > 1e-6:
@@ -1466,6 +1477,11 @@ def run_job(job: dict) -> dict:
         _pcad.FILLET_LOG.clear()
     except Exception:
         _pcad = None
+    try:                                         # (a Compound built from another's children no longer empties it)
+        import incr_cache
+        incr_cache.keep_compounds_whole()
+    except Exception:
+        pass
     memo_main = _incr_on()                       # the main run through the boolean memo + the incremental cache
     if memo_main and os.environ.get("PROMETHEUS_INCR_BBOX", "1") != "0":
         _memo_bboxes()
@@ -1536,6 +1552,26 @@ def run_job(job: dict) -> dict:
     whole, parts = _collect_shapes(ns)
     _mark("program")
     _emit("program", seconds=result["timings"].get("program"))
+    _sc = sys.modules.get("scraft")                  # the SolidCraft designs the program read (scraft.parts / values):
+    if _sc is not None and getattr(_sc, "LOADED", None):   # beside the build's files, so the person can open the very
+        try:                                         # design these parts came from in SolidCraft and edit it there
+            import shutil as _sh
+            _dst = os.path.join(out_dir, "solidcraft")
+            os.makedirs(_dst, exist_ok=True)
+            _rows = []
+            for _f in list(_sc.LOADED):
+                if not os.path.exists(_f):
+                    continue
+                _sh.copyfile(_f, os.path.join(_dst, os.path.basename(_f)))
+                _side = _f + ".parts"
+                if os.path.isdir(_side):
+                    _sh.copytree(_side, os.path.join(_dst, os.path.basename(_side)), dirs_exist_ok=True)
+                _rows.append({"design": os.path.basename(_f), "file": f"solidcraft/{os.path.basename(_f)}",
+                              "source": _f})
+            if _rows:
+                result["solidcraft"] = _rows
+        except Exception as _e:
+            result.setdefault("check_errors", []).append({"check": "solidcraft", "error": str(_e)[:300]})
     _boards_found = {}
     _att_cache = {}                              # the fastening graph, built once (motion integrity and the report)
     try:                                         # catalogue electronics (boards.board()): bought, with mass and colour
@@ -2149,6 +2185,10 @@ def _step_motion(c):
                     _MS["memo_" + _k] = _MS.get("memo_" + _k, 0) + MEMO_STATS[_k] - _m0[_k]
                 normalize_decls(ns2)
                 got = _mirror_subset(_collect_shapes(ns2)[1], ns2)
+                if _films:                       # a board's copper / pad films are left out of the modelled pose's
+                    got = [(n_, s_) for n_, s_ in got if n_ not in _films]   # parts: out of each pose's too (each
+                    #                              pose took them for moved parts, missing from the modelled pose, and
+                    #                              found them 0 mm from their own board: the game controller, Nov 28)
                 pose_springs[id(got)] = (ns2.get("SPRINGS"), ns2.get("OUTPUTS"))   # springs' ends, outputs, this pose
                 if isinstance(ns2.get("TENDONS"), dict):                          # tendon routes on this pose's geometry
                     pose_tendons.append(({str(m.get("param")): ns2.get(m.get("param")) for m in ms if isinstance(m, dict)},

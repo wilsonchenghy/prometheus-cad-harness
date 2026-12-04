@@ -750,7 +750,8 @@ function renderInspector() {
     <div class="ib"><button class="btn sm" data-a="iso">Isolate</button><button class="btn sm" data-a="hide">Hide</button><button class="btn sm" data-a="fit">Fit</button>
     <button class="btn sm primary" data-a="comment">Comment on it</button></div>
     ${summ ? `<div class="ib"><a class="btn sm ghost" download href="/files/${esc(currentInfo().dir)}/checks/${encodeURIComponent(safeName(name))}.step">STEP of the part</a>
-      <a class="btn sm ghost" download href="/files/${esc(currentInfo().dir)}/checks/model.step">STEP of the model</a></div>` : ''}`;
+      <a class="btn sm ghost" download href="/files/${esc(currentInfo().dir)}/checks/model.step">STEP of the model</a>${(summ.solidcraft || []).map(d =>
+        `<a class="btn sm ghost" download href="/files/${esc(currentInfo().dir)}/checks/${esc(d.file)}" title="The SolidCraft design these parts came from: open it in SolidCraft and edit it with its history; a save rebuilds this view">SolidCraft design</a>`).join('')}</div>` : ''}`;
   el.dataset.part = name; el.classList.add('on');
 }
 $('#insp').onclick = e => {
