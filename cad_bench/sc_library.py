@@ -55,6 +55,9 @@ def catalogue() -> dict:
         cat[f"nema17_{L}"] = (f"NEMA 17 stepper, {L} mm body", lambda L=L: pcad.nema17(L), BLACK)
     for p in ("stator", "rotor"):
         cat[f"gl30_{p}"] = (f"CubeMars GL30 gimbal motor ({p})", lambda p=p: pcad.gl30(p), BLACK)
+    for code, s in pcad.QDD.items():                 # the QDD actuators by the maker's code (AK70-10, RMD-X8, ...)
+        cat[code.lower().replace("-", "_")] = (f"{s['maker']} {code} QDD actuator, {s['stall_Nm']:g} N m peak",
+                                               lambda s=s: pcad.qdd_actuator(s), BLACK)
     cat["sg90_horn"] = ("SG90 single-arm horn", lambda: pcad.sg90_horn(), "#f2f2f0")
     cat["rpi5_active_cooler"] = ("Raspberry Pi 5 Active Cooler", lambda: drawn_parts.rpi5_active_cooler(), ALU)
     cat["rpi5_heatsink"] = ("Raspberry Pi 5 SoC heatsink", lambda: drawn_parts.rpi5_heatsink(), ALU)
