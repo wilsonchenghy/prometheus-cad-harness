@@ -173,7 +173,16 @@ def _manifold_uncached(shape, tol: float = 0.05):
         mk = lambda mm: manifold3d.Manifold(manifold3d.Mesh(vert_properties=np.asarray(mm.vertices, dtype=np.float32),
                                                             tri_verts=np.asarray(mm.faces, dtype=np.uint32)))
         ok = lambda mf_: mf_.status() == manifold3d.Error.NoError and not mf_.is_empty()
-        if want > 0 and abs(abs(m.volume) - want) > 0.003 * want:
+        # a mesh short of the B-rep's volume by more than its chords can explain is a dropped face (a lofted
+        # skin): meshed again face by face. A chordal mesh is short by up to its deflection over the whole skin
+        # (area x tol), which on a thin round part is most of it: a 1.4 mm spring wire's torus turns were 1.5 %
+        # short at 0.05 mm, failed the 0.3 % rule, and came back from the remesh as 2.4 million triangles and
+        # 2 GB in every pose (the desk lamp, Dec 5)
+        try:
+            skin = float(shape.area) * tol
+        except Exception:
+            skin = 0.0
+        if want > 0 and abs(abs(m.volume) - want) > 0.003 * want + skin:
             r = _remesh(shape, tol)
             if r is not None:
                 mf = mk(r)
@@ -1888,13 +1897,20 @@ def actuator_check(entries: List[Dict], actuators: Dict[str, Dict]) -> List[Dict
 
 def spring_energy(springs) -> Optional[float]:
     """Energy (J) stored in SPRINGS = [{"between": [p, q] (mm, world, this pose), "k": N/mm, "L0": mm free length,
-    "F0": N initial tension (extension springs), "type": "extension" | "compression", "count": n}]."""
+    "F0": N initial tension (extension springs), "type": "extension" | "compression", "count": n}]. A spring that
+    pulls through a cable over a saddle or pulley gives "path": [p, s1, ..., q] instead: its length is the polyline's
+    (the spring + cable's free length is L0), so the moment follows the cable's real line of action."""
     if not springs:
         return None
     e = 0.0
     for sp in springs:
-        p, q = (np.asarray(x, float) for x in sp["between"])
-        L, L0, k = float(np.linalg.norm(q - p)), float(sp["L0"]), float(sp["k"])
+        if sp.get("path"):                            # a spring on a cable over a saddle / pulley: the path's length
+            pts = [np.asarray(x, float) for x in sp["path"]]
+            L = float(sum(np.linalg.norm(b - a) for a, b in zip(pts, pts[1:])))
+        else:
+            p, q = (np.asarray(x, float) for x in sp["between"])
+            L = float(np.linalg.norm(q - p))
+        L0, k = float(sp["L0"]), float(sp["k"])
         n = float(sp.get("count", 1))
         if sp.get("type", "extension") == "compression":
             x = max(0.0, L0 - L)

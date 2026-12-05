@@ -747,9 +747,10 @@ def _facet_loops(mesh, d) -> list:
     facets, normals = mesh.facets, mesh.facets_normal     # cached properties read once: each access re-hashes the mesh
     rows = mesh.edges_sorted.reshape((-1, 6))
     from trimesh import grouping
-    for fi, n in enumerate(normals):
-        if abs(abs(np.dot(n, d)) - 1) > 1e-3:
-            continue
+    nn = np.asarray(normals, float).reshape((-1, 3))
+    along = np.nonzero(np.abs(np.abs(nn @ np.asarray(d, float)) - 1) <= 1e-3)[0] if len(nn) else []
+    for fi in along:                                      # (only the facets facing along d: a mesh of 1.6 M triangles
+        n = normals[fi]                                   #  has ~750 k facets, and a Python test of each took 12 s)
         # this facet's boundary edges, as trimesh's facets_boundary has them (it builds them for every facet)
         fe = rows[facets[fi]].reshape((-1, 2))
         boundary = fe[grouping.group_rows(fe, require_count=1)]
@@ -945,9 +946,9 @@ def axis_levels(mesh, ax: int, max_levels: int = 6) -> List[float]:
     levels = []
     amax = float(np.max(areas))
     verts, faces, facets = mesh.vertices.view(np.ndarray), mesh.faces.view(np.ndarray), mesh.facets
-    for fi, n in enumerate(normals):
-        if abs(abs(n[ax]) - 1) > 1e-3 or areas[fi] < 0.01 * amax:
-            continue
+    nn = np.asarray(normals, float).reshape((-1, 3))
+    keep = np.nonzero((np.abs(np.abs(nn[:, ax]) - 1) <= 1e-3) & (np.asarray(areas) >= 0.01 * amax))[0]
+    for fi in keep:                                       # (the same test, vectorised: ~750 k facets took 3 s)
         z = float(verts[faces[facets[fi]].ravel()][:, ax].mean())
         if z - b0[ax] < 1e-3 * scale or b1[ax] - z < 1e-3 * scale:
             continue

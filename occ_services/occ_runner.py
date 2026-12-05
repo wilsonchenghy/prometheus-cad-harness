@@ -2102,7 +2102,8 @@ def _run_steps_in_order(c):
     """the old engine: every step in _CHECK_STEPS order in this process (PROMETHEUS_CHECK_GRAPH=0)"""
     result = c.result
     emit = getattr(c, "emit", None)                     # the runner's event stream, when it has one
-    for _step in _CHECK_STEPS:
+    step_log = os.environ.get("PROMETHEUS_STEP_LOG")   # PROMETHEUS_STEP_LOG=1: each step's seconds and the
+    for _step in _CHECK_STEPS:                           # process's peak memory to stderr (which step blew up)
         _ts = time.time()
         try:
             _step(c)
@@ -2110,6 +2111,15 @@ def _run_steps_in_order(c):
             c.check_error(_step.__name__[len("_step_"):], e)
         _cs = result.setdefault("check_seconds", {})
         _cs[_step.__name__[6:]] = round(_cs.get(_step.__name__[6:], 0.0) + time.time() - _ts, 2)
+        if step_log:
+            try:
+                import resource as _res
+                _peak = _res.getrusage(_res.RUSAGE_SELF).ru_maxrss / 1024.0
+                _kids = _res.getrusage(_res.RUSAGE_CHILDREN).ru_maxrss / 1024.0
+            except Exception:                           # noqa: BLE001
+                _peak = _kids = 0.0
+            print(f"[step] {time.strftime('%H:%M:%S')} {_step.__name__[6:]:18s} {time.time() - _ts:7.1f} s  peak {_peak:6.0f} MB  children {_kids:6.0f} MB",
+                  file=sys.stderr, flush=True)
         if emit is not None:
             emit("check", step=_step.__name__[6:], seconds=_cs[_step.__name__[6:]], delta=True)
 

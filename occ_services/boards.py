@@ -533,6 +533,19 @@ CATALOG: Dict[str, Dict] = {
                         "fingers round the knob: turn to dim, press for on / off")],
         "heat_w": 0.0, "t_max_c": 85, "theta": {"bare": 0.0}, "mass_g": 4, "color": "#9aa0a6",
     },
+    "cxb1304": {
+        "title": "Cree XLamp CXB1304 LED array (9 V class, 6 mm LES, 13.35 mm square ceramic)", "verified": True,
+        "source": "Cree LED CLD-DS116 rev 10A (cree-led.com/media/documents/ds-CXB1304.pdf) Mechanical Dimensions: "
+                  "13.35 x 13.35 substrate 1.15 thick, LES dia 6.0 inside a dia 7.5 phosphor area read as 0.55 proud "
+                  "of the substrate, solder pads 2.6 x 2.6 at the + (top left) and - (bottom right) corners 1.22 in "
+                  "from the edges, Tc point 2.86 right of the LES on the top edge; Vf 8.45 V typ (9.5 max) at 400 mA, "
+                  "1 A max at a cool case, Tc max 105 C; origin = substrate corner, the LES on +z",
+        "body": (13.35, 13.35, 1.15), "cyls": [("les", (6.675, 6.675, 1.15), 3.75, 0.55)],
+        "blocks": [("pad +", (1.22, 9.53, 1.15), (3.82, 12.13, 1.2)), ("pad -", (9.53, 1.22, 1.15), (12.13, 3.82, 1.2))],
+        "mount": "clamp", "holes": [], "ports": [],
+        "heat_w": 2.3, "t_max_c": 105, "theta": {"bare": 45.0, "heatsink": 8.0}, "mass_g": 1, "color": "#f4f1e6",
+        "elec": {"kind": "load", "v_in": [8.0, 9.5], "A": 0.4},
+    },
     "simplefoc_mini_v23": {
         "title": "SimpleFOC Mini v2.3 BLDC driver (DRV8316, 5-35 V, 8 A peak)", "verified": False,
         "source": "github.com/simplefoc/SimpleFOCMini README + its dimensioned layout (images/schema.png, read at "
