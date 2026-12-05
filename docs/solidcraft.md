@@ -170,6 +170,15 @@ python -m cad_bench.sc_checks write arm out/        # one design's program, to b
 Each design's full-tier round on the `.sc` side ran in: arm 5.5 s, bracket 20.9 s, enclosure 8.2 s, looks 2.5 s, walker 14.9 s, finger 1.8 s, cube 3.2 s, rocket 1.7 s, limits 3.4 s (SolidCraft 0.55, 4 cores). The MOTION poses of a
 `.sc` design cost one CLI export each (the walker's 3 poses: 12 s against 2 s for its twin); the rest is the harness.
 
+The gallery ports against their build123d twins (`python -m cad_bench.check_matrix twins`, quick tier, a fresh clone):
+
+| port | judged as its twin | round, .sc / build123d |
+|---|---|---|
+| `phone_stand_sc` | same (0 blocking) | 44 s / 16 s |
+| `glass_bottle_sc` | same (0 blocking) | 15 s / 5 s |
+| `cycloidal_actuator_sc` | same (0 blocking) | 55 s / 104 s |
+| `robot_dog_sc` | same (0 blocking) | 131 s / 122 s |
+
 | check | what | design | on the .sc build | same items as the twin |
 |---|---|---|---|---|
 | `spec` | SPEC sizes / counts met | arm | ran, 1 item(s) | yes |
