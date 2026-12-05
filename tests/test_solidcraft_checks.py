@@ -32,7 +32,7 @@ MUST_FIRE = {"spec", "solids", "size_limit", "harness", "interference", "floatin
              "fastening", "bolts", "screw_access", "structure", "joint_loads", "electrical", "pcbs", "boards", "thermal",
              "connectors", "bed_fit", "cnc", "process", "choices", "feature_audit", "stacked_faces", "pass_through",
              "edge_breaks", "off_library", "stand_ins", "ledges", "radius_families", "near_coaxial"}
-SC_ONLY = {"off_library"}                        # a check that only exists for SolidCraft designs
+SC_ONLY = sc_checks.SC_ONLY                      # a check that only exists for SolidCraft designs
 
 
 @pytest.fixture(scope="module")

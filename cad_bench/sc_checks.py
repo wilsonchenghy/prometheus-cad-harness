@@ -524,6 +524,7 @@ DESIGNS: Dict[str, Dict[str, Any]] = {
 # every declaration occ_services/ai_prompts_v2.py documents: the design here that makes it (its checks are judged
 # against the twin), or the gallery port that does; a declaration is read from the program, never from the geometry,
 # so the SolidCraft path differs only through the parts it reaches
+SC_ONLY = {"off_library"}               # a check that exists for SolidCraft designs alone: nothing to twin it with
 GALLERY = {"quadruped_sts_sc": "cad_bench/projects/solidcraft/quadruped_sts_sc.py",
            "phone_stand_sc": "cad_bench/projects/solidcraft/phone_stand_sc.py",
            "glass_bottle_sc": "cad_bench/projects/solidcraft/glass_bottle_sc.py",
@@ -664,10 +665,33 @@ def _heads(text: str) -> list:
     return h(text)
 
 
+NUM = re.compile(r"-?\d+(?:\.\d+)?")
+
+
+def _close(a: str, b: str, rel: float = 0.01, abs_: float = 0.05) -> bool:
+    """the same item: the same words, every number within 1 % (or 0.05): the two kernels mesh and measure a part a
+    hair apart (a gear overlap of 23.46 against 23.48 mm3, a stress of 221.7 against 221.8 MPa)"""
+    if NUM.sub("#", a) != NUM.sub("#", b):
+        return False
+    for x, y in zip(NUM.findall(a), NUM.findall(b)):
+        fx, fy = float(x), float(y)
+        if abs(fx - fy) > max(abs_, rel * max(abs(fx), abs(fy))):
+            return False
+    return True
+
+
 def same_items(a: List[str], b: List[str]) -> bool:
-    ha = sorted(x for t in a for x in _heads(t))
-    hb = sorted(x for t in b for x in _heads(t))
-    return ha == hb
+    """every item of a has its twin in b and the other way: one to one, by each item's head (its first sentence's
+    first characters, as cad_bench.check_matrix compares items: the finding, not which of two equal edges it names
+    as the longest), with numbers within _close's tolerance"""
+    left = [h for t in b for h in _heads(t)]
+    for t in a:
+        for h in _heads(t):
+            m = next((u for u in left if _close(h, u)), None)
+            if m is None:
+                return False
+            left.remove(m)
+    return not left
 
 
 def judge(name: str, sc: Dict[str, Any], b3d: Dict[str, Any]) -> Dict[str, Any]:
@@ -729,7 +753,8 @@ def matrix(res: Dict[str, Any]) -> str:
         for name, j in rows:
             ran = "ran" if j["key_sc"] else ("ran" if j["key_b3d"] is False and j["items_sc"] == [] else "NO KEY")
             fired = f", {len(j['items_sc'])} item(s)" if j["items_sc"] else ", clean"
-            same = "yes" if j["same"] else "NO: " + "; ".join(j["items_sc"][:1] + j["items_b3d"][:1])[:120]
+            same = ("SolidCraft only: it fired on the .sc build, the twin has no design file" if c.id in SC_ONLY else
+                    "yes" if j["same"] else "NO: " + "; ".join(j["items_sc"][:1] + j["items_b3d"][:1])[:120])
             lines.append(f"| `{c.id}` | {c.what} | {name} | {ran}{fired} | {same} |")
     return "\n".join(lines)
 
@@ -742,7 +767,14 @@ if __name__ == "__main__":
         r = run(a[1], only=(opt("only") or "").split(",") if opt("only") else None, quick="--quick" in sys.argv)
         print(matrix(r))
     elif a and a[0] == "show":
-        print(matrix(json.loads(Path(a[1]).read_text())))
+        res = json.loads(Path(a[1]).read_text())
+        for name, row in res["designs"].items():               # judged afresh from the stored builds
+            if "sc" in row and "b3d" in row and name in DESIGNS:
+                row["judge"] = judge(name, row["sc"], row["b3d"])
+        Path(a[1]).write_text(json.dumps(res, indent=1, default=str))
+        print(matrix(res))
+        print()
+        print(declarations_matrix())
     elif a and a[0] == "write":
         print(write(a[1], a[2], "b3d" if "--b3d" in sys.argv else "sc"))
     else:
