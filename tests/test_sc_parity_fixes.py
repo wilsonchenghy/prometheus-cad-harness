@@ -25,3 +25,35 @@ def test_a_bench_group_is_put_together_in_its_own_frame():
     base = Pos(0, 0, -30) * Box(120, 120, 10)
     parts = {"base": base, "socket": socket, "peg": peg}
     assert sequence(parts, root="base", groups=[["socket", "peg"]])["stuck"] == []
+
+
+def _has_solidcraft():
+    try:
+        import scraft
+        scraft.cli()
+        return True
+    except Exception:
+        return False
+
+
+def test_a_twin_insert_is_not_copied_from_a_reshaped_body():
+    """the same piece inserted twice: the second may be copied from the first, but not once the first has been
+    renamed and joined into something bigger (the copy would be the whole joined part)"""
+    import pytest
+    if not _has_solidcraft():
+        pytest.skip("solidcraft-cli not installed")
+    from build123d import Box, Pos
+    from scdesign import Design
+    piece = Box(10, 10, 10)
+    with Design() as d:
+        d.shape("first", Pos(0, 0, 5) * piece, probe=False)
+        d.rename("first", "link")
+        d.fuse("link", d.box(None, (40, 10, 10), (25, 0, 5)))
+        d.shape("second", Pos(0, 100, 5) * piece, probe=False)
+        assert abs(d.body_shape("second").volume - 1000.0) < 1.0     # the piece, not the joined link
+
+
+def test_meshes_closed():
+    from build123d import Box
+    from scdesign import _meshes_closed
+    assert _meshes_closed(Box(10, 10, 10))
