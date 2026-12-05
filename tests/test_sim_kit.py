@@ -9,8 +9,10 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-if sys.platform != "darwin":                          # the camera test renders offscreen (Linux; macOS uses its own)
-    os.environ.setdefault("MUJOCO_GL", "osmesa")
+import ctypes.util                                    # noqa: E402
+if sys.platform != "darwin" and ctypes.util.find_library("OSMesa"):   # the camera test renders offscreen (Linux; macOS
+    os.environ.setdefault("MUJOCO_GL", "osmesa")      # uses its own). Not where OSMesa is missing: mujoco's import then
+                                                       # fails for every later test in the run (the MJCF export's)
 
 # an exported robot's MJCF as the harness writes it, reduced: a floor, a light, one free body
 EXPORT = """<mujoco><compiler angle="radian"/><option/><visual><global/></visual><asset/>

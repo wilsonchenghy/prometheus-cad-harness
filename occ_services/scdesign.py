@@ -27,6 +27,7 @@ import hashlib
 import json
 import math
 import os
+import sys
 import re
 import sys
 import time
@@ -203,6 +204,23 @@ class Design(Library):
         pts = [_pt2(x, y) for x, y in points]              # expressions: the point follows its parameters
         n = len(pts)
         rr = list(radii) if isinstance(radii, (list, tuple)) else [radii] * n
+        # two corner rounds that would use up the whole edge between them (a full round end: a 44 mm wide cheek with
+        # R22 top corners) leave SolidCraft's sketch with a zero-length line and free degrees of freedom: pull them
+        # back by 0.05 mm each, as close to the full round as the solver takes (noted)
+        for i in range(n):
+            j = (i + 1) % n
+            (xa, ya), (xb, yb) = points[i], points[j]
+            if not all(isinstance(c, (int, float)) for c in (xa, ya, xb, yb)):
+                continue
+            ra, rb = rr[i], rr[j]
+            if isinstance(ra, str) or isinstance(rb, str):
+                continue
+            L = math.hypot(xb - xa, yb - ya)
+            if ra + rb > L - 0.1 and ra + rb > 0:
+                f = (L - 0.1) / (ra + rb)
+                rr[i], rr[j] = ra * f, rb * f
+                self.notes.append(f"profile {name}: corner rounds {ra:g} + {rb:g} fill the {L:g} mm edge between them; "
+                                  f"drawn as {rr[i]:.2f} + {rr[j]:.2f} (SolidCraft's sketch needs a line left between)")
         if plane is None:
             if isinstance(z0, (int, float)):
                 pl: Any = {"origin": [0.0, 0.0, float(z0)], "x_dir": [1.0, 0.0, 0.0], "y_dir": [0.0, 1.0, 0.0]}
@@ -1161,6 +1179,66 @@ class Design(Library):
     # ---- the harness's finishing rule ---------------------------------------------------------------------------
     def edge_break(self, body: str, size: float, keep: Optional[Callable[[dict], bool]] = None,
                    chamfer: bool = False, max_len: float = 0.0, budget_s: float = 30.0) -> dict:
+        """``_edge_break_search``, remembered: the search is the slow part of a build (each fillet SolidCraft
+        refuses costs it 1-20 s: 110 of a desk lamp's 150 s). The rounds it made (fillets and chamfers, their picks
+        and sizes, in order) are kept on disk per body geometry, the edges asked for, the size, the kind and
+        SolidCraft's version, so building the same body again replays them in one call each. A replay SolidCraft
+        refuses (a picked edge no longer there) falls back to the search."""
+        try:
+            from form_check import outer_edges
+        except ImportError:
+            from .form_check import outer_edges
+        key = None
+        try:
+            solid0 = self.body_shape(body)
+            rows0 = []
+            for r in (outer_edges(solid0) or []):     # the edges the search will be asked to round (keep, max_len)
+                if not r["sharp"] or (max_len > 0 and r["length"] > max_len):
+                    continue
+                e = r["edge"]
+                p0, p1, pm = e.position_at(0), e.position_at(1), e.position_at(0.5)
+                row = {"edge": e, "length": r["length"], "mid": (pm.X, pm.Y, pm.Z), "start": (p0.X, p0.Y, p0.Z),
+                       "end": (p1.X, p1.Y, p1.Z)}
+                if keep is None or not keep(row):
+                    rows0.append(r)
+            key = _edge_break_key(solid0, rows0, size, chamfer, (max_len,))
+        except Exception:                              # noqa: BLE001
+            key = None
+        memo = _EB_MEMO.get(key) if key else None
+        if memo:
+            n0 = len(self.steps)
+            try:
+                for kind, picks, r in memo["calls"]:
+                    getattr(self, kind)(body, [tuple(p) for p in picks], r)
+                note = dict(memo["note"])
+                if note.get("left_sharp"):
+                    self.notes.append(note)
+                return note
+            except (scraft.SolidCraftError, KeyError, TypeError, ValueError):
+                if len(self.steps) > n0:               # (rounds already made stay; the search finds the rest)
+                    pass
+        calls: list = []
+        f0, c0 = self.fillet, self.chamfer
+
+        def rec(kind, fn):
+            def call(b, edges, r, *a, **k):
+                out = fn(b, edges, r, *a, **k)
+                if b == body:
+                    calls.append((kind, [[float(c) for c in p] for p in edges], r))
+                return out
+            return call
+        self.fillet, self.chamfer = rec("fillet", f0), rec("chamfer", c0)
+        try:
+            note = self._edge_break_search(body, size, keep, chamfer, max_len, budget_s)
+        finally:
+            del self.fillet, self.chamfer               # (the instance attributes go: the class methods again)
+        if key:                                        # (a search its time budget cut short is remembered too: the
+            _EB_MEMO.put(key, {"calls": calls, "note": note})   # same body then gets the same rounds on every rebuild,
+        #                                                   in seconds, however busy the machine is the next time)
+        return note
+
+    def _edge_break_search(self, body: str, size: float, keep: Optional[Callable[[dict], bool]] = None,
+                           chamfer: bool = False, max_len: float = 0.0, budget_s: float = 30.0) -> dict:
         """pcad.edge_break on a SolidCraft body: the same edges (the exposed convex outer edges whose faces turn
         >= 60 deg, found by the harness's ``form_check.outer_edges`` on the body as SolidCraft built it), rounded
         in SolidCraft as one Fillet feature (editable: its radius, its edges). ``keep(edge)`` -> True leaves an edge
@@ -1253,6 +1331,34 @@ class Design(Library):
         # rounds that can exist. A refused single costs SolidCraft about 2 s, a refused group of 18 edges 22 s: the
         # old halving spent 100 s of a 113 s design build refusing groups on one gripper jaw.
         n0, applied = len(rows), 0
+        # First, one call per bad edge: SolidCraft's refusal names where it failed ("... narrows to a point at
+        # (x, y, z) ..."): drop the edge nearest that point and ask for the rest again. A desk lamp's head yoke
+        # (30 edges, 4 that will not round) took 5 calls this way; edge by edge it ran out of its budget at 9.
+        group = list(rows)
+        for _ in range(min(24, len(rows))):
+            if len(group) < 2 or time.time() - t0 > budget_s:
+                break
+            try:                                   # (each edge by its mid point: the place SolidCraft names is
+                do(body, [e["mid"] for e in group], size)   # then on an edge asked for; the per-edge passes below
+                applied += len(group)              #  pick SolidCraft's own edges)
+                break
+            except scraft.SolidCraftError as ex:
+                m = re.search(r"at \((-?[\d.]+),\s*(-?[\d.]+),\s*(-?[\d.]+)\)", str(ex))
+                if not m:
+                    if os.environ.get("SCDESIGN_DEBUG"):
+                        print(f"edge_break {body}: no place named: {str(ex)[:400]}", file=sys.stderr)
+                    break                          # (no place named: the searches below)
+                at = tuple(float(v) for v in m.groups())
+                def near(e):                       # the row's own points and SolidCraft's edges on it (its picks:
+                    pts = [e["mid"], e["start"], e["end"], *(e.get("picks") or [])]   # the place named is one)
+                    return min(math.dist(at, q) for q in pts)
+                worst = min(group, key=near)
+                if near(worst) > 1.0:
+                    break                          # (the place is on no edge asked for: the searches below)
+                if os.environ.get("SCDESIGN_DEBUG"):
+                    print(f"edge_break {body}: {len(group)} refused at {at}: drop {tuple(round(c, 1) for c in worst['mid'])}",
+                          file=sys.stderr)
+                group = [e for e in group if e is not worst]
         refused: list = []                         # (size, mid) of edges not to ask again at that size
         for r in (size, size * 0.5):
             # what neither kernel rounds alone often rounds together (a face's whole border loop, a chain of
@@ -1352,11 +1458,23 @@ class Design(Library):
                 self.j._go_live()
             self.j._apply_params()                    # (parameters the script changed: set on the finished design)
         got = self.s.save(str(Path(path).resolve()), overwrite=overwrite)
+        # SolidCraft leaves its model cache (every feature's result: an open then reads the bodies instead of
+        # evaluating the whole timeline) out of a save made while a background check still runs (an imported bought
+        # part's STEP being checked): the file still opens, but each open - every round's scraft.parts, every MOTION
+        # pose's worker - rebuilds the model (the actuator: 65 s an open, 15 s with the cache). Saved again once the
+        # check ends, as SolidCraft's own message asks.
+        t0 = time.time()
+        wait_s = float(os.environ.get("SCDESIGN_CACHE_WAIT_S", "300"))
+        while isinstance(got, dict) and _cache_pending(got) and time.time() - t0 < wait_s:
+            time.sleep(0.5)
+            got = self.s.save(str(Path(path).resolve()), overwrite=True)
+        if isinstance(got, dict) and got.get("cache_not_saved"):
+            self.notes.append({"save": str(path), "cache_not_saved": got["cache_not_saved"]})
         if self.j is not None:
             self.j.saved(Path(path).resolve())
-        if self.exact or self.meta or self.own:     # the bought parts OCCT cannot read back from STEP, exact; the
-            import json as _json                    # placed ones in their own frame; labels, colours, placements
-            import zipfile
+        if self.exact or self.meta or self.own or self.notes:   # the bought parts OCCT cannot read back from STEP,
+            import json as _json                    # exact; the placed ones in their own frame; labels, colours,
+            import zipfile                          # placements; and what did not come out as asked
             from build123d import export_brep
             side = scraft.sidecar(path)
             side.mkdir(parents=True, exist_ok=True)
@@ -1366,6 +1484,11 @@ class Design(Library):
                 export_brep(shp, str(side / f"{n}.own.brep"))
             if self.meta:
                 (side / "meta.json").write_text(_json.dumps(self.meta, indent=1, sort_keys=True))
+            notes = side / "notes.json"             # (edge_break fallbacks: the build's "rounding" check reads them,
+            if self.notes:                          #  as it reads pcad's FILLET_LOG for a build123d program)
+                notes.write_text(_json.dumps(self.notes, indent=1, default=str))
+            elif notes.exists():
+                notes.unlink()
             # the design carries them too (prometheus/parts/ inside the .sc, which SolidCraft leaves alone): the
             # sidecar is a cache a fresh clone does not have, and a bearing read back from the Import's STEP is
             # unsound (Dec 5: a pan-tilt head's checks ran out of memory on its tessellated stand-in). The
@@ -1376,6 +1499,8 @@ class Design(Library):
                         z.write(str(side / f"{n}.brep"), f"{scraft.IN_DESIGN}/{n}.brep")
                     if self.meta:
                         z.write(str(side / "meta.json"), f"{scraft.IN_DESIGN}/meta.json")
+                    if self.notes:                  # (the build's rounding check reads them in a clone too)
+                        z.writestr(f"{scraft.IN_DESIGN}/notes.json", _json.dumps(self.notes, indent=1, default=str))
             except Exception as e:                  # noqa: BLE001  (the sidecar still holds them)
                 self.notes.append(f"exact parts not written into the design: {e}")
         return got
@@ -1390,6 +1515,12 @@ class Design(Library):
 
     def __exit__(self, *a):
         self.close()
+
+
+def _cache_pending(reply: dict) -> bool:
+    """a save whose model cache was left out only because a background check had not ended yet"""
+    why = str(reply.get("cache_not_saved") or "")
+    return "still being checked" in why or "was still running" in why
 
 
 def _loops(rows) -> list:
@@ -1411,6 +1542,103 @@ def _loops(rows) -> list:
     for i in range(n):
         groups.setdefault(find(i), []).append(rows[i])
     return sorted([g for g in groups.values() if len(g) > 1], key=len, reverse=True)
+
+
+class _DiskMemo:
+    """a small JSON-lines memo under scraft's cache: key -> value, appended, read once per process"""
+
+    def __init__(self, name: str):
+        self.path = scraft.CACHE / name
+        self._d: Optional[dict] = None
+
+    def _load(self) -> dict:
+        if self._d is None:
+            self._d = {}
+            try:
+                import json
+                for line in self.path.read_text().splitlines():
+                    try:
+                        k, v = json.loads(line)
+                        self._d[k] = v
+                    except ValueError:
+                        continue
+            except OSError:
+                pass
+        return self._d
+
+    def get(self, key: str):
+        return self._load().get(key)
+
+    def put(self, key: str, value) -> None:
+        import json
+        self._load()[key] = value
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with open(self.path, "a") as f:
+                f.write(json.dumps([key, value]) + "\n")
+        except OSError:
+            pass
+
+
+_EB_MEMO = _DiskMemo("edge_break_memo2.jsonl")
+
+
+def _edge_break_key(solid, rows, size, chamfer, extra=()) -> Optional[str]:
+    """the body's geometry (pcad.geom_key), its sharp outer edges, the size, the kind, ``extra`` and SolidCraft's
+    version: the same body asked the same again gets the same answer"""
+    try:
+        import hashlib
+        try:
+            from pcad import geom_key
+        except ImportError:
+            from .pcad import geom_key
+        mids = sorted(tuple(round(c, 4) for c in tuple(r["edge"].position_at(0.5))) for r in rows)
+        raw = repr((geom_key(solid), mids, round(float(size), 6), bool(chamfer), extra, scraft.version()))
+        return hashlib.sha1(raw.encode()).hexdigest()
+    except Exception:                                  # noqa: BLE001
+        return None
+
+
+_PROBE_STEP: list = []                               # the probe's STEP file, written once per process
+
+
+def _probe_step() -> str:
+    """the probe tetrahedron as a STEP file (the same for every part: written once, not once per bought part)"""
+    if not _PROBE_STEP or not os.path.exists(_PROBE_STEP[0]):
+        from build123d import export_step
+        fd, path = tempfile.mkstemp(suffix=".step", prefix="scd_probe_")
+        os.close(fd)
+        export_step(scraft.probe_solid(), path)
+        import atexit
+        atexit.register(lambda p=path: os.path.exists(p) and os.unlink(p))
+        _PROBE_STEP[:] = [path]
+    return _PROBE_STEP[0]
+
+
+_ROUND_TRIPS: dict = {}                              # unplaced geometry -> _step_round_trips' answer
+
+
+def _step_round_trips(shape) -> bool:
+    """does OCCT read ``shape`` back from its own STEP as the same solid? Answered once per geometry: a placement does
+    not change it, so the six screws of one size and length are read back once, not six times (0.04 s each)"""
+    try:
+        from build123d import Location
+        from pcad import geom_key
+        k = geom_key(shape.located(Location()))
+    except Exception:
+        k = None
+    if k is not None and k in _ROUND_TRIPS:
+        return _ROUND_TRIPS[k]
+    ok = _step_round_trips_uncached(shape)
+    if k is not None:
+        _ROUND_TRIPS[k] = ok
+    return ok
+
+
+def _step_round_trips_uncached(shape) -> bool:
+    from build123d import export_step, import_step
+    fd, path = tempfile.mkstemp(suffix=".step", prefix="scd_rt_")
+    os.close(fd)
 
 
 _STEPS = scraft.CACHE / "steps"
@@ -2034,6 +2262,52 @@ def build_once(fn, out: Optional[str] = None, **kw) -> str:
 
 
 BUILD_NOTES: dict = {}                               # build_once: each design's Design.notes (fallbacks taken)
+
+
+def build_script(script, out: Optional[str] = None) -> str:
+    """The SolidCraft + Prometheus recipe's ``NAME_build.py`` (a ``build(out_path)`` that writes ``NAME.sc``), run by the
+    harness program itself: ``SC_DESIGN = scdesign.build_script(BUILD)`` in ``NAME_sc.py`` rebuilds the design in the
+    round's own (warm) process when the build script, these helpers, the catalogue (boards.py) or pcad changed since
+    the .sc was written, and otherwise returns the .sc as it is. One command per iteration, as in plain Prometheus:
+    edit the build script, run ``agent_build NAME_sc.py out/`` (``--look`` for the look). Before, each iteration ran
+    the build script in a process of its own first (imports, a new SolidCraft session: +4 s), and an agent that forgot
+    it checked a stale design. ``out``: the design's path (default: NAME.sc beside the script, NAME the script's name
+    without "_build"). Returns the path."""
+    import hashlib
+    script = Path(script).resolve()
+    if out is None:
+        stem = script.stem[:-len("_build")] if script.stem.endswith("_build") else script.stem
+        out = str(script.with_name(stem + ".sc"))
+    path = Path(out).resolve()
+    try:
+        import reactive                                  # (the warm worker re-runs the statement when the script changes)
+        reactive.watch_file(script)
+    except Exception:
+        pass
+    h = hashlib.sha256(script.read_bytes())
+    here = Path(__file__).resolve().parent
+    for dep in ("boards.py", "pcad.py"):                 # the bought parts' models and the helpers a build draws with
+        try:
+            h.update((here / dep).read_bytes())
+        except OSError:
+            pass
+    h.update(_helpers_key().encode())
+    h.update(scraft.version().encode())
+    key = h.hexdigest()[:20]
+    stamp = path.with_name(path.name + ".key")
+    if path.exists() and stamp.exists() and stamp.read_text().strip() == key:
+        return str(path)
+    import types
+    mod = types.ModuleType(f"_sc_build_{key}")         # (run from its source, never a cached .pyc: an edit that keeps
+    mod.__file__ = str(script)                         #  the file's size within one second read as unchanged there)
+    exec(compile(script.read_bytes(), str(script), "exec"), mod.__dict__)
+    if not callable(getattr(mod, "build", None)):
+        raise scraft.SolidCraftError(f"{script.name}: no build(out_path) to call")
+    got = mod.build(str(path))
+    notes = got[0] if isinstance(got, tuple) else got
+    BUILD_NOTES[str(path)] = list(notes or [])
+    stamp.write_text(key)
+    return str(path)
 
 
 def _solid_colors(shape):

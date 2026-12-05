@@ -14,8 +14,9 @@ design loop) step by step. `occ_services/ai_prompts_v2.py` documents every decla
 ## A round
 
 `python -m cad_bench.agent_build prog.py out/ --log=out/rounds.json 2>/dev/null | head -60` (quick tier; `--look` for
-the look in seconds; `--full` before calling it done). Fix every blocking item, or explain in `CHECKS` why it does not
-apply.
+the look in seconds; `--full` before calling it done). Its first line is `look: out/look.png`, the parts as built,
+seconds in: open it at once. Each check's findings follow as they land, then the verdict JSON. Fix every blocking
+item, or explain in `CHECKS` why it does not apply.
 
 Run every round in the foreground and wait for it: a big assembly's round takes 10-20 min, so give the command a long
 timeout. Never end your turn while a round runs in the background: run unattended, that ends the whole run with the
@@ -57,18 +58,27 @@ for the idiom, never copy their numbers):
    - joints as parameters (`ABAD`, `HIP`, `KNEE` deg) driving `move` features, child first, about each joint's axis,
      and these pose moves LAST in the timeline, after every bought part and finished body: a parameter change
      recomputes every feature from the first it touches, so each MOTION pose costs the moves alone, not the design.
-2. `NAME_sc.py` is a normal harness program: `SC_DESIGN = scdesign.from_script(".../NAME_build.py")` (the design is
-   rebuilt in the round when the script changed, on its warm server, only the steps after the edit),
+2. `NAME_sc.py` is a normal harness program: `SC_DESIGN = scdesign.from_script(".../NAME_build.py")` (the round
+   rebuilds NAME.sc itself whenever the build script changed, on its warm server, only the steps after the edit: one
+   command per iteration, never a stale design; `scdesign.build_script` is the plain rebuild),
    `parts = scraft.parts(SC_DESIGN, **pose)`, dimensions from `scraft.values(SC_DESIGN)`, and every declaration
    (MOTION, ACTUATORS, REQUIRE, CHOICES, ASSEMBLY, COLORS ...); cables are routed here from the pose. Rounds:
    `agent_build NAME_sc.py out/`: edit the build script, run the round; `out/look.png` shows the geometry seconds
-   in, before the checks finish.
+   in, before the checks finish. A size that is a `param` can also be tried without a rebuild:
+   `scraft.parts(SC_DESIGN, RF="12 mm")` recomputes the design with it in seconds.
+   Styled shells: a rounded plan (`profile`) with its faces' edges filleted is exact in both kernels; hollow it with
+   the same form inset by the wall and split it with `intersect` against a box (the handheld,
+   `cad_bench/benchmarks/sc_parity/handheld/`).
 
 Never hand-write SolidCraft command lists for a whole design (a raw `generator.insert` / `solid.box` batch): that is
 what made plain boxes. The harness is the only judge: done is the full tier clean, never SolidCraft's own checks or
 its assistant. A bought part drawn as a box or cylinder, or SolidCraft's own `parts.insert`, blocks the build ("Not
 from the parts library"). In the app by hand, the same parts are SolidCraft parts by code (`SG90`, `SHCS-M3X10`;
-`python -m cad_bench.sc_library list`). `docs/solidcraft.md`.
+`python -m cad_bench.sc_library list`). Every deliverable a plain design gets (drawing set, fab pack, STEP /
+STL / GLB, studio still and turntable, exploded view, assembly and motion animations, MJCF and URDF) comes
+out of the `_sc.py` program by the same commands: `python -m cad_bench.outputs NAME_sc.py out/` makes them all
+and lists which came out. Every check runs on a `.sc` design as on a build123d program (`cad_bench/sc_checks.py`
+proves it). `docs/solidcraft.md` has both matrices.
 
 ## Rules
 

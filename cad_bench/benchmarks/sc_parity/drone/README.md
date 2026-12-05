@@ -20,18 +20,20 @@ requirements are written at the top of each program (every vendor number ASSUMED
 | plain | 8 | 7 | 7 | 8 | every part placed and held, leads routed and tied, FEA margin 12 on the plate; props from pcad read as blades but are coarse; the XT60 hangs 26 mm behind the plate as a real pigtail does; no VTX / receiver (IMPROVE) |
 | SolidCraft + Prometheus | 8 | 7 | 7 | 8 | the same parts, the same checks, the same picture; the design opens in SolidCraft with 24 parameters and its history; the arm fillet is the radius SolidCraft's faces allow (4.5) |
 
-## Round times (this container: 4 cores, 16 GB; rebased on main with its compiled review renders)
+## Round times (this container: 4 cores, 16 GB, on main with its compiled review renders)
 
 | round | plain Prometheus | SolidCraft + Prometheus |
 |---|---|---|
 | writing the design (`fpv_quad_build.py`) | - | 20-23 s (31 s before the shape-copy fix) |
-| look tier (`--look`) | 4-14 s | 4-14 s |
-| default quick round, renders included (look.png at 5 s) | 24 s | 23 s |
-| full tier, no render, first / repeat | 43 s / 4 s | 34 s / 3 s |
-| first quick round of the iteration log | 27 s, 10 items | 49 s, 2 items |
+| look tier (`--look`), and a round's first look.png | 4-14 s, 5 s | 4-14 s, 5 s |
+| default quick round, renders included | 24 s | 23 s |
+| one dimension changed, full tier with renders | 54-58 s | 43-58 s |
+| a fresh clone's first round (no caches) | - | 27 s (180 s before the mesh fix) |
+| nothing the checks read changed (replayed) | 4 s | 3 s |
 | rounds to full-tier clean | 6 | 2 (+1 design rebuild) |
 
-Every iteration is under a minute in both modes. Before the rebase the review renders took 9-10 min a round.
+Every iteration is under a minute in both modes. The GLB mesh angle from the pan-tilt port had taken a full round
+to 137 s (plain) and a fresh clone's SolidCraft round to 180 s; see below.
 
 ## What the comparison found in the harness, fixed generally (the point of this benchmark)
 
@@ -48,6 +50,9 @@ Every iteration is under a minute in both modes. Before the rebase the review re
   pack, "the wiring loops back"); a connection's conductors are counted once, each checked against the current;
 - the straight-move assembly check tried to slide zip ties and motor leads on (fixed upstream meanwhile, by name,
   ELECTRICAL cable and material: this design relies on it);
+- the GLB mesh angle (main, from the pan-tilt port) came from a part's bounding box, so a swept cable, a long
+  plate's holes and the whole model.glb were meshed as one big drum: a full round 36 s -> 137 s. It now follows the
+  part's largest curve radius (a big drum still smooth);
 - three catalogue parts the brief needs: a 30.5 mm F405 FC, a 4-in-1 ESC, a 19 mm micro camera (ASSUMED outlines).
 
 The two programs share their requirements, declarations and wiring on purpose (one brief, one design); only where

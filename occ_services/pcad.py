@@ -21,7 +21,7 @@ from build123d import (
     Align, Axis, Box, BuildLine, BuildPart, BuildSketch, Circle, Compound,
     Cylinder, Edge, Face, Helix, Location, Locations, Mode, Part, Plane,
     PolarLocations, Polygon, Polyline, Pos, Rectangle, RegularPolygon, Rot, Sketch, Solid, Spline,
-    Vector, Wire, chamfer, extrude, fillet, make_face, revolve, sweep, FilletPolyline, Transition,
+    Torus, Vector, Wire, chamfer, extrude, fillet, make_face, revolve, sweep, FilletPolyline, Transition,
 )
 
 # harness utilities, deliberately not exported (tests/test_cad_pipeline.py: every other public name is)
@@ -45,7 +45,7 @@ __all__ = [
     "offset_route", "bundle_routes",
     "counterbore_cut", "countersink_cut", "hole_cut",
     # misc
-    "compression_spring", "check_spec", "measure", "polar_points", "grid_points",
+    "compression_spring", "extension_spring", "check_spec", "measure", "polar_points", "grid_points",
     "C_MIN", "C_CEN", "safe_loft", "fix_orientation",
     # prototyping / 3D printing
     "screw_boss", "heat_set_insert_hole", "INSERTS", "snap_hook", "enclosure", "vent_slots",
@@ -1488,6 +1488,33 @@ def ball_bearing(name: str = "608", detailed: bool = True) -> Part:
 # ---------------------------------------------------------------------------
 # Springs
 # ---------------------------------------------------------------------------
+
+def extension_spring(wire_d: float, od: float, length: float, hooks: bool = True, free_length: float = 0.0) -> Part:
+    """An extension spring (a bought part: give its rate, initial tension and free length in DRAWING_NOTES) drawn at
+    ``length`` hook-tip to hook-tip along +Z from z = 0: a close-wound coil whose turns open out as it stretches, a
+    full hook loop at each end. Each turn is a torus (one revolve surface), not a swept helix: the same silhouette
+    and the same fit in a bore, meshed at ~4 % of a helical sweep's triangles and exact to OCCT's booleans and
+    distances; a 40-turn helical sweep meshed to 1.3 million triangles and ran the motion check out of time.
+    ``free_length``: the spring's free length hook to hook (its catalogue value), which fixes the number of turns."""
+    mean_d = od - wire_d
+    hook_r = mean_d / 2
+    hook_len = (2 * hook_r + wire_d) if hooks else 0.0          # a loop standing on the coil's end, in the XZ plane
+    coil_len = max(length - 2 * hook_len, 2 * wire_d)
+    rest = max((free_length or length) - 2 * hook_len, 2 * wire_d)   # the coil at rest, close-wound: its turns touch.
+    turns = max(2, int(round(rest / (wire_d * 1.02))))            # Stretched, the same turns open out (free_length:
+    #                                                                the spring's own; without it, drawn at rest)
+    pitch = coil_len / turns
+    turn = Torus(mean_d / 2, wire_d / 2)
+    coil = Compound(children=[turn.moved(Location((0, 0, hook_len + wire_d / 2 + pitch * k))) for k in range(turns)])
+    coil = Part(coil.wrapped) if not isinstance(coil, Part) else coil
+    pieces = [coil]
+    if hooks:
+        loop = Rot(90, 0, 0) * Torus(hook_r, wire_d / 2)          # a loop in the XZ plane
+        pieces.append(Pos(0, 0, hook_len - hook_r - wire_d / 2 + 0.2) * loop)
+        pieces.append(Pos(0, 0, length - hook_len + hook_r + wire_d / 2 - 0.2) * loop)
+    out = Compound(children=[s for pc in pieces for s in pc.solids()])
+    return Part(out.wrapped)
+
 
 def compression_spring(wire_d: float, mean_d: float, free_length: float, turns: float = 0) -> Part:
     """Helical compression spring, axis Z from z=0 to free_length."""
@@ -4234,8 +4261,8 @@ def _cached(fn):
 
 
 for _n in ("rc_wheel", "spur_gear", "helical_gear", "socket_head_screw", "button_head_screw", "heat_set_insert", "hex_nut", "hex_bolt", "washer", "ball_bearing",
-           "compression_spring", "rod_end", "ball_stud", "turnbuckle", "hex_hub", "d_shaft", "d_bore_cut", "std_servo",
-           "spline_cut", "timing_pulley"):           # (nema17, gl30 and the other drawn bought parts cache their
+           "compression_spring", "extension_spring", "rod_end", "ball_stud", "turnbuckle", "hex_hub", "d_shaft", "d_bore_cut",
+           "std_servo", "spline_cut", "timing_pulley"):   # (nema17, gl30 and the other drawn bought parts cache their
     #                                                   coloured solids themselves: _bought_pieces)
     if _n in globals():
         globals()[_n] = _cached(globals()[_n])

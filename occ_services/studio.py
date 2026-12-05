@@ -203,6 +203,13 @@ QUICK_JOB = {"feature_audit": False, "screw_access": False, "assembly_seq": Fals
              "balance_full": False}
 
 
+def _timed_out(budget, t0: float) -> str:
+    return (f"Build stopped after {time.time() - t0:.0f} s: {budget.tripped}. The limit is STUDIO_BUILD_TIMEOUT "
+            f"({BUILD_TIMEOUT_S} s) x cores x the design's size (x{budget.scale:g}: its parts and poses). Raise "
+            f"STUDIO_BUILD_TIMEOUT for a larger assembly, or cut the work: fewer MOTION steps, cache pose-independent "
+            f"geometry, simpler fillets (or an endless loop).")
+
+
 async def build(code: str, out: Path, quick: bool = False, flags: Optional[Dict[str, Any]] = None,
                 _cold: bool = False) -> Dict[str, Any]:
     """quick=True: the fast tier for iteration rounds; skips the slow whole-model audits (feature audit, screw access,
@@ -215,21 +222,47 @@ async def build(code: str, out: Path, quick: bool = False, flags: Optional[Dict[
            "mem_bytes": (int(os.getenv("STUDIO_QUICK_MEM_GB", "4")) if quick else int(os.getenv("STUDIO_FULL_MEM_GB", "8")))
            * 1024 ** 3}
     t0 = time.time()
+    own_events = None
+    if not job.get("events_path"):                               # (the runner's events: the budget reads the design's
+        import tempfile                                          #  size from them; a file of our own, not in out/)
+        fd, own_events = tempfile.mkstemp(prefix="runner_events_", suffix=".jsonl")
+        os.close(fd)
+        job["events_path"] = own_events
+    try:
+        return await _build(job, code, out, quick, flags, _cold, t0)
+    finally:
+        if own_events:
+            try:
+                os.unlink(own_events)
+            except OSError:
+                pass
+
+
+async def _build(job, code, out, quick, flags, _cold, t0) -> Dict[str, Any]:
     rc = so = se = None
+    from . import memguard as _mg
     from . import warm_runner                                    # a forked worker of a warm server (same sandbox,
     if warm_runner.enabled() and not _cold:                      # no imports to pay); STUDIO_WARM=0: the cold path
+        started: Dict[str, Any] = {}
+        budget = _mg.Budget(lambda: getattr(started.get("p"), "pid", None),
+                            lambda: started["p"].kill(), CPU_BUDGET_S, job["events_path"])
         try:
             rc, so, se = await warm_runner.run_async([sys.executable, str(RUNNER)], json.dumps(job).encode(),
-                                                     cwd=str(BACKEND_DIR), timeout=CPU_BUDGET_S + 15,
+                                                     cwd=str(BACKEND_DIR), timeout=None,
                                                      env={**os.environ, "PROMETHEUS_OCC_SANDBOX": "1"},
-                                                     rss_cap=job["mem_bytes"])
+                                                     rss_cap=job["mem_bytes"], started=started)
         except TimeoutError:
-            return {"ok": False, "error": f"Build timed out after {CPU_BUDGET_S}s of CPU (model too complex, or an endless loop)."}
+            return {"ok": False, "error": _timed_out(budget, t0)}
         except warm_runner.Stalled as e:                         # stuck (no CPU used for minutes): as it always ran
             print(f"[studio] {e}; once more cold", file=sys.stderr)
             rc = so = se = None
         except Exception as e:                                   # no server: the cold subprocess below
             print(f"[studio] warm runner unavailable ({type(e).__name__}: {e}); cold start", file=sys.stderr)
+        finally:
+            budget.stop()
+        if budget.tripped:
+            return {"ok": False, "error": _timed_out(budget, t0)}
+    ran_warm = so is not None                                    # (the warm worker gave an answer)
     cold_env = {"PROMETHEUS_INCR": "0"} if _cold else {}
     if so is not None and RUNNER_RESULT_MARKER.encode() not in so and (
             rc in (-11, -6) or b"MemoryError" in se or b"bad_alloc" in se) and b"RSS guard" not in se:
@@ -244,11 +277,9 @@ async def build(code: str, out: Path, quick: bool = False, flags: Optional[Dict[
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             env=memguard.fork_env({**os.environ, "PROMETHEUS_OCC_SANDBOX": "1", **cold_env}))
         guard = memguard.start(proc.pid, job["mem_bytes"], proc.kill)     # (macOS: no address-space cap)
+        budget = _mg.Budget(lambda: proc.pid, proc.kill, CPU_BUDGET_S, job["events_path"])
         try:
-            so, se = await asyncio.wait_for(proc.communicate(json.dumps(job).encode()), CPU_BUDGET_S + 15)
-        except asyncio.TimeoutError:
-            proc.kill()
-            return {"ok": False, "error": f"Build timed out after {CPU_BUDGET_S}s of CPU (model too complex, or an endless loop)."}
+            so, se = await proc.communicate(json.dumps(job).encode())
         except asyncio.CancelledError:                           # the caller gave up: the runner stops now
             try:
                 proc.kill()
@@ -256,8 +287,11 @@ async def build(code: str, out: Path, quick: bool = False, flags: Optional[Dict[
                 pass
             raise
         finally:
+            budget.stop()
             if guard is not None:
                 guard.stop()
+        if budget.tripped:
+            return {"ok": False, "error": _timed_out(budget, t0)}
         if guard is not None:
             se += guard.message()
         rc = proc.returncode
@@ -277,7 +311,7 @@ async def build(code: str, out: Path, quick: bool = False, flags: Optional[Dict[
                        f"models.")
             else:
                 msg = (f"The build was killed after {el} s: it hit the CPU limit of {CPU_BUDGET_S} s "
-                       f"(STUDIO_BUILD_TIMEOUT x cores). Raise it for a large assembly, or cut the work: fewer MOTION steps, "
+                       f"(STUDIO_BUILD_TIMEOUT x cores; more for a design with many parts or poses). Raise it for a large assembly, or cut the work: fewer MOTION steps, "
                        f"cache pose-independent geometry, simpler fillets.")
         elif rc == -_sig.SIGSEGV:
             lim = job["mem_bytes"] // 1024 ** 3
@@ -292,7 +326,7 @@ async def build(code: str, out: Path, quick: bool = False, flags: Optional[Dict[
     res["build_s"] = round(time.time() - t0, 2)
     if cold_env:
         res["warm_fallback"] = True
-    elif not _cold and warm_runner.enabled() and any("worker process died" in str(e.get("error", ""))
+    elif not _cold and ran_warm and not cold_env and any("worker process died" in str(e.get("error", ""))
                                                       for e in res.get("check_errors") or [] if isinstance(e, dict)):
         # a check's own worker died (out of memory, a kernel fault) in the warm build: never worse than before -
         # once more as it always ran (the cold one may report the same, then it is the design's)

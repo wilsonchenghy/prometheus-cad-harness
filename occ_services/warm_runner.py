@@ -1079,9 +1079,10 @@ def run(argv: List[str], input: bytes = b"", cwd: Optional[str] = None, env: Opt
 
 async def run_async(argv: List[str], input: bytes = b"", cwd: Optional[str] = None,
                     env: Optional[Dict[str, str]] = None, timeout: Optional[float] = None,
-                    rss_cap: Optional[int] = None) -> Tuple[int, bytes, bytes]:
+                    rss_cap: Optional[int] = None, started: Optional[dict] = None) -> Tuple[int, bytes, bytes]:
+    """``started``: a dict that gets the job as "p" once it runs (its pid, kill()), for the caller's own guards"""
     import asyncio
-    started: dict = {}
+    started = {} if started is None else started
     try:
         return await asyncio.to_thread(run, argv, input, cwd, env, timeout, rss_cap, started)
     except asyncio.CancelledError:                     # the caller gave up (a newer edit, a client gone): the job
