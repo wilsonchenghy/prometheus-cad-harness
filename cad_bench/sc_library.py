@@ -50,6 +50,20 @@ def catalogue() -> dict:
         cat[f"rod_end_{k}"] = (f"Rod end {k}", lambda k=k: pcad.rod_end(size=k), STEEL)
     for k in pcad.MGN:
         cat[f"{k.lower()}_carriage"] = (f"{k} linear guide carriage", lambda k=k: pcad.mgn_carriage(k), STEEL)
+    # fasteners: the common hobby / printer sizes, in common lengths (SHCS-M3X10, BHCS-M3X8, NUT-M3, WASHER-M3)
+    lengths = (4, 6, 8, 10, 12, 16, 20, 25, 30, 40)
+    for s in ("M2", "M2.5", "M3", "M4", "M5", "M6", "M8"):
+        m, d = s.lower().replace(".", "-"), float(s[1:])
+        for L in (L for L in lengths if 2 * d <= L <= 8 * d + 6):
+            cat[f"shcs_{m}x{L}"] = (f"Socket head cap screw {s}x{L} (ISO 4762)",
+                                    lambda s=s, L=L: pcad.socket_head_screw(s, L), BLACK)
+            if s.upper() in pcad.BUTTON_HEAD and L <= 6 * d + 6:
+                cat[f"bhcs_{m}x{L}"] = (f"Button head screw {s}x{L} (ISO 7380)",
+                                        lambda s=s, L=L: pcad.button_head_screw(s, L, thread="cosmetic"), BLACK)
+            if d >= 4 and L >= 4 * d:
+                cat[f"bolt_{m}x{L}"] = (f"Hex bolt {s}x{L} (ISO 4017)", lambda s=s, L=L: pcad.hex_bolt(s, L), STEEL)
+        cat[f"nut_{m}"] = (f"Hex nut {s} (ISO 4032)", lambda s=s: pcad.hex_nut(s), STEEL)
+        cat[f"washer_{m}"] = (f"Washer {s} (ISO 7089)", lambda s=s: pcad.washer(s), STEEL)
     for k, c in boards.CATALOG.items():
         cat[k] = (c.get("name") or k, lambda k=k: _board(k), "#1f6b3a")
     return cat
