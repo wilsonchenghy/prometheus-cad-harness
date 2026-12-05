@@ -55,7 +55,7 @@ __all__ = [
     "along", "timing_pulley", "hinge_knuckles", "curved_blades",
     "sts3215", "STS3215", "sg90", "sg90_horn", "SG90", "sg90_holder", "sg90_u_bracket", "SG90_ARM_T", "SG90_HOLDER_WALL", "SG90_HOLDER_FACE", "SG90_HOLDER_Z0", "SG90_IDLER_Z1", "SG90_HORN_Z", "SG90_MID_Z", "microswitch", "MICROSWITCH", "header_socket", "IMPERIAL_D", "std_servo", "STD_SERVO", "spline_cut", "joint_frame", "nema17", "nema17_shaft", "fin_ray_finger", "cycloid_disc", "tapered_link", "sts3215_fork", "sts3215_holder", "sts3215_seat", "sts3215_holder_cap", "holder_cap_pilots", "AK60_6", "ak60_6", "ak60_holes", "GL30", "gl30", "gl30_holes",
     "QDD", "qdd_actuator", "qdd_holes", "qdd_mount_face", "AK70_10", "ak70_10", "AK80_9", "ak80_9", "AK10_9", "ak10_9",
-    "GO_M8010_6", "go_m8010_6", "RMD_X8", "rmd_x8", "RMD_X6", "rmd_x6", "GIM8108_8", "gim8108_8", "zip_tie", "MGN", "mgn_rail", "mgn_carriage",
+    "GO_M8010_6", "go_m8010_6", "RMD_X8", "rmd_x8", "RMD_X6", "rmd_x6", "GIM8108_8", "gim8108_8", "zip_tie", "strap", "MGN", "mgn_rail", "mgn_carriage",
 ]
 
 C_MIN = (Align.CENTER, Align.CENTER, Align.MIN)
@@ -2668,14 +2668,18 @@ def _official_sts3215():
 def sts3215(horn: bool = True, passive_horn: bool = True, clearance: float = 0.0, plug: bool = False,
             official: bool = True) -> Part:
     """STS3215 servo in its joint frame (see STS3215). By default the part itself is the official upstream model
-    (TheRobotStudio STEP, with horn and passive horn); ``clearance`` > 0, ``official=False`` or leaving a horn off
-    give the simplified envelope instead, which contains the official model: use it to cut pockets
+    (TheRobotStudio STEP, with horn and passive horn; ``horn=False`` cuts the driven horn off it); ``clearance`` > 0,
+    ``official=False`` or ``passive_horn=False`` give the simplified envelope instead, which contains the official
+    model: use it to cut pockets
     (part - sts3215(clearance=0.3)). ``plug=True`` adds the mated 3-pin
     bus plug and cable bend below the connector (x -17.6..-10.6, |y| <= 9.5, z -45..-38.1) as a keep-out, so
     joint sweeps catch forks and links that would crush the cable."""
-    if official and clearance == 0 and horn and passive_horn:
+    if official and clearance == 0 and passive_horn:
         body = _official_sts3215()
         body = Pos(0, 0, 0) * body                                      # a fresh copy each call
+        if not horn:                                                    # the real case, its horn left off (a pinion
+            body = body - Pos(0, 0, STS3215["case_top"] - 0.02) * Cylinder(    # or a gear goes on the spline instead;
+                STS3215["horn_d"] / 2 + 0.6, 12.0, align=C_MIN)                  # a horn drawn on the case top sits flush)
         if plug:
             body = body + Pos(-14.1, 0, -45.0) * Box(7.0, 19.0, 45.0 - 38.1 + 0.01, align=C_MIN)
         return body
@@ -2817,6 +2821,8 @@ def gl30(part: str = "stator", lead: bool = True) -> Part:
         a = math.radians(g["base_ang0"] + 360.0 * k / g["base_n"])
         body = body - Pos(g["base_pcd"] / 2 * math.cos(a), g["base_pcd"] / 2 * math.sin(a), -g["length"] - 0.1) * \
             Cylinder(1.25, g["base_depth"] + 0.1, align=C_MIN)
+    base = body.edges().filter_by(GeomType.CIRCLE).group_by(Axis.Z)[0].sort_by(SortBy.RADIUS)[-1:]
+    body = safe_chamfer(body, base, g["chamfer"])             # the base's chamfer, as on the can (the real part's edge)
     if lead:
         x, y, lx, ly = g["lead"]
         body = body + Pos(x, y + ly / 2 - 0.5, -g["length"] - 4.0) * Box(lx, ly, 4.2, align=C_MIN)
@@ -3104,6 +3110,19 @@ def rmd_x6(lead: bool = True) -> Compound:
 def gim8108_8(lead: bool = True) -> Compound:
     """Steadywin GIM8108-8 in its joint frame (GIM8108_8)"""
     return qdd_actuator(GIM8108_8, lead)
+
+def strap(across: float, up: float, width: float = 15.0, thickness: float = 1.5, r: float = 4.0) -> Part:
+    """A hook-and-loop (or elastic) strap drawn tight round what it holds: one closed band in the YZ plane, its inside
+    ``across`` (along Y) by ``up`` (along Z) and centred on the origin, ``thickness`` thick outward with its outside
+    corners rounded R``r`` as a tensioned band lies, ``width`` wide along X (centred). Place it with Pos / Rot so the
+    inside wraps the battery and the deck (a slot each side of the pack: the band passes down through them). Name
+    the part *_strap: the assembly check knows it goes on threaded, not by a straight move, and MATERIALS says
+    "nylon hook-and-loop". A strap drawn as boxes is a stand-in (the build flags it as a bare box)."""
+    from build123d import Plane, Rectangle, RectangleRounded, extrude
+    r_out = min(r, (min(across, up) + 2 * thickness) / 2 - 0.01)
+    band = Plane.YZ * (RectangleRounded(across + 2 * thickness, up + 2 * thickness, r_out) - Rectangle(across, up))
+    return Pos(-width / 2, 0, 0) * extrude(band, width)
+
 
 def zip_tie(plane, around, width: float = 2.5, thickness: float = 1.0, head=(4.6, 5.6, 4.0), head_at=None) -> Part:
     """A nylon cable tie (2.5 x 100 class by default), drawn tight round a bundle, for wire management.

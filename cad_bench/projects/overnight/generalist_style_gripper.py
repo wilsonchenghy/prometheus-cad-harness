@@ -166,7 +166,7 @@ for i, (x, z) in enumerate(COVER_AT):
 
 # ---- servo and pinion -------------------------------------------------------------------------------------------
 SERVO_AT = Plane(origin=(XA1, YH, ZS), x_dir=(0, 0, 1), z_dir=(0, 1, 0))
-parts["servo"] = SERVO_AT * sts3215(horn=False, passive_horn=False)
+parts["servo"] = SERVO_AT * sts3215(horn=False)                        # the real case, the pinion on its spline
 horn = Pos(0, 0, -STS3215["horn_t"]) * Cylinder(8.5, STS3215["horn_t"] + STS3215["mount_z"], align=C)   # (clear of the case-top strip)
 horn += Cylinder(STS3215["hub_d"] / 2, STS3215["hub_h"], align=C)
 horn -= [Pos(x, y, -3.0) * Cylinder(STS3215["horn_hole_d"] / 2, 5.0, align=C) for x, y in STS3215["horn_holes"]]

@@ -20,7 +20,7 @@ OVERLAP_MM3 = 1.0
 OVERLAP_SHARE = 0.002             # (or this share of the smaller part: a servo's faceted boss grazing its holder's
                                   #  slot, ~10 mm3 over 38 mm, is meshing, not a jam; a dowel's first 0.5 mm is far more)
 PAD = 0.05                       # bounding boxes closer than this into each other only touch
-FASTENER_PREFIX = ("screw", "nut", "bolt", "washer")
+FASTENER_PREFIX = ("screw", "nut", "bolt", "washer", "standoff")   # (threaded hardware: it goes in by turning)
 # +z first: the part on top comes off first (it goes on last)
 DIRS = [(2, 1), (0, 1), (0, -1), (1, 1), (1, -1), (2, -1)]
 
@@ -29,7 +29,12 @@ def _frame(shapes, box):
     """the design's own axes when it is built tilted (from the biggest part's largest flat faces), as rows of a rotation
     taking them onto x, y, z; None when they are the world's (within 1 deg)"""
     try:
-        big = shapes[int(np.argmax([np.prod(b[1] - b[0]) for b in box]))]
+        def _vol(k):                               # by the part's own volume, not its box: a tilted cradle on a flat
+            try:                                   # base has the bigger box and would tilt the whole design's frame
+                return float(shapes[k].volume)     # (the phone stand's ballast plates then read as stuck)
+            except Exception:                      # noqa: BLE001
+                return float(np.prod(box[k][1] - box[k][0]))
+        big = shapes[int(np.argmax([_vol(k) for k in range(len(shapes))]))]
         fs = sorted((f for f in big.faces() if f.geom_type in ("PLANE", "Plane") or str(f.geom_type).endswith("PLANE")),
                     key=lambda f: -f.area)
         n1 = np.array(tuple(fs[0].normal_at()))

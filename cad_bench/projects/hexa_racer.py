@@ -9,7 +9,7 @@
 #   speed    : low frontal area - everything sits inside a 54 mm wide, 34 mm tall body between two carbon plates; the
 #              battery rides on top (CG close to the thrust plane), camera uptilt 45 deg (adjustable 25-55 deg) for
 #              flying at high pitch angles.
-#   frame    : 5 mm 3K carbon unibody bottom plate (arms + body in one piece, no arm joints to loosen in crashes), 2 mm top
+#   frame    : 7 mm 3K carbon unibody bottom plate (arms + body in one piece, no arm joints to loosen in crashes), 2 mm top
 #              plate on four 27 mm aluminium standoffs, 2 mm carbon camera side plates keyed into slots in both plates.
 #   strength : full throttle (6 x 17 N) with safety 2 and <= 0.5 mm tip deflection (vibration); a crash case of 60 N
 #              sideways at a front motor with safety 1.5; motor screws (4 x M3 into each motor base) checked in BOLTS.
@@ -37,7 +37,7 @@ BATT = (104.0, 37.0, 44.0)      # 6S 1800 mAh LiPo envelope
 # ---- frame ----
 R_MOTOR = 140.0
 ARM_ANGLES = [30.0 + 60.0 * k for k in range(6)]
-T_BOT, T_TOP, T_SIDE = 6.0, 2.0, 2.0
+T_BOT, T_TOP, T_SIDE = 7.0, 2.0, 2.0        # (7: six arms at full throttle deflect under 0.5 mm; 6 mm gave 0.52)
 H_SO = 27.0                     # standoff: bottom plate top to top plate bottom
 Z_TOP0 = T_BOT + H_SO
 PAD_R = 15.0                    # motor pad (covers the 27 mm motor base)
@@ -248,8 +248,10 @@ for k, (sx, sy) in enumerate([(1, 1), (1, -1), (-1, 1), (-1, -1)], 1):
         post += zcyl(2.75, z0, z1 - z0, x, y)
     post += zcyl(2.75, 28.0, 2.4, x, y)                                          # nylon nut
     parts[f"screw_stack_{k}"] = post
-cam = Pos(-CAM_DEPTH / 2, 0, 0) * Box(CAM_DEPTH, CAM, CAM, align=(Align.MIN, Align.CENTER, Align.CENTER))
+# a 19 mm micro FPV camera as the makers draw it: a moulded case with R2 corners, the M12 lens barrel out of its face
+cam = edge_break(Pos(-CAM_DEPTH / 2, 0, 0) * Box(CAM_DEPTH, CAM, CAM, align=(Align.MIN, Align.CENTER, Align.CENTER)), 2.0)
 cam += Pos(CAM_DEPTH / 2 - 0.01, 0, 0) * Rot(0, 90, 0) * Cylinder(LENS_D / 2, LENS_L + 0.01, align=(Align.CENTER, Align.CENTER, Align.MIN))
+cam += Pos(CAM_DEPTH / 2 + LENS_L - 2.5, 0, 0) * Rot(0, 90, 0) * Cylinder(LENS_D / 2 + 0.8, 2.5, align=(Align.CENTER, Align.CENTER, Align.MIN))   # the focus ring
 parts["camera"] = Pos(CAM_X, 0, CAM_Z) * Rot(0, -CAM_TILT, 0) * cam
 # 20x20 VTX (clears the rear motor leads), drawn as one: a 1.2 mm board on 20 mm, its shield can, the MMCX jack and a
 # component row, inside the 20 x 20 x 6 envelope it always had
@@ -313,7 +315,7 @@ def _strap(xc):
         Polygon(*outer, align=None)
         Polygon(*inner, align=None, mode=Mode.SUBTRACT)
     band = extrude(sk.sketch, (STRAP_W - 1.4) / 2, both=True)
-    return Pos(xc, 0, 0) * band
+    return Pos(xc, 0, 0) * edge_break(band, 1.2)                   # a tensioned band's corners lie round
 
 
 for _i, _sx in enumerate((-1, 1)):
@@ -333,9 +335,9 @@ WIRE_ROUTES = {
                    (2.0, 28.0, _e2), (2.0, BOARD / 2, _e2)],
     "lead_esc_fc": [(_ex, 0.0, _e1), (_ex + 3.0, 0.0, _e1), (_ex + 3.0, 0.0, _fz), (_ex, 0.0, _fz)],
     "lead_fc_cam": [(_ex, 4.0, _fz), (_ex + 8.0, 4.0, _fz), _cam_pt(-CAM_DEPTH / 2 - 5.0), _cam_pt(-CAM_DEPTH / 2)],
-    "lead_fc_rx": [(_ex - BOARD, 4.0, _fz), (_ex - BOARD - 4.0, 4.0, _fz), (VTX_X, 3.0, 20.0), (VTX_X, 3.0, 16.6)],
-    "lead_fc_vtx": [(_ex - BOARD, -6.0, _fz), (_ex - BOARD - 4.0, -6.0, _fz), (VTX_X + 7.0, -8.5, 16.0),
-                    (VTX_X + 7.0, -8.5, 12.3)],
+    "lead_fc_rx": [(_ex - BOARD, 4.0, _fz), (_ex - BOARD - 4.0, 4.0, _fz), (VTX_X, 3.0, T_BOT + 14.0), (VTX_X, 3.0, T_BOT + 10.6)],
+    "lead_fc_vtx": [(_ex - BOARD, -6.0, _fz), (_ex - BOARD - 4.0, -6.0, _fz), (VTX_X + 7.0, -8.5, T_BOT + 10.0),
+                    (VTX_X + 7.0, -8.5, T_BOT + 6.3)],
 }
 WIRE_OD = {"lead_batt": 5.0, "lead_esc_1": 4.0, "lead_esc_2": 4.0, "lead_esc_fc": 1.4, "lead_fc_cam": 1.0,
            "lead_fc_rx": 1.0, "lead_fc_vtx": 1.4}
@@ -367,6 +369,18 @@ STRUCTURE = [
      "loads": [{"at": [*motor_xy(30.0), T_BOT], "r": 12,
                 "force": [-60.0 * math.sin(math.radians(30)), 60.0 * math.cos(math.radians(30)), 0.0]}]},
 ]
+CHOICES = {"motors and props": {"needs": "thrust to weight over 4:1 for racing, six motors inside a 280 mm wheelbase, 6S",
+                                "pick": "6 x 2306 1950 KV on 5.1 in tri-blades: ~87 N static for a ~900 g all-up weight",
+                                "over": "2207 2750 KV on 4S (hotter, less headroom) or four bigger motors (a quad: not the brief)"},
+           "power": {"needs": "~150 A peak for six motors, under 300 g, a CG on the thrust plane",
+                     "pick": "6S 1800 mAh 65C LiPo on top of the deck under two hook-and-loop straps, AS150 lead",
+                     "over": "6S 1300 (too little for six motors at 30 A each) or 4S (more current, hotter ESCs)"},
+           "stack": {"needs": "six ESC channels at 30 A, a flight controller with a 6-motor map, 20 x 20 or 30 x 30 holes",
+                     "pick": "two 4-in-1 ESCs (channels 1-6 used) under one F7 flight controller on the 30.5 mm stack",
+                     "over": "six single ESCs on the arms (more wiring in the airflow, more to break in a crash)"},
+           "camera and video": {"needs": "a micro camera with 25-55 deg of uptilt between the front props, a VTX clear of the motor leads",
+                                "pick": "19 mm micro FPV camera on carbon side plates keyed into both decks, a 20 x 20 VTX under the top plate",
+                                "over": "a nano camera (worse image, same tilt range) or a full-size one (does not fit a 54 mm body)"}}
 BOLTS = [{"name": "motor_1_mount", "at": [[x, y, T_BOT] for (x, y) in motor_holes(30.0)], "axis": [0, 0, 1],
           "size": "M3", "grade": "12.9", "tapped_in": "6061-T6", "engagement_mm": MOTOR_SCREW_L - T_BOT,
           "force": [-30.0, 52.0, 17.0], "moment": [-0.62, -0.36, 0.1], "safety": 2.0}]   # crash side load 12 mm up

@@ -299,6 +299,10 @@ parts["esp32"] = Pos(DEV[0], DEV[1], ON_PCB + SOCKET_H) * board("esp32_devkit")
 for k, (o, r) in CB.DRV.items():
     parts[f"driver_{k}"] = Pos(o[0], o[1], ON_PCB + SPACER_H) * Rot(0, 0, r) * board("simplefoc_mini_v23")
 parts["imu"] = Pos(*CB.IMU[0], ON_PCB + SPACER_H) * Rot(0, 0, CB.IMU[1]) * board("gy521_mpu6050")
+for _s in parts["imu"].solids():                          # its header's pins pass through the board (the catalogue
+    _bb = _s.bounding_box()                               # draws the row as one bar: one slot where the holes are)
+    if _bb.min.Z < ON_PCB - 1.0 and _bb.max.Z > ON_PCB - 0.01:
+        parts["cube_main_pcb"] -= Pos(_bb.center().X, _bb.center().Y, ON_PCB) * Box(_bb.size.X + 0.3, _bb.size.Y + 0.3, 2 * PCB_T + 2, align=CC)
 parts["buck"] = Pos(*CB.BUCK[0], ON_PCB + SPACER_H) * Rot(0, 0, CB.BUCK[1]) * board("pololu_d24v10f5")
 BAT_LOC = Location(Plane(origin=(BAT_X1, -A_I, BAT_Z0), x_dir=(-1, 0, 0), z_dir=(0, 1, 0)))   # leads toward +X
 parts["battery"] = BAT_LOC * board("lipo_3s_650")
@@ -309,10 +313,8 @@ plate_cuts[(0, -1)].append(Pos(*plate_xy(0, -1, USB_AT)) * RectangleRounded(16.0
 STRAP_W, STRAP_T = 15.0, 1.2
 STRAP_X = BAT_X1 - BAT[0] / 2
 _bz = (BAT_Z0, BAT_Z0 + BAT[1])
-strap = (Pos(STRAP_X, (-A_O - (A_I - BAT[2])) / 2, sum(_bz) / 2) *
-         Box(STRAP_W, (A_O + STRAP_T) - (A_I - BAT[2] - STRAP_T), _bz[1] - _bz[0] + 2 * STRAP_T, align=CC))
-strap -= Pos(STRAP_X, (-A_O - (A_I - BAT[2])) / 2, sum(_bz) / 2) * Box(STRAP_W + 1, A_O - (A_I - BAT[2]), _bz[1] - _bz[0], align=CC)
-parts["strap_battery"] = strap
+parts["strap_battery"] = Pos(STRAP_X, (-A_O - (A_I - BAT[2])) / 2, sum(_bz) / 2) * strap(
+    A_O - (A_I - BAT[2]), _bz[1] - _bz[0], STRAP_W, STRAP_T, r=STRAP_T + 0.5)   # (tight corners: it passes the plate's slots)
 for z in (_bz[0] - STRAP_T / 2, _bz[1] + STRAP_T / 2):
     plate_cuts[(1, -1)].append(Pos(*plate_xy(1, -1, (STRAP_X, 0, z))) * Rectangle(STRAP_W + 1.0, STRAP_T + 1.0))
 
@@ -469,6 +471,18 @@ JOINS = [*([f"rotor_{k}", f"stator_{k}", "bearing (the motor's own pair)"] for k
          *([f"cable_{w}_{k}", f"stator_{k}", "weld (the motor's own lead)"] for k in "xyz" for w in ("phase", "enc"))]
 
 C_CTR = A - R_C                     # the bumpers' round centres
+CHOICES = {"reaction wheels": {"needs": "no backlash and a smooth torque the controller sets directly, ~0.03 N m to catch a "
+                                       "corner lean, its own encoder for FOC, inside a 150 mm cube",
+                               "pick": "CubeMars GL30 KV290 gimbal motor (0.28 N m peak, magnetic encoder) direct on a "
+                                       "110 mm laser-cut steel flywheel",
+                               "over": "a brushed gearmotor with a printed wheel (1-3 deg of gear play makes it hunt) or a "
+                                       "2204 drone motor (no encoder, cogging)"},
+           "power": {"needs": "22 A peak for three drivers, ~20 min of balancing, small enough for one face",
+                     "pick": "3S 650 mAh LiPo under a hook-and-loop strap, the XT30 as the loop key",
+                     "over": "18650 cells (too long for a face at 150 mm) or a 2S pack (too little headroom for FOC)"},
+           "controller": {"needs": "three FOC drivers at 1 kHz, an IMU on the same board, WiFi for tuning",
+                          "pick": "ESP32 DevKit V1 on one main board with three SimpleFOC Mini (DRV8316) and a GY-521",
+                          "over": "an Arduino Uno (one FOC loop at most) or three separate driver boards on wires"}}
 BALANCE = {"wheels": [{"name": k, "part": [f"rotor_{k}"] + WHEEL_SETS[k], "axis": [[0, 0, 0], list(AXIS[k])],
                        "motor": "gl30", "driver_A": 8.0} for k in "xyz"],
            "contacts": {"corner": {"points": [[-C_CTR] * 3], "radius": R_C},

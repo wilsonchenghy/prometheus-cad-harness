@@ -1,5 +1,5 @@
 {
- "_about": "The gallery (python -m cad_bench.studio_view, or /gallery in any viewer), read on every page load. showcase: the sections shown first, each design with the seconds to its first model on the owner's Mac (Nov 18-19); reference: kept passing every check as the harness changes; names: card names; hide: kept out of the gallery (the files stay in the repository). thumbs: a card's picture from docs/renders when the default pick is wrong. about: a card's description in place of the program's docstring.",
+ "_about": "The gallery (python -m cad_bench.studio_view, or /gallery in any viewer), read on every page load. showcase: the sections shown first, each design with the seconds to its first model on the owner's Mac (Nov 18-19); reference: kept passing every check as the harness changes; names: card names; hide: kept out of the gallery (the files stay in the repository; the tether frame is Ripple's test rig, not a design). thumbs: a card's picture from docs/renders when the default pick is wrong. about: a card's description in place of the program's docstring.",
  "showcase": {},
  "reference": [
   "cycloidal_actuator.py",
@@ -29,7 +29,9 @@
   "chair.py": "Beech chair",
   "teapot/teapot.py": "Teapot"
  },
- "hide": [],
+ "hide": [
+  "social_wheelbot/tether_frame.py"
+ ],
  "thumbs": {},
  "about": {
   "rc_basher.py": "1/10 off-road RC basher for under $100: laser-cut POM deck, printed double wishbones and shocks, brushed 540, 27 mm clearance.",

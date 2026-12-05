@@ -1264,6 +1264,51 @@ def _own_face_rgb(m) -> Optional[np.ndarray]:
     return fc.astype(float)
 
 
+CREASE_DEG = 32.0            # a mesh edge whose faces turn less than this is a curved surface's facet line: shaded
+                             # smooth across it; a sharper one is an edge of the part and stays a crease
+
+
+def corner_normals(V: np.ndarray, F: np.ndarray, fn: np.ndarray, crease_deg: float = CREASE_DEG,
+                   max_pairs: int = 60_000_000) -> Optional[np.ndarray]:
+    """(F, 3, 3) unit normals at each triangle's three corners: the mean of the normals of the faces round that vertex
+    that turn less than ``crease_deg`` from this face (so a cylinder, a sphere or a lofted skin shades smooth while a
+    box edge or a fillet's tangent line stays where the surface turns). None for a mesh too big to do in memory
+    (``max_pairs`` corner-neighbour pairs): the caller shades flat, as before."""
+    F = np.asarray(F, dtype=np.int64)
+    nf = len(F)
+    if nf == 0:
+        return np.zeros((0, 3, 3))
+    corner_v = F.reshape(-1)                                      # (3F,) the vertex of corner c = 3 f + k
+    order = np.argsort(corner_v, kind="stable")
+    sv = corner_v[order]                                          # vertices sorted; faces of each in a run
+    sf = order // 3
+    n_v = int(corner_v.max()) + 1
+    starts = np.searchsorted(sv, np.arange(n_v + 1))              # run [starts[v], starts[v + 1]) lists v's faces
+    deg = np.diff(starts)                                          # faces round each vertex
+    pairs = int(deg[corner_v].sum())                               # every corner against every face at its vertex
+    if pairs > max_pairs:
+        return None
+    cos_c = math.cos(math.radians(crease_deg))
+    out = np.empty((3 * nf, 3))
+    cmax = max(1, int(8_000_000 // max(1, int(deg.max()))))      # corners per chunk: bounded memory
+    for c0 in range(0, 3 * nf, cmax):
+        c = np.arange(c0, min(3 * nf, c0 + cmax))
+        v = corner_v[c]
+        d = deg[v]
+        rep = np.repeat(c, d)                                      # (pairs,) the corner of each pair
+        g = sf[_ranges(starts[v], d)]                              # (pairs,) the neighbouring face
+        f = rep // 3
+        ok = (fn[f] * fn[g]).sum(1) >= cos_c                       # same smooth surface: within the crease angle
+        acc = np.zeros((len(c), 3))
+        np.add.at(acc, (rep - c0)[ok], fn[g[ok]])
+        ln = np.linalg.norm(acc, axis=1)
+        bad = ln < 1e-9
+        acc[bad] = fn[f.reshape(-1)[np.searchsorted(rep, c[bad])]] if bad.any() else acc[bad]
+        ln[bad] = 1.0
+        out[c] = acc / ln[:, None]
+    return out.reshape(nf, 3, 3)
+
+
 class ColorScene:
     """An assembly's meshes, colours and face normals concatenated once, then rendered as often as needed: other
     cameras, or any subset of the parts (a building step, one storey) without rebuilding a mesh. A subset is drawn
@@ -1311,6 +1356,7 @@ class ColorScene:
         self.part_alpha = np.array(alphas, dtype=float)
         self.fpid = np.repeat(np.arange(len(self.names), dtype=np.int64), self.nf)
         self._fn = None
+        self._cn = None                           # corner normals (smooth shading), on first render
         self._cached_normals = cached_normals
 
     def _color_ids(self, c, n: int) -> np.ndarray:
@@ -1334,6 +1380,19 @@ class ColorScene:
                 self._fn = np.zeros((0, 3))
         return self._fn
 
+    @property
+    def corner_normals(self) -> Optional[np.ndarray]:
+        """(F, 3, 3) per-corner normals for smooth shading across a curved surface's facets (corner_normals); None
+        when the mesh is too big for it"""
+        if self._cn is None:
+            try:
+                self._cn = corner_normals(self.V, self.F, self.face_normals)
+            except Exception:                        # noqa: BLE001 (flat shading is never wrong, only coarser)
+                self._cn = None
+            if self._cn is None:
+                self._cn = False
+        return None if self._cn is False else self._cn
+
     def bounds(self, idx: Sequence[int]) -> np.ndarray:
         """(2, 3) bounds of the parts idx"""
         v = self.V[_ranges(self.voff[np.asarray(idx, dtype=np.int64)], self.nv[np.asarray(idx, dtype=np.int64)])]
@@ -1347,6 +1406,8 @@ class ColorScene:
         """the parts `select` (indices, drawn in that order; all by default) as color_render draws them; `colors`
         and `shift` override a part's colour (an RGB or one per face) or move it (mm), by index"""
         fn_all = self.face_normals
+        cn_all = self.corner_normals
+        cn = cn_all
         if select is None:
             sel = np.arange(len(self.names), dtype=np.int64)
             V, F, fn, fcol, fcid, fpid = self.V, self.F, fn_all, self.fcol, self.fcid, self.fpid
@@ -1359,6 +1420,7 @@ class ColorScene:
             V = self.V[vidx]
             F = self.F[fidx] - np.repeat(self.voff[sel] - newoff, nf)[:, None]
             fn, fcol, fcid, fpid = fn_all[fidx], self.fcol[fidx], self.fcid[fidx], self.fpid[fidx]
+            cn = None if cn_all is None else cn_all[fidx]
         if not len(sel):
             raise ValueError("nothing to render")
         pos = None
@@ -1389,7 +1451,7 @@ class ColorScene:
             hset = np.zeros(len(self.names), dtype=bool)
             hset[np.asarray(list(highlight), dtype=np.int64)] = True
             fh = hset[fpid]
-        return _color_core(V, F, fn, fcol, fcid, fal, fpid, fh, direction, size, ss, frame, crop, ao, seams)
+        return _color_core(V, F, fn, fcol, fcid, fal, fpid, fh, direction, size, ss, frame, crop, ao, seams, cn=cn)
 
 
     def visible(self, select: Optional[Sequence[int]] = None, direction: Sequence[float] = (1.0, -1.2, 0.8),
@@ -1500,7 +1562,34 @@ def _project_arrays(v: np.ndarray, faces: np.ndarray, R: np.ndarray, size: int, 
     return px, depth, scale
 
 
-def _color_core(V, F, fnormals, fcol, fcid, fal, pid, fh, direction, size, ss, frame, crop, ao, seams) -> Image.Image:
+def _pixel_normals(raster: "_Raster", mask: np.ndarray, fi: np.ndarray, px: np.ndarray, F: np.ndarray,
+                   cnR: np.ndarray, fnR: np.ndarray) -> np.ndarray:
+    """(n, 3) camera-space unit normals of the pixels `mask` (faces fi): the face's corner normals interpolated at
+    the pixel centre (smooth shading across a curved surface's facets; flat where the corners agree)"""
+    ys, xs = np.nonzero(mask)
+    P = px[F[fi]]                                           # (n, 3, 2) the triangle on screen
+    gx, gy = xs + 0.5, ys + 0.5
+    x0, y0 = P[:, 0, 0], P[:, 0, 1]
+    x1, y1 = P[:, 1, 0], P[:, 1, 1]
+    x2, y2 = P[:, 2, 0], P[:, 2, 1]
+    area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
+    small = np.abs(area) < 1e-12
+    area = np.where(small, 1.0, area)
+    w0 = ((x1 - gx) * (y2 - gy) - (x2 - gx) * (y1 - gy)) / area
+    w1 = ((x2 - gx) * (y0 - gy) - (x0 - gx) * (y2 - gy)) / area
+    w0, w1 = np.clip(w0, 0, 1), np.clip(w1, 0, 1)
+    w2 = np.clip(1.0 - w0 - w1, 0, 1)
+    c = cnR[fi]                                             # (n, 3, 3)
+    n = c[:, 0] * w0[:, None] + c[:, 1] * w1[:, None] + c[:, 2] * w2[:, None]
+    ln = np.linalg.norm(n, axis=1)
+    bad = (ln < 1e-9) | small
+    n[bad] = fnR[fi[bad]]
+    ln[bad] = 1.0
+    return n / ln[:, None]
+
+
+def _color_core(V, F, fnormals, fcol, fcid, fal, pid, fh, direction, size, ss, frame, crop, ao, seams,
+                cn=None) -> Image.Image:
     d = np.asarray(direction, dtype=float)
     view = (tuple(-d / np.linalg.norm(d)), (0, 0, 1))
     VIEWS["_color"] = view                                   # (kept for readers; this call uses its own: threads)
@@ -1528,7 +1617,8 @@ def _color_core(V, F, fnormals, fcol, fcid, fal, pid, fh, direction, size, ss, f
     mask = raster.face >= 0
     fi = raster.face[mask]
     fnR = fnormals @ R.T
-    nrm = fnR[fi]
+    cnR = None if cn is None else cn @ R.T                   # corner normals: smooth shading across facets
+    nrm = fnR[fi] if cnR is None else _pixel_normals(raster, mask, fi, px, F, cnR, fnR)
     l1 = np.array([0.35, 0.55, 0.75]); l1 /= np.linalg.norm(l1)
     l2 = np.array([-0.6, -0.1, 0.4]); l2 /= np.linalg.norm(l2)
     h = l1 + np.array([0, 0, 1.0]); h /= np.linalg.norm(h)
@@ -1580,7 +1670,7 @@ def _color_core(V, F, fnormals, fcol, fcid, fal, pid, fh, direction, size, ss, f
     if raster2 is not None:
         m2 = (raster2.face >= 0) & (raster2.depth < np.where(np.isfinite(raster.depth), raster.depth, np.inf))
         fi2 = raster2.face[m2]
-        n2 = fnR[fi2]
+        n2 = fnR[fi2] if cnR is None else _pixel_normals(raster2, m2, fi2, px, F, cnR, fnR)
         lam2 = 0.45 + 0.45 * np.clip(np.abs(n2 @ l1), 0, 1)
         spec2 = np.clip(np.abs(n2 @ h), 0, 1) ** 40 * 120         # glass catches the light
         a2 = fal[fi2][:, None]

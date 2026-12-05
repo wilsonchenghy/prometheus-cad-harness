@@ -57,8 +57,12 @@ PARALLEL_VARIANTS = os.getenv("STUDIO_PARALLEL_VARIANTS", "0") == "1"
 # wrong), or only the ones the edit introduced ("introduced": what annotate_stream does; a design that already had
 # findings no longer costs up to MAX_BUILD_REPAIRS extra rounds per edit)
 EDIT_REPAIR = os.getenv("STUDIO_EDIT_REPAIR", "all")
-BUILD_TIMEOUT_S = int(os.getenv("STUDIO_BUILD_TIMEOUT", "900"))   # CPU seconds: an endless-loop guard (240 timed out a
-#                                                                    160-part car's first cold round, Nov 20)
+BUILD_TIMEOUT_S = int(os.getenv("STUDIO_BUILD_TIMEOUT", "900"))   # CPU seconds per core: an endless-loop guard (240
+#                                                                    timed out a 160-part car's first cold round, Nov 20)
+# the guard the worker gets (RLIMIT_CPU counts every thread: the numba render kernels and the meshers run on every
+# core, so an honest round burns CPU seconds about cores times faster than the wall clock; a 4-core box killed the
+# QDD quadruped's first full round at 528 s of wall time)
+CPU_BUDGET_S = BUILD_TIMEOUT_S * max(1, min(os.cpu_count() or 1, 8))
 
 ARTIFACT_TYPES = {
     ".glb": "model/gltf-binary",
@@ -204,7 +208,7 @@ async def build(code: str, out: Path, quick: bool = False, flags: Optional[Dict[
     """quick=True: the fast tier for iteration rounds; skips the slow whole-model audits (feature audit, screw access,
     FEA) and caps the joint sweep. Run the full tier before calling a design done."""
     job = {"code": code, "out_dir": str(out), "deflection": 0.05,
-           "cpu_seconds": BUILD_TIMEOUT_S, **(QUICK_JOB if quick else {}),
+           "cpu_seconds": CPU_BUDGET_S, **(QUICK_JOB if quick else {}),
            **(flags or {}),                                      # checks the program's plan turns off (check_plan)
            "motion_budget_s": float(os.getenv("STUDIO_MOTION_BUDGET_S", "300")),   # all MOTION poses' re-runs + checks
            # the full tier's FEA meshes a bolted frame while the whole assembly is in memory: 4 GB ran out on a big arm
@@ -216,11 +220,11 @@ async def build(code: str, out: Path, quick: bool = False, flags: Optional[Dict[
     if warm_runner.enabled() and not _cold:                      # no imports to pay); STUDIO_WARM=0: the cold path
         try:
             rc, so, se = await warm_runner.run_async([sys.executable, str(RUNNER)], json.dumps(job).encode(),
-                                                     cwd=str(BACKEND_DIR), timeout=BUILD_TIMEOUT_S + 15,
+                                                     cwd=str(BACKEND_DIR), timeout=CPU_BUDGET_S + 15,
                                                      env={**os.environ, "PROMETHEUS_OCC_SANDBOX": "1"},
                                                      rss_cap=job["mem_bytes"])
         except TimeoutError:
-            return {"ok": False, "error": f"Build timed out after {BUILD_TIMEOUT_S}s (model too complex, or an endless loop)."}
+            return {"ok": False, "error": f"Build timed out after {CPU_BUDGET_S}s of CPU (model too complex, or an endless loop)."}
         except warm_runner.Stalled as e:                         # stuck (no CPU used for minutes): as it always ran
             print(f"[studio] {e}; once more cold", file=sys.stderr)
             rc = so = se = None
@@ -241,10 +245,10 @@ async def build(code: str, out: Path, quick: bool = False, flags: Optional[Dict[
             env=memguard.fork_env({**os.environ, "PROMETHEUS_OCC_SANDBOX": "1", **cold_env}))
         guard = memguard.start(proc.pid, job["mem_bytes"], proc.kill)     # (macOS: no address-space cap)
         try:
-            so, se = await asyncio.wait_for(proc.communicate(json.dumps(job).encode()), BUILD_TIMEOUT_S + 15)
+            so, se = await asyncio.wait_for(proc.communicate(json.dumps(job).encode()), CPU_BUDGET_S + 15)
         except asyncio.TimeoutError:
             proc.kill()
-            return {"ok": False, "error": f"Build timed out after {BUILD_TIMEOUT_S}s (model too complex, or an endless loop)."}
+            return {"ok": False, "error": f"Build timed out after {CPU_BUDGET_S}s of CPU (model too complex, or an endless loop)."}
         except asyncio.CancelledError:                           # the caller gave up: the runner stops now
             try:
                 proc.kill()
@@ -272,8 +276,8 @@ async def build(code: str, out: Path, quick: bool = False, flags: Optional[Dict[
                        f"route a PCB once and cache it (cached_route), fewer parts meshed at once, simpler vendor "
                        f"models.")
             else:
-                msg = (f"The build was killed after {el} s: it hit the CPU limit of {BUILD_TIMEOUT_S} s "
-                       f"(STUDIO_BUILD_TIMEOUT). Raise it for a large assembly, or cut the work: fewer MOTION steps, "
+                msg = (f"The build was killed after {el} s: it hit the CPU limit of {CPU_BUDGET_S} s "
+                       f"(STUDIO_BUILD_TIMEOUT x cores). Raise it for a large assembly, or cut the work: fewer MOTION steps, "
                        f"cache pose-independent geometry, simpler fillets.")
         elif rc == -_sig.SIGSEGV:
             lim = job["mem_bytes"] // 1024 ** 3

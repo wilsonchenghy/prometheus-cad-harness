@@ -567,7 +567,9 @@ ASSEMBLY = ["servo_6", "servo_7", "hand"] + GRIP_ASSEMBLY + [
 PURCHASED = [f"servo_{i}" for i in range(1, 8)] + GRIP_BOUGHT
 # printed parts: merge faces a union left split on one surface (no seam lines on the drawings; unify keeps the
 # original if the merge is not clean)
-parts = {n: (s if n in PURCHASED else unify(s)) for n, s in parts.items()}
+_BROKEN = ("torso_mount", "upper_arm_hub", "forearm_hub", "crank")   # (not the fin-ray fingers or the rail plate: their fillets take minutes)
+parts = {n: (s if n in PURCHASED else (edge_break(unify(s), 0.8) if n in _BROKEN else unify(s)))   # the printed parts'
+         for n, s in parts.items()}                                                               # outside edges broken R0.8
 MATERIALS = {"finger_left": "TPU 95A", "finger_right": "TPU 95A"}
 # product colour scheme (renders): warm-white links, graphite torso plate and gripper, orange TPU fingers; bought
 # parts stay the renderer's dark grey

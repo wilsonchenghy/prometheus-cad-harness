@@ -81,11 +81,14 @@ base -= Pos(5.0, 0, BASE_Z0 + BASE_T / 2) * Box(8.0, 9.0, BASE_T + 2)
 base -= Pos((BASE_X0 + 9.0) / 2, 0, BASE_Z0 + 2.0) * Box(9.0 - BASE_X0 + 2.0, 9.0, 4.0 + 0.01)
 FEET = [(-2.0, 38.0), (-2.0, -38.0), (-132.0, 38.0), (-132.0, -38.0)]   # silicone pads, 12 mm
 BALLAST = [(-70.0, -8.0, 7.0, 43.0), (-70.0, -8.0, -43.0, -7.0)]       # x0, x1, y0, y1: pockets 8 deep from below
+PLATE_R, PLATE_FIT = 3.0, 0.25               # laser-cut plate corners; the pocket's clearance a side (it drops in)
 for x0, x1, y0, y1 in BALLAST:
-    base -= Pos((x0 + x1) / 2, (y0 + y1) / 2, BASE_Z0 + 4.0 - 0.01) * Box(x1 - x0, y1 - y0, 8.02)
+    base -= Pos(0, 0, BASE_Z0 - 0.01) * extrude(Pos((x0 + x1) / 2, (y0 + y1) / 2) * RectangleRounded(
+        x1 - x0 + 2 * PLATE_FIT, y1 - y0 + 2 * PLATE_FIT, PLATE_R + PLATE_FIT), 8.01)
 parts["base"] = edge_break(base, 2.0, keep=lambda e: e.center().Z < BASE_Z0 + 0.05)   # the bed face's border stays sharp
 for k, (x0, x1, y0, y1) in enumerate(BALLAST):
-    plate_ = Pos((x0 + x1) / 2, (y0 + y1) / 2, BASE_Z0 + 4.0) * Box(x1 - x0, y1 - y0, 8.0)
+    plate_ = Pos(0, 0, BASE_Z0) * extrude(Pos((x0 + x1) / 2, (y0 + y1) / 2) * RectangleRounded(x1 - x0, y1 - y0, PLATE_R), 8.0)
+    plate_ = edge_break(plate_, 0.5, chamfer=True)         # a cut steel plate: deburred, 0.5 x 45 all round
     for dx in (-18.0, 18.0):                                # counterbores: the heads stay above the desk
         c = Vector((x0 + x1) / 2 + dx, (y0 + y1) / 2, BASE_Z0)
         plate_ -= Pos(c.X, c.Y, c.Z - 0.01) * Cylinder(3.2, 3.21, align=(Align.CENTER, Align.CENTER, Align.MIN))

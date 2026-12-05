@@ -135,8 +135,9 @@ jst_led = Pos(JX - 3.7, JY - 2.875, PCB_TOP) * board("jst_xh_2p_vertical")
 encoder = Pos(EX - 6.0, EY - 6.25, Z_S) * board("encoder_alps_ec11e_sw")
 # 1 x 5 header, 2.54 pitch, joining the daughter board to the main board (plastic on the main board, pins through both)
 HDR_Y = EY - 9.5
-header_enc = Pos(EX, HDR_Y, PCB_TOP) * Box(12.7, 2.5, 2.5, align=C)
-header_enc += Pos(EX, HDR_Y, PCB_Z - 1.5) * Box(10.8, 0.64, Z_S - (PCB_Z - 1.5) + 0.5, align=C)
+header_enc = edge_break(Pos(EX, HDR_Y, PCB_TOP) * Box(12.7, 2.54, 2.5, align=C), 0.3)   # the moulded body's rounds
+for _i in range(5):                                                                        # 5 square pins through both
+    header_enc += Pos(EX - 2 * 2.54 + _i * 2.54, HDR_Y, PCB_Z - 1.5) * Box(0.64, 0.64, Z_S - (PCB_Z - 1.5) + 0.5, align=C)
 # main board: cut to the shell, notched round the stem boss and the screw bosses; the ICs on it (boost converter +
 # inductor, charger, MCU) are part of the assembly
 main_pcb = Pos(0, 0, PCB_Z) * Cylinder(R_PCB, PCB_T, align=C)
@@ -147,7 +148,7 @@ ICS = [((0.0, -40.0), (5.0, 5.0, 4.0)), ((8.0, -40.0), (3.0, 3.0, 1.0)), ((-10.0
        ((20.0, -40.0), (4.0, 4.0, 0.9))]                                  # inductor, boost IC, charger IC, MCU
 main_pcb = main_pcb.fuse(*[Pos(x, y, PCB_TOP) * Box(*sz, align=C) for (x, y), sz in ICS])
 main_pcb = through_holes(main_pcb, PCB_TOP, [*holders.values(), usb_c, jst_led, header_enc])
-enc_pcb = Pos(EX, EY, Z_S - PCB_T) * Box(22.0, 22.0, PCB_T, align=C)
+enc_pcb = Pos(EX, EY, Z_S - PCB_T) * extrude(RectangleRounded(22.0, 22.0, 1.5), PCB_T)   # routed outline, R1.5 corners
 enc_pcb = through_holes(enc_pcb, Z_S, [encoder, header_enc])
 nut_encoder = Pos(EX, EY, Z_TOP) * (extrude(RegularPolygon(5.77, 6), 2.0) - Cylinder(3.5, 2.0, align=C))   # M7 panel nut, 10 AF
 # knob: aluminium, knurled, counterbored over the bushing, D-bored onto the shaft (4.5 across the flat)
@@ -313,6 +314,16 @@ ELECTRICAL = {
               {"from": "battery", "to": "encoder", "gauge": "28AWG", "length_mm": 15},      # via the header
               {"from": "encoder", "to": "driver", "kind": "signal", "length_mm": 15}],
 }
+CHOICES = {"power": {"needs": ">= 2.5 h at the full 6 W, charged in place from USB-C, no mains lead on the desk",
+                     "pick": "2 x 18650 Li-ion (1S2P, 7.0 Ah) in Keystone 1042 holders, a 1-cell charger IC on the main board",
+                     "over": "a LiPo pouch (needs a protected pack and a cradle in the shell) or a mains adapter (a lead)"},
+           "light": {"needs": "6 W of warm white, even along a 240 mm bar, dimmable, cool enough to touch",
+                     "pick": "12 x 3030 LEDs in two strings on an aluminium-core board bonded to the finned extrusion",
+                     "over": "a COB strip (hot spot under the diffuser) or 5 mm LEDs (dim, uneven)"},
+           "control": {"needs": "one control for on / off and dimming, no exposed PCB, a knob that feels like a lamp's",
+                       "pick": "Alps EC11E encoder with push switch, panel-nutted, MCU PWM to the boost driver",
+                       "over": "a touch sensor (no feel, false triggers) or a potentiometer (no on / off without a switch)"}}
+HIDDEN_OK = ["cable_led"]                      # the service loop across the elbow shows, as on every articulated lamp
 BOARDS = {"encoder": {"allow": {"knob reach": ["knob", "nut_encoder"]}},
           "jst_led": {"allow": {"cable exit": ["cable_led"]}}}
 THERMAL = {"ambient_c": 35, "zones": [{"name": "base", "walls": ["base_shell", "base_plate"], "vent_mm2": 0}],
