@@ -43,7 +43,8 @@ for the idiom, never copy their numbers):
    in the app in front of the person, opening it if closed; plain `Design()` is headless and faster):
    - designed parts as SolidCraft features with history: `profile` / `revolve` / `loft` / `sweep`, `fuse` / `cut`,
      `fillet` / `safe_fillet`, `edge_break` (the harness's rule), `shell`, `mirror`, `pattern_circular`; the sizes that matter as
-     `param`s so the person can edit them in the app;
+     `param`s so the person can edit them in the app (and so an edit to one is set on the built design in seconds,
+     where an edit to a feature re-runs the script from that feature on);
    - every pcad helper as a `Design` method with pcad's arguments (`docs/solidcraft.md`, "The modelling
      helpers"): `spur_gear` / `ring_gear` / `rack` / `worm`, `pulley` / `timing_pulley` / `sprocket`, `cycloid_disc`,
      `enclosure` / `screw_boss` / `snap_hook` / `vent_slots`, `hole` / `counterbore` / `countersink` / `thread`,
@@ -56,9 +57,12 @@ for the idiom, never copy their numbers):
    - joints as parameters (`ABAD`, `HIP`, `KNEE` deg) driving `move` features, child first, about each joint's axis,
      and these pose moves LAST in the timeline, after every bought part and finished body: a parameter change
      recomputes every feature from the first it touches, so each MOTION pose costs the moves alone, not the design.
-2. `NAME_sc.py` is a normal harness program: `parts = scraft.parts(SC_DESIGN, **pose)`, dimensions from
-   `scraft.values(SC_DESIGN)`, and every declaration (MOTION, ACTUATORS, REQUIRE, CHOICES, ASSEMBLY, COLORS ...);
-   cables are routed here from the pose. Rounds: `agent_build NAME_sc.py out/`.
+2. `NAME_sc.py` is a normal harness program: `SC_DESIGN = scdesign.from_script(".../NAME_build.py")` (the design is
+   rebuilt in the round when the script changed, on its warm server, only the steps after the edit),
+   `parts = scraft.parts(SC_DESIGN, **pose)`, dimensions from `scraft.values(SC_DESIGN)`, and every declaration
+   (MOTION, ACTUATORS, REQUIRE, CHOICES, ASSEMBLY, COLORS ...); cables are routed here from the pose. Rounds:
+   `agent_build NAME_sc.py out/`: edit the build script, run the round; `out/look.png` shows the geometry seconds
+   in, before the checks finish.
 
 Never hand-write SolidCraft command lists for a whole design (a raw `generator.insert` / `solid.box` batch): that is
 what made plain boxes. The harness is the only judge: done is the full tier clean, never SolidCraft's own checks or

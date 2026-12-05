@@ -88,7 +88,10 @@ LID_SCREWS = [(e * x, 0.0) for e in (1, -1) for x in (86.0, 106.0)]     # into t
 # ---- geometry: every part but the cables is a body of the SolidCraft design, posed by its ABAD / HIP / KNEE ----------
 import os
 import scraft
-SC_DESIGN = os.path.join(os.path.dirname(scraft.__file__), "..", "cad_bench", "projects", "solidcraft", "quadruped_sts.sc")
+import scdesign
+_SC_DIR = os.path.join(os.path.dirname(scraft.__file__), "..", "cad_bench", "projects", "solidcraft")
+SC_DESIGN = scdesign.from_script(os.path.join(_SC_DIR, "quadruped_sts_build.py"),          # rebuilt when the script, or
+                                 inputs=[os.path.join(_SC_DIR, "..", "quadruped_sts.py")])   # the program it reads, changed
 parts = scraft.parts(SC_DESIGN, ABAD=f"{float(ABAD)} deg", HIP=f"{float(HIP)} deg", KNEE=f"{float(KNEE)} deg")
 BAT_XC = BAT_X0 + 53.0
 SW_Y = PCB_Y - 33.0 + 1.6

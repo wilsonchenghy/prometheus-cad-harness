@@ -22,7 +22,9 @@ ORIENT = 0.0                      # deg: 0 = portrait, 90 = landscape (the phone
 
 # ---- every dimension lives in the SolidCraft design (edit it there: the parts and these values follow) --------------
 import scraft
-SC_DESIGN = os.path.join(os.path.dirname(scraft.__file__), "..", "cad_bench", "projects", "solidcraft", "phone_stand.sc")
+import scdesign
+_SC_DIR = os.path.join(os.path.dirname(scraft.__file__), "..", "cad_bench", "projects", "solidcraft")
+SC_DESIGN = scdesign.from_script(os.path.join(_SC_DIR, "phone_stand_build.py"))   # rebuilt when the script changed
 V = scraft.values(SC_DESIGN, NOTCH=NOTCH, ORIENT=f"{float(ORIENT)} deg")
 ANGLES = [V["TILT0"] + k * V["TILT_STEP"] for k in range(4)]   # deg from the desk at notches 0..3 (55, 63, 71, 79)
 TILT = V["TILT"]
