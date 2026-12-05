@@ -30,6 +30,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Any, Optional
 
@@ -855,6 +856,34 @@ def values(design, user_only: bool = True, **params) -> dict:
     return {r["name"]: r["value"] for r in rows if not user_only or r.get("source") == "user"}
 
 
+def _port_open(port: int) -> bool:
+    import socket
+    with socket.socket() as s:
+        s.settimeout(0.5)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+def launch(design=None, port: int = int(os.environ.get("SOLIDCRAFT_PORT", 7878)), wait: float = 90) -> str:
+    """The SolidCraft app with its control port open, started if it is not (with ``design`` open): "127.0.0.1:PORT",
+    what Session(connect=...) takes. Live mode needs no command from the person."""
+    addr = f"127.0.0.1:{port}"
+    if _port_open(port):
+        return addr
+    app = Path(cli()).with_name("SolidCraft")
+    app = str(app) if app.exists() else (shutil.which("solidcraft") or shutil.which("SolidCraft"))
+    if not app:
+        raise SolidCraftError("the SolidCraft app was not found next to solidcraft-cli or on PATH")
+    args = [app, "--control", str(port), "--new-instance"] + ([str(Path(design).resolve())] if design else [])
+    subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+    t0 = time.time()
+    while time.time() - t0 < wait:
+        if _port_open(port):
+            return addr
+        time.sleep(0.5)
+    raise SolidCraftError(f"SolidCraft did not open its control port {port} within {wait:.0f} s")
+
+
 # ---- MCP client -----------------------------------------------------------------------------------------------------
 
 class Session:
@@ -869,9 +898,12 @@ class Session:
     def __init__(self, design=None, connect=False, allow: Optional[list] = None, timeout: float = 600,
                  param_check: str = "warn"):
         args = [cli(), "mcp", "--compact", "--param-check", param_check]
-        if connect:
-            if isinstance(connect, str):
-                args += ["--connect", connect]
+        if connect:                                # (the app started for them if it is not open: launch)
+            if not isinstance(connect, str):
+                was_open = _port_open(int(os.environ.get("SOLIDCRAFT_PORT", 7878)))
+                connect = launch(design)
+                design = design if was_open else None      # (a launched app opened it already)
+            args += ["--connect", connect]
         else:
             args += ["--headless"]
         if design is not None:

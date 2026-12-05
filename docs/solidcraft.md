@@ -31,6 +31,12 @@ parts = scraft.parts(SC_DESIGN, NOTCH=NOTCH)    # every body, posed by the same 
 or writes the design inline with `scdesign` (`box`, `cylinder`, `revolve`, `profile`, `fuse` / `cut`, `fillet`,
 `edge_break`, ...): `scdesign.build_once(design)` returns the `.sc` path, which the build hands back to open in the app.
 
+### Live or headless
+
+`scraft.Session(connect=True)` drives the SolidCraft window: it starts the app with its control port (and the
+design) if it is not open, so every edit shows as it happens and the person can edit alongside; a save re-checks in
+the viewer. `scraft.Session(design=...)` runs headless: faster, nothing on screen.
+
 ### For an AI client (MCP)
 
 SolidCraft's MCP server reads and writes only where it is allowed: give it the library and your work folder, or it
