@@ -94,7 +94,8 @@ def _key(design: Path, params: dict, extra: str = "") -> str:
     h.update(json.dumps({k: _expr(v) for k, v in sorted(params.items())}).encode())
     h.update(version().encode())
     h.update(extra.encode())
-    h.update(b"scraft-cache-3")                  # bump when what a cache entry holds changes (2: volumes.json)
+    h.update(b"scraft-cache-4")                  # bump when what a cache entry holds changes (2: volumes.json;
+                                                 #  4: an unsound body is loaded from its mesh, not kept as read)
     return h.hexdigest()[:24]
 
 
@@ -235,7 +236,8 @@ def _check_body(design, params, d: Path, name: str, shape, want):
         if not want:
             return shape
     got = shape.volume
-    if abs(got - want) <= 1e-4 * max(1.0, abs(want)):
+    sound = _sound(shape)
+    if abs(got - want) <= 1e-4 * max(1.0, abs(want)) and sound:
         return shape
     stl = d / (Path(name.replace("/", "_")).name + ".fallback.stl")
     e = _SESS.get(str(Path(design)))
@@ -257,10 +259,20 @@ def _check_body(design, params, d: Path, name: str, shape, want):
                                                                     # finely curved body loses a few %; one such
                                                                     # body stopped a whole quadruped's build at 1.03 %)
         WARNINGS.append({"body": name, "design": str(design), "step_volume": round(got, 3),
-                         "solidcraft_volume": round(want, 3), "loaded": "mesh", "mesh_volume": round(mesh.volume, 3)})
+                         "solidcraft_volume": round(want, 3), "loaded": "mesh", "mesh_volume": round(mesh.volume, 3),
+                         **({} if sound else {"why": "OCCT reads SolidCraft's STEP of it as an invalid solid"})})
         return mesh
+    if not sound:                                  # the right volume, unsound, and no mesh either: the build's
+        return shape                               # validity checks say so (never silently a wrong body)
     raise SolidCraftError(f"{design.name}: body {name!r} reads {got:.3f} mm3 from SolidCraft's STEP and "
                           f"{mesh.volume:.3f} from its mesh; SolidCraft measures {want:.3f}")
+
+
+def _sound(shape) -> bool:
+    try:
+        return bool(shape.is_valid)
+    except Exception:
+        return False
 
 
 UNIFY = os.environ.get("SCRAFT_UNIFY", "1") != "0"

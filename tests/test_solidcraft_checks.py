@@ -142,3 +142,36 @@ def test_the_viewer_builds_a_sc_design_with_its_checks(tmp_path):
         assert summ["ok"] and not summ.get("feedback") and summ.get("solidcraft")
     finally:
         b.close()
+
+
+def test_a_fresh_clone_without_the_sidecar_still_checks_bought_parts(tmp_path):
+    """the gallery ports' <design>.sc.parts/*.brep are not committed. Without them the bridge reads a bought part
+    from the Import feature's STEP kept in the .sc: a ball bearing OCCT cannot read back soundly is loaded from
+    SolidCraft's mesh instead of being handed over invalid (the cycloidal actuator's four bearings), and a placed board
+    gets its own-frame shape back from the stored one, so its placement (what the board checks read) is kept (the
+    dog's ESP32 and battery)."""
+    from boards import board, find_boards
+    from build123d import Pos, Rot
+    from pcad import ball_bearing
+    from scdesign import Design
+    path = tmp_path / "fresh.sc"
+    brg, esp = ball_bearing("623"), Pos(30, -10, 5) * Rot(0, 0, 30) * board("esp32_devkit")
+    with Design() as d:
+        d.param("A", "0 deg")
+        d.shape("brg", Pos(0, 0, 2) * brg)
+        d.shape("esp32", esp)
+        d.move(["brg", "esp32"], axis=(0, 0, 1), angle="A", origin=(0, 0, 0))
+        d.save(str(path))
+    side = scraft.sidecar(path)
+    assert (side / "brg.brep").exists() and (side / "esp32.own.brep").exists()
+    for f in side.glob("*.brep"):                      # as a clone has it
+        f.unlink()
+    scraft.WARNINGS.clear()
+    got = scraft.parts(str(path), A="20 deg")
+    assert got["brg"].is_valid and abs(got["brg"].volume - brg.volume) < 0.05 * brg.volume
+    assert [w["body"] for w in scraft.WARNINGS if w.get("loaded") == "mesh"] == ["brg"]
+    f = find_boards(list(got.items()))["esp32"]
+    assert f["placed_ok"] and got["esp32"].is_valid
+    want = Rot(0, 0, 20) * esp
+    assert (want - got["esp32"]).volume < 1e-6 and (got["esp32"] - want).volume < 1e-6
+    assert (side / "esp32.own.brep").exists()          # recovered beside the design for the next load
