@@ -481,6 +481,7 @@ def look(prog: str, out: str, ref: str = None, size: int = 420, views=("iso", "f
 
 
 _REACTIVE_LAST: dict = {}
+_T_WALL = [0.0]                                         # when this command started (a dead worker's round is logged too)
 
 
 def hexrgb(h):
@@ -856,6 +857,21 @@ def _warm_cli() -> int:
     except KeyboardInterrupt:
         p.kill()
         return 130
+    if p.returncode is not None and p.returncode < 0:    # the worker died (a kernel segfault, the memory guard): say
+        import signal as _signal                          # so as a verdict, and log the round, instead of silence
+        try:
+            name = _signal.Signals(-p.returncode).name
+        except ValueError:
+            name = str(-p.returncode)
+        summary = {"ok": False, "tier": "look" if "--look" in sys.argv else ("full" if "--full" in sys.argv else "quick"),
+                   "error": f"the build worker died ({name}) before it could report: a crash in the CAD kernel on one of "
+                            f"the parts (a sweep or blend it cannot mesh or cut), or the memory guard. Run the round with "
+                            f"STUDIO_WARM=0 to see which step, and simplify that part's geometry.",
+                   "feedback": [f"NOT CHECKED: the build worker died ({name}); no check ran to the end."]}
+        print(json.dumps(summary, indent=1))
+        logs = [a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--log=")]
+        if logs:
+            _log(logs[0], summary, _T_WALL[0], failed=True)
     return p.returncode
 
 
@@ -869,6 +885,7 @@ if __name__ == "__main__":
         _tier = "look" if "--look" in sys.argv else ("full" if "--full" in sys.argv else "quick")
         _os.environ.setdefault("STUDIO_WARM_SESSION", f"{_tier}:{Path(_a[0]).resolve()}")   # the next round of
         # this program (an agent's design loop) re-runs only the statements its edit touched (warm_runner sessions)
+    _T_WALL[0] = time.time()
     _rc = _warm_cli()                                   # the whole command in a warm worker (STUDIO_WARM=0: here)
     if _rc is not None:
         sys.exit(_rc)
