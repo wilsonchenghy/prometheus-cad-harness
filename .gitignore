@@ -8,3 +8,4 @@ out/
 *.mp4
 *.sc.parts/*.brep
 *.sc.bak
+.~*.sc.lock

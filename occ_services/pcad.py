@@ -2730,9 +2730,22 @@ def ak60_6(lead: bool = True) -> Part:
         from build123d import import_step
         path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "cad_bench", "briefs", "wato_lower_arm",
                             "kit", "HUM-ARM-FOREARM_AK60.step")
-        shape = import_step(path)
-        solid = shape.solids()[0] if hasattr(shape, "solids") and shape.solids() else shape
-        _OFFICIAL_CACHE["ak60"] = Pos(0, 0, -14.5) * solid               # boss face at STEP z = 14.5
+        if os.path.exists(path):
+            shape = import_step(path)
+            solid = shape.solids()[0] if hasattr(shape, "solids") and shape.solids() else shape
+            _OFFICIAL_CACHE["ak60"] = Pos(0, 0, -14.5) * solid           # boss face at STEP z = 14.5
+        else:                                    # (the vendor STEP is not in every clone: drawn from the same numbers)
+            a = AK60_6
+            body = revolve_profile([(0, a["rear"]), (a["driver_r"], a["rear"]), (a["driver_r"], a["can_rear"]),
+                                    (a["can_r"] - 1, a["can_rear"]), (a["can_r"], a["can_rear"] + 1),
+                                    (a["can_r"], a["front_face"] - 1), (a["can_r"] - 1, a["front_face"]),
+                                    (a["rotor_ring_r"], a["front_face"]), (a["rotor_ring_r"], -1.0),
+                                    (a["boss_r"], -1.0), (a["boss_r"], 0), (0, 0)])
+            for x, y in ak60_holes("output"):
+                body -= Pos(x, y, -a["out_depth"]) * Cylinder(1.25, a["out_depth"], align=C_MIN)
+            for x, y in ak60_holes("housing"):
+                body -= Pos(x, y, a["front_face"] - a["housing_depth"]) * Cylinder(1.25, a["housing_depth"], align=C_MIN)
+            _OFFICIAL_CACHE["ak60"] = body
     body = Pos(0, 0, 0) * _OFFICIAL_CACHE["ak60"]
     if lead:
         z, d, r0, r1 = AK60_6["lead"]

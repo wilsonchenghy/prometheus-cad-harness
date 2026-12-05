@@ -35,6 +35,17 @@ before calling it done; `studio_view design.sc out/` re-checks on every save). B
 library, installed as SolidCraft parts by `python -m cad_bench.sc_library build`: insert them by code (`SG90` with `SG90-HORN` as its own part so it turns,
 `NEMA17-40`, `BEARING-608`, `SHCS-M3X10`, `NUT-M3`; `sc_library list` names them all). `docs/solidcraft.md`.
 
+Live (the person watching in the app) or headless (faster, nothing on screen), from Python:
+
+```python
+import sys; sys.path.insert(0, "occ_services"); import scraft
+with scraft.Session(connect=True, design="out/design.sc") as s:   # live: opens SolidCraft if it is closed
+# with scraft.Session(design="out/design.sc") as s:               # headless
+    s.call("call_command", id="generator.insert", params={"generator": "prometheus-sg90", "code": "SG90"})
+    s.batch([{"command": "solid.box", "params": {"length": 40, "width": 30, "height": 4}}])
+    s.save("out/design.sc")
+```
+
 In this mode the harness is the only judge and the only parts source. Never call a design done on SolidCraft's own
 checks (`inspect_design`, `measure`) or its assistant: done is `agent_build design.sc out/ --full` with no blocking
 items. Never use SolidCraft's own parts (`parts.insert`) or a drawn box / cylinder for a bought part: the build blocks
