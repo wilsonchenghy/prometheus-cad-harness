@@ -799,10 +799,10 @@ def test_a_save_reloads_only_the_bodies_it_changed(tmp_path, monkeypatch):
     with scraft.Session(design=sc) as s:                   # the person's edit, saved over the file
         s.call("set_parameter", name="L", value="48 mm")
         s.save(str(sc))
-    hits = scraft.STATS["hash"] + scraft.STATS["brep"]
+    hits = scraft.STATS["same"] + scraft.STATS["hash"] + scraft.STATS["brep"]
     p2 = scraft.parts(sc)
     assert scraft.STATS["loaded"] == n_loaded + 1          # (the plate: read and checked again)
-    assert scraft.STATS["hash"] + scraft.STATS["brep"] == hits + 1    # (the post: from the cache)
+    assert scraft.STATS["same"] + scraft.STATS["hash"] + scraft.STATS["brep"] == hits + 1    # (the post: from the cache)
     assert abs(p2["plate"].volume - 48 * 20 * 4) < 1e-6 and abs(p2["post"].volume - p1["post"].volume) < 1e-9
     assert sorted(f.suffix for f in (tmp_path / "cache" / "bodies").iterdir()) == [".brep", ".brep", ".brep", ".npy", ".npy", ".npy"]
 

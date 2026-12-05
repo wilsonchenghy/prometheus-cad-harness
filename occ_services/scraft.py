@@ -544,12 +544,13 @@ def _load_body(design: Path, params: dict, d: Path, name: str, f: str, want):
 
 
 _BY_HASH: dict = {}                                # STEP content hash -> (vertices, the checked shape), this process
+BODIES = CACHE / "bodies"                          # the same across processes and designs, by content
 
 
 def _body_files(h: str):
     """where a body of this content is kept once merged and checked: <cache>/bodies/<hash>.brep (+ .pts.npy), one
     copy for every version of every design it appears in"""
-    d = _mk(CACHE / "bodies")
+    d = _mk(BODIES)
     return d / f"{h}.brep", d / f"{h}.pts.npy"
 
 
