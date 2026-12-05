@@ -669,9 +669,22 @@ def _heads(text: str) -> list:
 NUM = re.compile(r"-?\d+(?:\.\d+)?")
 
 
+PAIR = re.compile(r"'([^']+)' (hits|passes [^']* from) '([^']+)'")
+
+
+def _pair(t: str) -> str:
+    """a collision names its two parts in the order the parts came (two kernels can list them differently): the
+    same finding either way, so the pair is put in one order"""
+    def one(m):
+        x, y = sorted((m.group(1), m.group(3)))
+        return f"'{x}' {m.group(2)} '{y}'"
+    return PAIR.sub(one, t)
+
+
 def _close(a: str, b: str, rel: float = 0.01, abs_: float = 0.05) -> bool:
     """the same item: the same words, every number within 1 % (or 0.05): the two kernels mesh and measure a part a
     hair apart (a gear overlap of 23.46 against 23.48 mm3, a stress of 221.7 against 221.8 MPa)"""
+    a, b = _pair(a), _pair(b)
     if NUM.sub("#", a) != NUM.sub("#", b):
         return False
     for x, y in zip(NUM.findall(a), NUM.findall(b)):
