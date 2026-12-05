@@ -740,6 +740,12 @@ def check_feedback(res: Dict[str, Any], looks: bool = False) -> List[str]:
     # the looks measures (advisory by default) only when asked: check_plan.split asks (agent_build, the check matrix,
     # the viewer show them as advisory); the app's repair loops do not, so they never spend a repair turn on them
     # (blocks, so never left out with the looks: a box hides the real tab holes, cable exit and clearances)
+    off = res.get("off_library") or {}
+    if off:
+        problems.append(f"Not from the parts library: bought part(s) {', '.join(f'{n!r} ({w})' for n, w in list(off.items())[:8])}"
+                        f"{' ...' if len(off) > 8 else ''} in the SolidCraft design. Insert the real part by its code from "
+                        "the harness's library (`python -m cad_bench.sc_library list`: SG90, SHCS-M3X10, BEARING-608 ...), "
+                        "not SolidCraft's own parts or a drawn box / cylinder.")
     si = res.get("stand_ins") or []
     if si:
         problems.append(f"Stand-in: bought part(s) {', '.join(repr(r['part']) + ' ' + 'x'.join(f'{v:g}' for v in r['size']) for r in si[:6])} "

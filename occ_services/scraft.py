@@ -592,6 +592,33 @@ def paint(design, colors: Optional[dict] = None, bought=()) -> int:
     return sum(len(v) for v in by_colour.values())
 
 
+BOUGHT_WORDS = ("servo", "motor", "stepper", "nema", "screw", "bolt", "nut", "washer", "bearing", "insert", "shcs",
+                "bhcs", "sg90", "sts3215", "mgn", "esp32", "arduino", "rpi", "lipo", "battery")
+MADE_WORDS = ("retainer", "strap", "holder", "mount", "bracket", "housing", "seat", "cap", "cover", "plate", "boss",
+              "clamp", "cradle", "case", "frame", "pocket", "spacer", "guard")     # a part made for a bought one
+
+
+def off_library(design) -> dict:
+    """{body: why} for bought-looking bodies (a servo, a screw, a bearing...) that did not come from the harness's
+    parts library (prometheus-* generators, or the harness's own imports): drawn as boxes / cylinders in SolidCraft, or
+    imported from elsewhere. In SolidCraft + Prometheus mode the bought parts are the harness's, by code."""
+    import re as _re
+    ok, out = set(), {}
+    for f in document(design).get("features") or []:
+        if not isinstance(f, dict):
+            continue
+        src = str(f.get("file") or "")
+        mine = f.get("type") == "import" and src.startswith(("prometheus-", "scd"))
+        for n in f.get("body_names") or []:
+            if mine:
+                ok.add(n)
+                continue
+            ws = _re.split(r"[^a-z0-9]+", n.lower())
+            if any(w.startswith(BOUGHT_WORDS) for w in ws) and not any(w.startswith(MADE_WORDS) for w in ws):
+                out[n] = f"imported from {src}" if src else f"drawn with a '{f.get('type')}' feature"
+    return {n: w for n, w in out.items() if n not in ok}
+
+
 def part_meta(design) -> dict:
     """{part: {"label", "color"}} of the parts scdesign.shape() inserted (<design>.parts/meta.json)"""
     f = sidecar(design) / "meta.json"

@@ -1581,6 +1581,9 @@ def run_job(job: dict) -> dict:
                         result.setdefault("check_errors", []).append({"check": "solidcraft_paint", "error": str(_e)[:300]})
                 _rows.append({"design": os.path.basename(_f), "file": f"solidcraft/{os.path.basename(_f)}",
                               "source": _f})
+                _off = _sc.off_library(_f)           # SolidCraft + Prometheus: the bought parts are the harness's
+                if _off:
+                    result.setdefault("off_library", {}).update(_off)
             if _rows:
                 result["solidcraft"] = _rows
         except Exception as _e:
