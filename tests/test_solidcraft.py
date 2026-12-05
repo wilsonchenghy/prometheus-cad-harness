@@ -587,6 +587,15 @@ def test_a_catalogue_part_packaged_for_solidcraft_inserts_by_its_code_in_its_col
         assert abs(b["bbox"]["max"][0] - b["bbox"]["min"][0] - 22.0) < 0.01         # a 608: 22 mm outside
 
 
+def test_the_screw_library_is_packaged_for_solidcraft(tmp_path):
+    from cad_bench import sc_library
+    pkg = sc_library.build("shcs_m3x10", tmp_path, sc_library.catalogue())
+    with scraft.Session() as s:
+        s.call("call_command", id="generator.insert", params={"generator": str(pkg), "code": "SHCS-M3X10"})
+        bb = s.call("inspect_design")["bodies"][0]["bbox"]
+        assert abs(bb["max"][2] - bb["min"][2] - 13.0) < 0.01                       # 10 mm shank + 3 mm head
+
+
 def test_paint_colours_every_body_but_the_probes(tmp_path):
     import shutil
     sc = tmp_path / "phone_stand.sc"
