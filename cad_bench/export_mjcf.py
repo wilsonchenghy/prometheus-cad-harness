@@ -112,9 +112,28 @@ def _wheel_torque(j, ns, acts) -> float:
                 return sp["kt"] * min(sp["A_peak"], float(w.get("driver_A", 1e9)))
             except Exception:
                 pass
-    jn = j["part"] if isinstance(j["part"], str) else j["part"][0]
-    a = acts.get(jn) or next((v for v in acts.values() if isinstance(v, dict) and jn in (v.get("joints") or [])), {})
+    a = actuator_for(j, acts)
     return float(a.get("stall_Nm", 1.0)) * float(a.get("ratio", 1.0))
+
+
+def actuator_for(j: dict, acts: dict) -> dict:
+    """the ACTUATORS entry that drives a joint: under the joint's name or its part, one listing it in "joints" or
+    naming it as its "stance_joint", or the MOTION parameter the joint's name starts with (ABAD drives abad_fl,
+    abad_fr ... on a legged robot whose four legs share one parameter per joint)"""
+    part = j["part"] if isinstance(j["part"], str) else j["part"][0]
+    keys = [str(k) for k in (j.get("name"), part) if k]
+    for k in keys:
+        if isinstance(acts.get(k), dict):
+            return acts[k]
+    for k in keys:
+        for v in acts.values():
+            if isinstance(v, dict) and (k in (v.get("joints") or []) or v.get("stance_joint") == k):
+                return v
+    for k in keys:
+        for name, v in acts.items():
+            if isinstance(v, dict) and k.lower().startswith(str(name).lower() + "_"):
+                return v
+    return {}
 
 
 def export(prog: str, out: Path, free: bool = False, kp: float = 20.0, force: float = 1.0,
@@ -248,7 +267,7 @@ def export(prog: str, out: Path, free: bool = False, kp: float = 20.0, force: fl
     for j, _ in js:
         jn = j["part"] if isinstance(j["part"], str) else j["part"][0]
         lo, hi = [math.radians(float(x)) for x in (j.get("range") or (-180, 180))]
-        a = acts.get(jn) or next((v for v in acts.values() if isinstance(v, dict) and jn in (v.get("joints") or [])), {})
+        a = actuator_for(j, acts)
         f = float(a.get("stall_Nm", force)) * float(a.get("ratio", 1.0))     # a reduction after the motor (a belt)
         if _continuous(j, ns):                                   # a wheel: torque control
             t = _wheel_torque(j, ns, acts)

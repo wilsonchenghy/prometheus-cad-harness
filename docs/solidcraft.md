@@ -104,12 +104,60 @@ refuses to insert the parts and to save.
 solidcraft-cli mcp --allow-path "$HOME/Library/Application Support/SolidCraft/generators" --allow-path "$PWD"
 ```
 
+## Every output, from a SolidCraft design too
+
+A SolidCraft-mode program is a harness program whose ``parts`` come from an ``.sc`` file, so everything plain
+Prometheus makes of a design comes out of it by the same commands, from the same declarations. One command makes
+them all and says which came out (``out/outputs.json``, a table on stdout; exit 0 when every output that applies
+to the program came out):
+
+```bash
+python -m cad_bench.outputs cad_bench/projects/solidcraft/quadruped_sts_sc.py out/      # [--full] [--only a,b] [--skip c]
+```
+
+| Output | Command on its own | What a SolidCraft design gives |
+|---|---|---|
+| A round: STEP / STL / GLB of the model and every part, `render.png`, `views.png`, `views_color.png`, `closeups.png`, `exploded.png`, `schematic.png` (ELECTRICAL) | `python -m cad_bench.agent_build NAME_sc.py out/` | the same files, the same checks; the `.sc` is copied beside the build (`solidcraft` in the summary) |
+| Drawing set: part sheets with sections and callouts, assembly sheets with balloons and a parts list, `drawings.pdf` | `python -m cad_bench.drawing_set NAME_sc.py out/drawings` | the same sheets: the bodies carry the design's names, the program's MATERIALS and ASSEMBLY |
+| Fab pack: `print/*.stl`, `cut/*.dxf`, `make/*.step`, `assembly.step.xz`, `bom.csv` | `python -m cad_bench.fab_pack NAME_sc.py out/fab` | the same pack |
+| Studio still, turntable, exploded view (Mitsuba) | `python -m cad_bench.pbr_render NAME_sc.py out.png [--orbit 48] [--explode 1]` | the same renders: `--set ABAD=15` poses the design through its parameter, as it poses a build123d program |
+| Assembly animation from ASSEMBLY | `python -m occ_services.assembly_anim NAME_sc.py out.gif` | the same |
+| Motion animation from MOTION | `python -m cad_bench.motion_anim NAME_sc.py out.gif` | the same; every frame is a pose of the design through the open session (0.3 s a pose) |
+| MuJoCo model from JOINTS, loaded and stepped | `python -m cad_bench.export_mjcf NAME_sc.py out/mjcf --check` | the same body tree, masses and actuators |
+| URDF from JOINTS (ROS, Isaac, PyBullet, Drake; MuJoCo reads it too), loaded and stepped | `python -m cad_bench.export_urdf NAME_sc.py out/urdf --check` | the same |
+
+The URDF export (`cad_bench/export_urdf.py`) is the MJCF export's companion: the JOINTS tree as links, every
+link's frame at its joint's axis point, limits from the ranges, effort and velocity from ACTUATORS, inertia from the
+harness's masses, one visual and one collision mesh per part (cables visual only), a `<mujoco>` extension so MuJoCo
+loads it as written.
+
+Checked on the gallery's four SolidCraft designs (phone stand, glass bottle, cycloidal actuator, robot dog): every
+output that applies came out of each, the same as from the build123d programs. What stood in the way, now fixed:
+
+- **The review renders without numba.** The drawing's hole test fell back to trimesh's `contains()`: on the robot
+  dog (487k triangles) a round's renders took 9 minutes and 8 GB, and a 16 GB machine killed the round, plain or
+  SolidCraft alike. The fallback is now a numpy ray parity (half a second, 0.5 GB); with numba (in
+  `requirements.txt`) the renders take 25 s.
+- **Bought parts read every process.** Each bought part's STEP inside the `.sc` was parsed in every new process
+  (5.4 s for the robot dog, every round's worker); it is now kept as BREP under the cache by its content.
+- **A new pose's parameter values.** `scraft.values(...)` opened a fresh CLI at every new pose (5 s) while
+  `scraft.parts` posed the open session in 0.2 s; both now share the process's session.
+
+Warm quick rounds after these (the second round of the same design), on a 4-core Linux container:
+
+| Design | Plain Prometheus | SolidCraft + Prometheus |
+|---|---|---|
+| phone stand | 8 s | 10 s |
+| robot dog (68 parts) | 33 s | 34 s |
+
 ## The pieces
 
 | File | What it does |
 |---|---|
 | `occ_services/scraft.py` | The bridge: bodies as harness parts, parameters, a live `Session` with the open app (`connect="127.0.0.1:7878"`), diffs between saves |
 | `occ_services/scdesign.py` | Writing SolidCraft designs from Python |
+| `cad_bench/outputs.py` | Every output of a design in one command, with a table of what came out |
+| `cad_bench/export_urdf.py` | URDF from JOINTS (the MJCF export's companion) |
 | `cad_bench/sc_compare.py` | A harness program against a SolidCraft design, part by part |
 | `cad_bench/sc_kernel_bench.py` | OCCT against SolidCraft's kernel on the harness's own parts |
 | `cad_bench/sc_app.py` | The desktop app on a machine with no screen (a cloud container) |
