@@ -762,8 +762,7 @@ class Design(Library):
                 M = np.eye(4)
                 M[:3, :3], M[:3, 3] = R, t
                 self.run("solid.move", bodies=[f"{name}#probe"], matrix=[float(x) for x in M[:3, :].ravel()])
-        if src in self.meta:
-            self.meta[name] = dict(self.meta[src])
+        self.meta[name] = {**self.meta.get(src, {}), "copy_of": src}   # (scraft finds its exact shape by the source's)
         if src in self.own:
             self.own[name] = self.own[src]
         if probe and src_shape is not None:             # the exact geometry the probe places: the source's, as inserted
