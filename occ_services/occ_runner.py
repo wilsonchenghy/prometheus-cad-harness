@@ -1753,8 +1753,18 @@ def run_job(job: dict) -> dict:
                             _fh.write(_key)
                     except Exception as _e:          # an uncoloured copy is still the design
                         result.setdefault("check_errors", []).append({"check": "solidcraft_paint", "error": str(_e)[:300]})
-                _rows.append({"design": os.path.basename(_f), "file": f"solidcraft/{os.path.basename(_f)}",
-                              "source": _f})
+                _row = {"design": os.path.basename(_f), "file": f"solidcraft/{os.path.basename(_f)}", "source": _f}
+                _mesh = sorted({str(w.get("body")) for w in getattr(_sc, "WARNINGS", []) or []
+                                if w.get("design") == _f and w.get("loaded") == "mesh"})
+                if _mesh:                            # bodies read from SolidCraft's tessellation (planar faces only)
+                    _row["mesh_loaded"] = _mesh
+                _rows.append(_row)
+                try:                                 # scdesign.edge_break's fallbacks (edges SolidCraft would not round
+                    _fr = _sc.fillet_rows(_f)        #  at the asked size): the rounding check reads them as it reads
+                except Exception:                    #  pcad.edge_break's (FILLET_LOG) for a build123d program
+                    _fr = []
+                if _fr:
+                    result["fillet_report"] = (list(result.get("fillet_report") or []) + _fr)[:200]
                 _off = _sc.off_library(_f)           # SolidCraft + Prometheus: the bought parts are the harness's
                 if _off and isinstance(ns.get("PURCHASED"), (list, tuple, set)):   # the program says what is bought: a
                     _bt = {str(x) for x in ns["PURCHASED"]}                        # designed part named after what it

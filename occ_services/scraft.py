@@ -694,6 +694,34 @@ def _rgb(h: str):
     return tuple(int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
 
 
+def build_notes(design) -> list:
+    """what scdesign did not get out of SolidCraft as asked when it wrote the design (<design>.parts/notes.json): an
+    edge_break that left edges sharp ({"body", "asked", "edges", "applied", "left_sharp"}), a boolean fallback, a part
+    SolidCraft could not import. The build reads the edge-break rows into its fillet_report (the "rounding" check), as
+    pcad.edge_break's fallbacks are read for a build123d program."""
+    f = sidecar(design) / "notes.json"
+    try:
+        out = json.loads(f.read_text()) if f.exists() else []
+    except Exception:
+        return []
+    return out if isinstance(out, list) else []
+
+
+def fillet_rows(design) -> list:
+    """build_notes(design)'s edge-break fallbacks as fillet_report rows (pcad.FILLET_LOG's shape, note "edge_break":
+    measured by the looks check, never a blocking rounding failure, as for pcad.edge_break)"""
+    rows = []
+    for n in build_notes(design):
+        if not isinstance(n, dict) or "left_sharp" not in n:
+            continue
+        edges, applied = int(n.get("edges") or 0), int(n.get("applied") or 0)
+        rows.append({"asked": n.get("asked"), "got": n.get("asked") if applied else 0.0, "edges": edges, "applied": applied,
+                     "done_frac": round(applied / edges, 3) if edges else 0.0,
+                     "note": f"edge_break (SolidCraft body {n.get('body')!r}: {int(n.get('left_sharp') or 0)} edge(s) left sharp)",
+                     "part": n.get("body")})
+    return rows
+
+
 def part_meta(design) -> dict:
     """{part: {"label", "color"}} of the parts scdesign.shape() inserted (<design>.parts/meta.json)"""
     f = sidecar_file(design, "meta.json")
