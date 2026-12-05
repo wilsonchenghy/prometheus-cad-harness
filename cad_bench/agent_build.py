@@ -364,6 +364,9 @@ def look(prog: str, out: str, ref: str = None, size: int = 420, views=("iso", "f
     import os
     import numpy as np
     from PIL import Image
+    if str(prog).endswith(".sc"):                       # a bare SolidCraft design (as main)
+        from cad_bench.studio_view import _sc_program
+        prog = _sc_program(prog)
     out_p = Path(out)
     out_p.mkdir(parents=True, exist_ok=True)
     t0 = time.time()

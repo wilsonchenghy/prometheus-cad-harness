@@ -17,6 +17,11 @@ design loop) step by step. `occ_services/ai_prompts_v2.py` documents every decla
 the look in seconds; `--full` before calling it done). Fix every blocking item, or explain in `CHECKS` why it does not
 apply.
 
+Run every round in the foreground and wait for it: a big assembly's round takes 10-20 min, so give the command a long
+timeout. Never end your turn while a round runs in the background: run unattended, that ends the whole run with the
+design unchecked. Look at `look.png` (`--look`, a minute) every few rounds and fix what an engineer would see first:
+plain boxes, raw edges, bought parts missing or hidden.
+
 ## With the person watching
 
 1. `python -m cad_bench.studio_view prog.py out/` opens the viewer, which rebuilds on every save. Open it in their

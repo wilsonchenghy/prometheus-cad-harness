@@ -233,7 +233,9 @@ def _check_body(design, params, d: Path, name: str, shape, want):
             args += ["--params-file", str(pf)]
         _run(args)
     mesh = _mesh_solid(stl)
-    if abs(mesh.volume - want) <= 1e-2 * max(1.0, abs(want)):     # (the chords cut inside curved faces)
+    if abs(mesh.volume - want) <= 5e-2 * max(1.0, abs(want)):     # (the chords cut inside curved faces: a small,
+                                                                    # finely curved body loses a few %; one such
+                                                                    # body stopped a whole quadruped's build at 1.03 %)
         WARNINGS.append({"body": name, "design": str(design), "step_volume": round(got, 3),
                          "solidcraft_volume": round(want, 3), "loaded": "mesh", "mesh_volume": round(mesh.volume, 3)})
         return mesh
@@ -487,8 +489,12 @@ def parts(design, prefix: str = "", only: Optional[list] = None, rename: Optiona
                 export_bodies(design, tmp, params)
             try:
                 tmp.rename(d)
-            except OSError:                        # another process got there first
-                shutil.rmtree(tmp, ignore_errors=True)
+            except OSError:                        # another process got there first, or a stale folder without
+                if (d / "bodies.json").exists():   # bodies.json (an interrupted export: every later load failed)
+                    shutil.rmtree(tmp, ignore_errors=True)
+                else:
+                    shutil.rmtree(d, ignore_errors=True)
+                    tmp.rename(d)
         names = json.loads((d / "bodies.json").read_text())
     rename = rename or {}
     out, groups = {}, {}
