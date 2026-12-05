@@ -114,6 +114,7 @@
   ]
  },
  "motor_2": {
+  "copy_of": "motor_1",
   "location": [
    [
     -0.7071067811865475,
@@ -136,6 +137,7 @@
   ]
  },
  "motor_3": {
+  "copy_of": "motor_1",
   "location": [
    [
     -0.7071067811865475,
@@ -158,6 +160,7 @@
   ]
  },
  "motor_4": {
+  "copy_of": "motor_1",
   "location": [
    [
     -0.7071067811865475,
@@ -178,6 +181,24 @@
     0.0
    ]
   ]
+ },
+ "nut_prop_2": {
+  "copy_of": "nut_prop_1"
+ },
+ "nut_prop_3": {
+  "copy_of": "nut_prop_1"
+ },
+ "nut_prop_4": {
+  "copy_of": "nut_prop_1"
+ },
+ "nut_stack_2": {
+  "copy_of": "nut_stack_1"
+ },
+ "nut_stack_3": {
+  "copy_of": "nut_stack_1"
+ },
+ "nut_stack_4": {
+  "copy_of": "nut_stack_1"
  },
  "prop_1": {
   "location": [
@@ -224,6 +245,7 @@
   ]
  },
  "prop_3": {
+  "copy_of": "prop_2",
   "location": [
    [
     0.5000000000000001,
@@ -246,6 +268,7 @@
   ]
  },
  "prop_4": {
+  "copy_of": "prop_1",
   "location": [
    [
     0.8660254037844387,
@@ -290,6 +313,7 @@
   ]
  },
  "screw_camera_right": {
+  "copy_of": "screw_camera_left",
   "location": [
    [
     1.0,
@@ -334,6 +358,7 @@
   ]
  },
  "screw_motor_1_2": {
+  "copy_of": "screw_motor_1_1",
   "location": [
    [
     1.0,
@@ -356,6 +381,7 @@
   ]
  },
  "screw_motor_1_3": {
+  "copy_of": "screw_motor_1_1",
   "location": [
    [
     1.0,
@@ -378,6 +404,7 @@
   ]
  },
  "screw_motor_1_4": {
+  "copy_of": "screw_motor_1_1",
   "location": [
    [
     1.0,
@@ -400,6 +427,7 @@
   ]
  },
  "screw_motor_2_1": {
+  "copy_of": "screw_motor_1_1",
   "location": [
    [
     1.0,
@@ -422,6 +450,7 @@
   ]
  },
  "screw_motor_2_2": {
+  "copy_of": "screw_motor_1_1",
   "location": [
    [
     1.0,
@@ -444,6 +473,7 @@
   ]
  },
  "screw_motor_2_3": {
+  "copy_of": "screw_motor_1_1",
   "location": [
    [
     1.0,
@@ -466,6 +496,7 @@
   ]
  },
  "screw_motor_2_4": {
+  "copy_of": "screw_motor_1_1",
   "location": [
    [
     1.0,
@@ -488,6 +519,7 @@
   ]
  },
  "screw_motor_3_1": {
+  "copy_of": "screw_motor_1_1",
   "location": [
    [
     1.0,
@@ -510,6 +542,7 @@
   ]
  },
  "screw_motor_3_2": {
+  "copy_of": "screw_motor_1_1",
   "location": [
    [
     1.0,
@@ -532,6 +565,7 @@
   ]
  },
  "screw_motor_3_3": {
+  "copy_of": "screw_motor_1_1",
   "location": [
    [
     1.0,
@@ -554,6 +588,7 @@
   ]
  },
  "screw_motor_3_4": {
+  "copy_of": "screw_motor_1_1",
   "location": [
    [
     1.0,
@@ -576,6 +611,7 @@
   ]
  },
  "screw_motor_4_1": {
+  "copy_of": "screw_motor_1_1",
   "location": [
    [
     1.0,
@@ -598,6 +634,7 @@
   ]
  },
  "screw_motor_4_2": {
+  "copy_of": "screw_motor_1_1",
   "location": [
    [
     1.0,
@@ -620,6 +657,7 @@
   ]
  },
  "screw_motor_4_3": {
+  "copy_of": "screw_motor_1_1",
   "location": [
    [
     1.0,
@@ -642,6 +680,7 @@
   ]
  },
  "screw_motor_4_4": {
+  "copy_of": "screw_motor_1_1",
   "location": [
    [
     1.0,
@@ -686,6 +725,7 @@
   ]
  },
  "screw_stack_2": {
+  "copy_of": "screw_stack_1",
   "location": [
    [
     1.0,
@@ -708,6 +748,7 @@
   ]
  },
  "screw_stack_3": {
+  "copy_of": "screw_stack_1",
   "location": [
    [
     1.0,
@@ -730,6 +771,7 @@
   ]
  },
  "screw_stack_4": {
+  "copy_of": "screw_stack_1",
   "location": [
    [
     1.0,
@@ -774,6 +816,7 @@
   ]
  },
  "screw_standoff_bottom_2": {
+  "copy_of": "screw_standoff_bottom_1",
   "location": [
    [
     1.0,
@@ -796,6 +839,7 @@
   ]
  },
  "screw_standoff_bottom_3": {
+  "copy_of": "screw_standoff_bottom_1",
   "location": [
    [
     1.0,
@@ -818,6 +862,7 @@
   ]
  },
  "screw_standoff_bottom_4": {
+  "copy_of": "screw_standoff_bottom_1",
   "location": [
    [
     1.0,
@@ -838,5 +883,14 @@
     0.0
    ]
   ]
+ },
+ "screw_standoff_top_2": {
+  "copy_of": "screw_standoff_top_1"
+ },
+ "screw_standoff_top_3": {
+  "copy_of": "screw_standoff_top_1"
+ },
+ "screw_standoff_top_4": {
+  "copy_of": "screw_standoff_top_1"
  }
 }

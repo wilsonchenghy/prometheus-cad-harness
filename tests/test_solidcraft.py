@@ -680,3 +680,34 @@ def test_safe_fillet_keeps_the_full_radius_where_the_faces_allow_it():
         assert rec["applied"] == 2 and rec["got"] < 6.0
         assert d.notes and d.notes[-1]["asked"] == 6.0
         assert d.body_shape(p).volume > v0           # both junctions rounded (material added at a concave edge)
+
+
+def test_a_fresh_clone_without_the_brep_caches_places_boards_and_twins_exact(tmp_path, monkeypatch):
+    """<design>.parts/*.brep are caches, not committed: without them a placed board (Pos(...) * board(...)) is
+    rebuilt from the design's own STEP through its stored placement, so the board checks still find it placed, and a
+    repeated part (scdesign.shape's twin) finds its exact shape by its source's"""
+    import shutil
+    from pathlib import Path
+    from boards import board, find_boards
+    from pcad import hex_nut
+    path = tmp_path / "boards.sc"
+    with Design() as d:
+        d.shape("cam", bd.Location(bd.Plane(origin=(0, 0, 0), x_dir=(0, 0, 1), z_dir=(1, 0, 0))) * bd.Pos(-9.5, -9.5, -7.5)
+                * board("fpv_cam_19"))
+        d.move("cam", axis=(0, -1, 0), angle="30 deg", origin=(0, 0, 0), translate=(50.0, 0.0, 20.0))
+        d.shape("pack", bd.Pos(-37.5, -17.5, 0) * board("lipo_4s_1500"))
+        d.move("pack", translate=(-10.0, 0.0, 38.0))
+        d.shape("nut_1", hex_nut("M5"))
+        d.shape("nut_2", bd.Pos(30, 0, 0) * hex_nut("M5"))
+        d.save(str(path))
+    for f in scraft.sidecar(path).glob("*.brep"):
+        f.unlink()
+    monkeypatch.setattr(scraft, "CACHE", Path(tmp_path / "cache"))
+    scraft._BLOBS.clear()
+    scraft._REF.clear()
+    got = scraft.parts(path)
+    placed = find_boards(list(got.items()))
+    assert placed["cam"]["placed_ok"] and placed["pack"]["placed_ok"], placed
+    ref = bd.Pos(30, 0, 0) * hex_nut("M5")
+    assert (got["nut_2"] - ref).volume < 1e-3 and (ref - got["nut_2"]).volume < 1e-3
+    shutil.rmtree(tmp_path / "cache", ignore_errors=True)
