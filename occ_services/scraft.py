@@ -198,6 +198,23 @@ def _mesh_solid(stl_path):
     return out
 
 
+_VOLS: dict = {}
+
+
+def _volumes(design, params) -> dict:
+    """{body: volume mm3} of the design at ``params``, measured once (through the open session when there is one)"""
+    design = Path(design)
+    k = (str(design), design.stat().st_mtime_ns, json.dumps(params, sort_keys=True, default=str), os.getpid())
+    if k not in _VOLS:
+        e = _SESS.get(str(design))
+        if SESSION and e is not None and e["pid"] == os.getpid():       # (_session_export left it at these params)
+            rows = e["s"].call("inspect_design", measure=True, sketches=False).get("bodies") or []
+            _VOLS[k] = {b.get("name"): b.get("volume_mm3") for b in rows}
+        else:
+            _VOLS[k] = {b.get("name"): b.get("volume_mm3") for b in evaluate(design, **params).get("bodies") or []}
+    return _VOLS[k]
+
+
 def _check_body(design, params, d: Path, name: str, shape, want):
     """``shape`` as loaded from SolidCraft's STEP against SolidCraft's own volume for the body. OCCT can read a STEP
     shape back unsoundly (pcad's ball bearing, balls trimmed into the races: invalid and 1.6-10 % too big, from
@@ -211,9 +228,8 @@ def _check_body(design, params, d: Path, name: str, shape, want):
             sound = False
         if sound:
             return shape
-        try:                                       # (session exports carry no volumes: measure this body alone)
-            m = evaluate(design, **params)
-            want = next((b.get("volume_mm3") for b in m.get("bodies") or [] if b.get("name") == name), None)
+        try:                                       # (session exports carry no volumes: all bodies measured once)
+            want = _volumes(design, params).get(name)
         except SolidCraftError:
             want = None
         if not want:
@@ -222,6 +238,10 @@ def _check_body(design, params, d: Path, name: str, shape, want):
     if abs(got - want) <= 1e-4 * max(1.0, abs(want)):
         return shape
     stl = d / (Path(name.replace("/", "_")).name + ".fallback.stl")
+    e = _SESS.get(str(Path(design)))
+    if not stl.exists() and SESSION and e is not None and e["pid"] == os.getpid():   # the open session: no new
+        e["s"].batch([{"command": "file.export", "params": {                       # process, no recompute (10 s
+            "path": str(stl), "format": "stl", "bodies": [name], "chord": MESH_CHORD}}])    # a body before)
     if not stl.exists():
         script = d / "fallback.json"
         script.write_text(json.dumps({"commands": [{"command": "file.export", "params": {
