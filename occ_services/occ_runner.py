@@ -1562,10 +1562,23 @@ def run_job(job: dict) -> dict:
             for _f in list(_sc.LOADED):
                 if not os.path.exists(_f):
                     continue
-                _sh.copyfile(_f, os.path.join(_dst, os.path.basename(_f)))
+                _copy = os.path.join(_dst, os.path.basename(_f))
                 _side = _f + ".parts"
                 if os.path.isdir(_side):
                     _sh.copytree(_side, os.path.join(_dst, os.path.basename(_side)), dirs_exist_ok=True)
+                import hashlib as _hl                # in the viewer's colours (the program's COLORS), so it opens
+                from render_mesh import parse_colors as _pc   # coloured in SolidCraft; painted once per design + scheme
+                _cols = _pc(ns.get("COLORS") or {})
+                _key = _hl.sha1(open(_f, "rb").read() + json.dumps(sorted(_cols.items())).encode()).hexdigest()
+                _stamp = _copy + ".painted"
+                if not (os.path.exists(_copy) and os.path.exists(_stamp) and open(_stamp).read() == _key):
+                    _sh.copyfile(_f, _copy)
+                    try:
+                        _sc.paint(_copy, _cols, ns.get("PURCHASED") or ())
+                        with open(_stamp, "w") as _fh:
+                            _fh.write(_key)
+                    except Exception as _e:          # an uncoloured copy is still the design
+                        result.setdefault("check_errors", []).append({"check": "solidcraft_paint", "error": str(_e)[:300]})
                 _rows.append({"design": os.path.basename(_f), "file": f"solidcraft/{os.path.basename(_f)}",
                               "source": _f})
             if _rows:

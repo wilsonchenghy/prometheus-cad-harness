@@ -561,6 +561,37 @@ def parts(design, prefix: str = "", only: Optional[list] = None, rename: Optiona
     return out
 
 
+def paint(design, colors: Optional[dict] = None, bought=()) -> int:
+    """Give every body of a design the colour the harness's viewer shows it in, saved into the design (so it opens
+    coloured in SolidCraft): the program's COLORS ({part: (r, g, b)}), a bought part's own colour (scdesign.shape's
+    meta), bought parts dark, the rest the renderer's palette in turn. Bodies "name#k" take name's colour; probes are
+    left alone. Returns the number of bodies painted."""
+    from render_mesh import PALETTE, PURCHASED_RGB
+    colors, meta, bought = dict(colors or {}), part_meta(design), set(bought)
+    hexc = lambda c: "#%02x%02x%02x" % tuple(int(round(float(v) * (255 if max(c) <= 1 else 1))) for v in tuple(c)[:3])
+    with Session(design=str(design)) as s:
+        by_colour: dict = {}
+        k = 0
+        for b in s.call("inspect_design")["bodies"]:
+            name = b["name"]
+            if name.endswith("#probe"):
+                continue
+            part = name.split("#")[0]
+            if part in colors:
+                c = colors[part]
+            elif (meta.get(part) or {}).get("color"):
+                c = meta[part]["color"]
+            elif part in bought or any(w in part.lower() for w in ("servo", "motor", "bearing", "screw", "nut")):
+                c = PURCHASED_RGB
+            else:
+                c, k = PALETTE[k % len(PALETTE)], k + 1
+            by_colour.setdefault(hexc(c), []).append(name)
+        for col, bodies in by_colour.items():
+            s.call("call_command", id="appearance.assign", params={"bodies": bodies, "color": col})
+        s.save(str(design))
+    return sum(len(v) for v in by_colour.values())
+
+
 def part_meta(design) -> dict:
     """{part: {"label", "color"}} of the parts scdesign.shape() inserted (<design>.parts/meta.json)"""
     f = sidecar(design) / "meta.json"
