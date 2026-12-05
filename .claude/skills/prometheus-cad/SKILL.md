@@ -32,7 +32,7 @@ apply.
 Edit the design with SolidCraft's own tools and save; check it with the harness:
 `SOLIDCRAFT_CLI=<SolidCraft.app>/Contents/MacOS/solidcraft-cli python -m cad_bench.agent_build design.sc out/` (`--full`
 before calling it done; `studio_view design.sc out/` re-checks on every save). Bought parts come from the harness's
-library, installed as SolidCraft parts by `python -m cad_bench.sc_library build`: insert them by code (`SG90`,
+library, installed as SolidCraft parts by `python -m cad_bench.sc_library build`: insert them by code (`SG90` with `SG90-HORN` as its own part so it turns,
 `NEMA17-40`, `BEARING-608`, `SHCS-M3X10`, `NUT-M3`; `sc_library list` names them all). `docs/solidcraft.md`.
 
 ## Rules
