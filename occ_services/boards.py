@@ -1272,7 +1272,10 @@ def _mount(row, name, c, loc, others):
     slab = _boxsolid((0, 0, zs - 0.6), (L, W, zs - 0.05)).moved(loc)
     sides = [_boxsolid((-0.6, 0, 0), (-0.05, W, T)), _boxsolid((L + 0.05, 0, 0), (L + 0.6, W, T)),
              _boxsolid((0, -0.6, 0), (L, -0.05, T)), _boxsolid((0, W + 0.05, 0), (L, W + 0.6, T))]
-    touch = [n for n, sh in others if _overlap(sh, slab) > 0.05 or any(_overlap(sh, s.moved(loc)) > 0.05 for s in sides)]
+    probes = [slab] + [s.moved(loc) for s in sides]
+    if c.get("mount") == "headers" and zs < -0.3:    # its header pins' span: a socket round them, or the board they
+        probes.append(_boxsolid((0, 0, zs + 0.5), (L, W, -0.3)).moved(loc))   # are soldered through, holds it
+    touch = [n for n, sh in others if any(_overlap(sh, pr) > 0.05 for pr in probes)]
     row["mount"] = {"kind": c.get("mount"), "touching": touch}
     if not touch:
         row["problems"].append(f"'{name}' ({c.get('mount')} mounted) touches nothing: give it a socket, cradle, strap "
