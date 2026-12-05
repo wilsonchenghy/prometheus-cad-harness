@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence
 
 import scraft
+from sclib import Library
 
 Num = Any                                   # a number or an expression string
 
@@ -45,7 +46,10 @@ def _p3(p: Sequence[Num]):
     return [_v(c) for c in p]
 
 
-class Design:
+class Design(Library):
+    """A SolidCraft design under construction. The modelling helpers pcad has (gears, pulleys, bosses, enclosures,
+    holes, threads, text ...) are the ``Library`` methods (``sclib.py``)."""
+
     def __init__(self, connect=False, session: Optional[scraft.Session] = None, log: bool = False):
         self.s = session or scraft.Session(connect=connect)
         self._n = 0
