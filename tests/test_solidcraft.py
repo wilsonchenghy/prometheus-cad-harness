@@ -604,3 +604,17 @@ def test_paint_colours_every_body_but_the_probes(tmp_path):
     with scraft.Session(design=str(sc)) as s:
         bodies = [b["name"] for b in s.call("inspect_design")["bodies"]]
     assert n == len([b for b in bodies if not b.endswith("#probe")]) > 0
+
+
+def test_solidcraft_mode_flags_bought_parts_not_from_the_library(tmp_path):
+    import json
+    doc = {"features": [{"type": "import", "file": "prometheus-sg90.sc", "body_names": ["servo"]},
+                        {"type": "box", "body_names": ["servo_SG90"]},             # a box drawn as the servo
+                        {"type": "cylinder", "body_names": ["screw_m3_1"]},
+                        {"type": "cylinder", "body_names": ["bearing_retainer"]},   # made for a bearing: designed
+                        {"type": "box", "body_names": ["frame"]}]}
+    f = tmp_path / "d.json"
+    f.write_text(json.dumps(doc))
+    assert set(scraft.off_library(f)) == {"servo_SG90", "screw_m3_1"}
+    from occ_services import studio
+    assert any("Not from the parts library" in p for p in studio.check_feedback({"off_library": scraft.off_library(f)}))

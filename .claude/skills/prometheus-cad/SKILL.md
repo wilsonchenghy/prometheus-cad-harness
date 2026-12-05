@@ -35,6 +35,11 @@ before calling it done; `studio_view design.sc out/` re-checks on every save). B
 library, installed as SolidCraft parts by `python -m cad_bench.sc_library build`: insert them by code (`SG90` with `SG90-HORN` as its own part so it turns,
 `NEMA17-40`, `BEARING-608`, `SHCS-M3X10`, `NUT-M3`; `sc_library list` names them all). `docs/solidcraft.md`.
 
+In this mode the harness is the only judge and the only parts source. Never call a design done on SolidCraft's own
+checks (`inspect_design`, `measure`) or its assistant: done is `agent_build design.sc out/ --full` with no blocking
+items. Never use SolidCraft's own parts (`parts.insert`) or a drawn box / cylinder for a bought part: the build blocks
+on any ("Not from the parts library").
+
 ## Rules
 
 - Requirements before parts: ask how they make parts, who it is for, the budget. Write `CHOICES` with the part you
