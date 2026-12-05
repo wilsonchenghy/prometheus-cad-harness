@@ -884,16 +884,18 @@ def schematic_png(res: Dict[str, Any], out: Path, title: str = "") -> Optional[s
 
 def render_outputs(out: Path, title: str = "", parts: Optional[List[Dict[str, Any]]] = None,
                    purchased: Optional[List[str]] = None, colors: Optional[Dict[str, Any]] = None,
-                   explode: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
+                   explode: Optional[Dict[str, Any]] = None, drawings: bool = True) -> Dict[str, str]:
     """Drawing + view sheet from the exported STL (+ an exploded view for assemblies). Returns {kind: filename}.
-    ``colors`` = the program's COLORS scheme for the colour render."""
+    ``colors`` = the program's COLORS scheme for the colour render. ``drawings=False`` (a quick round) leaves out
+    the drawing sheet and its PDF: they are not among the views a round is reviewed by, and took 38 s of a small
+    gripper's 90 s of renders (Dec 5); the full tier and --drawings still make them."""
     from .render_mesh import contact_sheet, load_mesh, render_drawing
     stl = out / "model.stl"
     if not stl.exists():
         return {}
     mesh = load_mesh(str(stl))
     from .render_mesh import render_view, drawing_sheet, save_pdf
-    files = {"drawing": "drawing.png", "views": "views.png", "thumb": "thumb.png"}
+    files = {**({"drawing": "drawing.png"} if drawings else {}), "views": "views.png", "thumb": "thumb.png"}
     glbs = [(p["name"], out / p["glb"]) for p in (parts or []) if p.get("glb") and (out / p["glb"]).exists()]
     pm = None
     try:
@@ -936,7 +938,7 @@ def render_outputs(out: Path, title: str = "", parts: Optional[List[Dict[str, An
             files["exploded"] = "exploded.png"
 
     from concurrent.futures import ThreadPoolExecutor
-    jobs = [("drawing", _drawing), ("views", _views)] + ([("colour render", _colour), ("closeups", _closeups),
+    jobs = ([("drawing", _drawing)] if drawings else []) + [("views", _views)] + ([("colour render", _colour), ("closeups", _closeups),
                                                             ("exploded view", _exploded)] if pm is not None else [])
     with ThreadPoolExecutor(max_workers=int(os.environ.get("RENDER_THREADS", len(jobs)))) as ex:
         for (what, _fn), fut in [(j, ex.submit(j[1])) for j in jobs]:
@@ -944,6 +946,8 @@ def render_outputs(out: Path, title: str = "", parts: Optional[List[Dict[str, An
                 fut.result()
             except Exception as e:
                 print(f"[studio] {what} skipped: {e}")
+    if not drawings:
+        return files
     if len(glbs) <= 1 and (out / "model.step").exists():
         # one part: the drawing is the exact B-rep engineering sheet (Ø / R callouts, hole ordinates, scale, PDF)
         try:
