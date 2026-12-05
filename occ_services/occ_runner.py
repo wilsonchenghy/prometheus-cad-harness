@@ -47,6 +47,11 @@ import io
 import os
 import re
 import sys
+try:                                             # kill -USR1 <pid>: every thread's Python stack on stderr (a stuck
+    import faulthandler as _fh, signal as _sig      # build shows where it is, no root needed)
+    _fh.register(_sig.SIGUSR1, all_threads=True)
+except Exception:
+    pass
 import json
 import time
 from typing import Optional
@@ -1314,6 +1319,8 @@ def _export_glb(shape, path_out, deflection: float) -> bool:
             kids.append(k)
         return Compound(children=kids)
 
+    if board_model and _board_glb(shape, path_out, deflection, ang):
+        return True
     makes = (raw_compound, copied, lambda: shape)
     try:
         from pcad import solid_colors
@@ -1337,6 +1344,50 @@ def _export_glb(shape, path_out, deflection: float) -> bool:
             return True
 
     return os.path.exists(path_out) and os.path.getsize(path_out) > 0
+
+
+def _board_glb(shape, path_out: str, deflection: float, ang: float) -> bool:
+    """a catalogue board's real model as a GLB, one mesh per colour, meshed solid by solid: export_gltf held the
+    whole document's triangulation at once (the Pi 5's 425 solids: 2.7 GB peak and 7.5 s for a 7 MB file, which put
+    the QDD quadruped's quick tier over its 4 GB limit); this is 1.5 s and ~0 GB extra. Metres, +Y up, as glTF."""
+    try:
+        import numpy as np
+        import trimesh
+        from pcad import tessellate_np
+        groups: dict = {}
+
+        def leaves(s, col):                       # (the colours sit on the model's children, not on its solids)
+            c = getattr(s, "color", None) or col
+            kids = list(getattr(s, "children", ()) or ())
+            if kids:
+                for k in kids:
+                    yield from leaves(k, c)
+            else:
+                yield s, c
+        for so, c in leaves(shape, None):
+            v, f = tessellate_np(so, deflection, ang)
+            if len(f) == 0:
+                continue
+            rgba = tuple(int(round(255 * x)) for x in tuple(c)[:3]) + (255,) if c is not None else (128, 128, 128, 255)
+            groups.setdefault(rgba, []).append((np.asarray(v, float), np.asarray(f)))
+        if not groups:
+            return False
+        meshes = []
+        for rgba, parts_ in groups.items():
+            off, vs, fs = 0, [], []
+            for v, f in parts_:
+                vs.append(v)
+                fs.append(f + off)
+                off += len(v)
+            v = np.vstack(vs) / 1000.0
+            m = trimesh.Trimesh(np.column_stack([v[:, 0], v[:, 2], -v[:, 1]]), np.vstack(fs), process=False)
+            m.visual = trimesh.visual.TextureVisuals(material=trimesh.visual.material.PBRMaterial(
+                baseColorFactor=list(rgba), metallicFactor=0.0, roughnessFactor=0.6))   # (a material per colour)
+            meshes.append(m)
+        trimesh.Scene(meshes).export(path_out)
+        return os.path.getsize(path_out) > _EMPTY_GLB_BYTES
+    except Exception:
+        return False
 
 
 def _merge_glb(path: str) -> None:
