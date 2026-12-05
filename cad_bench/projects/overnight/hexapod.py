@@ -168,12 +168,9 @@ for x, y in POSTS:
 BAT_AT = Pos(-36.0, -38.0, UP_Z1)
 parts["battery"] = BAT_AT * board("lipo_2s_850")                       # x -36..20, y -38..-8; lead out of its rear end
 SW, ST, SX = 14.0, 1.2, -8.0
-strap = Pos(SX, -23.0, UP_Z1 + 15.0) * Box(SW, 30.0 + 2 * ST, ST, align=(Align.CENTER, Align.CENTER, Align.MIN))
-for y in (-38.0 - ST / 2, -8.0 + ST / 2):
-    strap += Pos(SX, y, UP_Z0 - ST) * Box(SW, ST, 15.0 + 3.0 + 2 * ST, align=(Align.CENTER, Align.CENTER, Align.MIN))
+for y in (-38.0 - ST / 2, -8.0 + ST / 2):                              # the strap's slots through the plate
     up = up - Pos(SX, y, UP_Z0 - 1) * Box(SW + 1, ST + 1, 6.0, align=(Align.CENTER, Align.CENTER, Align.MIN))
-strap += Pos(SX, -23.0, UP_Z0 - ST) * Box(SW, 30.0 + 2 * ST, ST, align=(Align.CENTER, Align.CENTER, Align.MIN))
-parts["battery_strap"] = strap
+parts["battery_strap"] = Pos(SX, -23.0, (UP_Z0 + UP_Z1 + 15.0) / 2) * strap(30.0, UP_Z1 + 15.0 - UP_Z0, SW, ST)
 XT_L, XT_W, XT_H = 32.0, 10.0, 5.0
 XT_C = (-20.0, -1.0, UP_Z1 + XT_H / 2 + 0.2)                           # x -36..-4
 parts["xt30"] = Pos(*XT_C) * xt_pair(XT_L, XT_W, XT_H)

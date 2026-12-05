@@ -140,10 +140,7 @@ parts["battery"] = Pos(BAT_X1, 15.5, Z3 + DECK_T) * Rot(0, 0, 180) * board("lipo
 BAT_TOP = Z3 + DECK_T + 22.0
 # a 15 mm hook-and-loop strap: one loop over the pack, down through the deck's slots and back under the deck (a
 # band 1.5 thick, its corners rounded as a tensioned strap lies)
-_s_h, _s_w = BAT_TOP + 1.5 - (Z3 - 1.5), 35.5
-strap = Plane.YZ * (RectangleRounded(_s_w, _s_h, 4.0) - Rectangle(_s_w - 3.0, _s_h - 3.0))   # (inside: tight round the deck edge)
-strap = Pos(-18.0 - 7.5, 0, (Z3 - 1.5 + BAT_TOP + 1.5) / 2) * extrude(strap, 15.0)
-parts["battery_strap"] = strap
+parts["battery_strap"] = Pos(-18.0, 0, (Z3 + BAT_TOP) / 2) * strap(32.5, BAT_TOP - Z3, 15.0, 1.5)
 XT_Z = Z3 + DECK_T + 2.5
 XT_X = 34.0                                     # along y: battery side at y = +16, robot side at y = -16
 parts["xt30"] = Pos(XT_X, 0, XT_Z) * Rot(0, 0, 90) * xt_pair(32.0, 10.0, 5.0, wires=2.2)
