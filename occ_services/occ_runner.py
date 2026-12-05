@@ -1396,6 +1396,17 @@ class _Ctx:
         self.__dict__.update(kw)
 
 
+def _program_ns(job) -> dict:
+    """the program's globals: its ``__file__`` when the job says where it lives ("program_file"; agent_build passes
+    the program's path, the viewer its source), so a program finds what sits beside it (a SolidCraft design,
+    ``os.path.dirname(__file__)``), as it does under the look tier, batchops and the drawing set (Dec 5)"""
+    ns = {"__name__": RUNNER_NAMESPACE}
+    pf = (job or {}).get("program_file") if isinstance(job, dict) else None
+    if pf:
+        ns["__file__"] = str(pf)
+    return ns
+
+
 def run_job(job: dict) -> dict:
     code = job.get("code", "")
     out_dir = job.get("out_dir", ".")
@@ -1468,7 +1479,7 @@ def run_job(job: dict) -> dict:
                 _R = _reactive.Reactive()
         except Exception:
             _R = None
-    ns = _R.namespace({"__name__": RUNNER_NAMESPACE}) if _R is not None else {"__name__": RUNNER_NAMESPACE}
+    ns = _R.namespace(_program_ns(job)) if _R is not None else _program_ns(job)
     stdout_buf = io.StringIO()
     _fix_compound_volume()
     _fast_moved()
@@ -1525,7 +1536,7 @@ def run_job(job: dict) -> dict:
                 _R.reset()
                 _R = None
                 result.pop("reactive", None)
-            ns = {"__name__": RUNNER_NAMESPACE}
+            ns = _program_ns(job)
             stdout_buf = io.StringIO()
             if _pcad is not None:
                 _pcad.FILLET_LOG.clear()
@@ -1582,6 +1593,9 @@ def run_job(job: dict) -> dict:
                 _rows.append({"design": os.path.basename(_f), "file": f"solidcraft/{os.path.basename(_f)}",
                               "source": _f})
                 _off = _sc.off_library(_f)           # SolidCraft + Prometheus: the bought parts are the harness's
+                if _off and isinstance(ns.get("PURCHASED"), (list, tuple, set)):   # the program says what is bought: a
+                    _bt = {str(x) for x in ns["PURCHASED"]}                        # designed part named after what it
+                    _off = {n: w for n, w in _off.items() if n.split("#")[0] in _bt}   # serves (battery_pad) is not
                 if _off:
                     result.setdefault("off_library", {}).update(_off)
             if _rows:
@@ -2185,7 +2199,7 @@ def _step_motion(c):
                 if Rp is not None:               # a forked pose: re-run what the pose parameter reaches, the rest
                     saved = dict(Rp.ns)          # the main run's objects (this process's copies: the build's own
                     try:                         # are in the parent); in the one namespace (cached functions'
-                        ns2 = Rp.namespace({"__name__": RUNNER_NAMESPACE})        # globals), the main run's
+                        ns2 = Rp.namespace(_program_ns(job))                       # globals), the main run's
                         with contextlib.redirect_stdout(io.StringIO()), _memo_active():   # values put back after
                             Rp.run(src, ns2, main=False)
                         ns2 = dict(ns2)
@@ -2193,7 +2207,7 @@ def _step_motion(c):
                         Rp.ns.clear()
                         Rp.ns.update(saved)
                 else:
-                    ns2 = {"__name__": RUNNER_NAMESPACE}
+                    ns2 = _program_ns(job)
                     with contextlib.redirect_stdout(io.StringIO()), _memo_active():
                         exec(compile(src, "<generated_model>", "exec"), ns2, ns2)
                 from kinematics import MESH_STATS as _MS          # (sent back from forked poses with the mesh counts)

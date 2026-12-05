@@ -622,7 +622,8 @@ def paint(design, colors: Optional[dict] = None, bought=()) -> int:
 BOUGHT_WORDS = ("servo", "motor", "stepper", "nema", "screw", "bolt", "nut", "washer", "bearing", "insert", "shcs",
                 "bhcs", "sg90", "sts3215", "mgn", "esp32", "arduino", "rpi", "lipo", "battery")
 MADE_WORDS = ("retainer", "strap", "holder", "mount", "bracket", "housing", "seat", "cap", "cover", "plate", "boss",
-              "clamp", "cradle", "case", "frame", "pocket", "spacer", "guard")     # a part made for a bought one
+              "clamp", "cradle", "case", "frame", "pocket", "spacer", "guard", "pad", "tray", "deck", "bay",
+              "slot", "clip")                                                     # a part made for a bought one
 
 
 def off_library(design) -> dict:
@@ -636,9 +637,11 @@ def off_library(design) -> dict:
             continue
         src = str(f.get("file") or "")
         mine = f.get("type") == "import" and src.startswith(("prometheus-", "scd"))
+        if f.get("type") == "move" and f.get("copy"):           # a copy of a library body is a library body
+            mine = all(str(b).split("#")[0] in ok for b in (f.get("bodies") or []))   # (scdesign.shape's twins)
         for n in f.get("body_names") or []:
             if mine:
-                ok.add(n)
+                ok.add(n.split("#")[0])
                 continue
             ws = _re.split(r"[^a-z0-9]+", n.lower())
             if any(w.startswith(BOUGHT_WORDS) for w in ws) and not any(w.startswith(MADE_WORDS) for w in ws):

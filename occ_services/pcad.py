@@ -1836,8 +1836,13 @@ def propeller(diameter_in: float = 3.0, pitch_in: float = 3.0, blades: int = 3, 
         xd = (0.0, math.cos(b), math.sin(b))                                   # the chord: tangential, turned up by the
         pl = Plane(origin=(r, 0.0, zc), x_dir=xd, z_dir=(1.0, 0.0, 0.0))      # blade angle (leading edge leads the spin)
         secs.append(pl * Ellipse(chord / 2, thick / 2))
-    blade = safe_loft(secs, ruled=True)             # (ruled: a smooth loft fused to the hub would not mesh closed, and nine
-                                                     #  stations leave no facet you can see)
+    try:                                           # (ruled: a smooth loft fused to the hub would not mesh closed, and nine
+        blade = safe_loft(secs, ruled=True)        #  stations leave no facet you can see)
+    except Exception:                              # one loft through every station fails on some sizes (a 5 x 3 on a
+        pieces = [safe_loft(secs[i:i + 2], ruled=True) for i in range(len(secs) - 1)]   # 13 mm hub) while each pair
+        blade = pieces[0]                          # of neighbouring stations lofts: the same ruled surfaces, piecewise
+        for piece in pieces[1:]:
+            blade = blade + piece
     out = Cylinder(hub_d / 2, hub_h, align=C_MIN)
     for k in range(blades):
         out += Rot(0, 0, 360.0 * k / blades) * blade

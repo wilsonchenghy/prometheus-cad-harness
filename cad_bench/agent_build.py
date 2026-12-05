@@ -312,7 +312,9 @@ def run_round(prog: str, out: str, drawings: bool = False, render: bool = True, 
         look_th = threading.Thread(target=_first_look, args=(out_p, ev_path, look_stop, look_got, time.time()), daemon=True)
         look_th.start()
     try:
-        res = asyncio.run(studio.build(code, out_p, quick=quick, flags={**plan.job_flags(), **job_extra}))
+        src = os.environ.get("STUDIO_PROGRAM_FILE") or str(Path(prog).resolve())   # (the viewer runs a copy:
+        res = asyncio.run(studio.build(code, out_p, quick=quick,                    #  __file__ is the source)
+                                       flags={**plan.job_flags(), "program_file": src, **job_extra}))
     finally:
         if look_th is not None:
             look_stop.set()
