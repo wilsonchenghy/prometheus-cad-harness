@@ -221,11 +221,22 @@ def _check_body(design, params, d: Path, name: str, shape, want):
     OCCT's own STEP as from SolidCraft's, while SolidCraft reads and measures it right): then the body is loaded
     from SolidCraft's own tessellation instead (a faceted solid, its volume within the
     chord of the true one), and the swap is recorded in ``WARNINGS``. A body neither way agrees on raises."""
-    if not want:
-        try:
-            sound = shape.is_valid
+    try:
+        sound = shape.is_valid
+    except Exception:
+        sound = False
+    if not sound:                                  # a posed body's STEP (its coordinates moved, B-splines and all)
+        try:                                       # can read back a hair out of tolerance: OCCT's ShapeFix mends it
+            from OCP.ShapeFix import ShapeFix_Shape     # (the desk arm's posed forearm, Dec 5: "B-Rep invalid" while
+            from build123d import Solid                 #  the same body at the zero pose read clean); kept only when
+            sf = ShapeFix_Shape(shape.wrapped)          #  sound and the same volume
+            sf.Perform()
+            fixed = Solid(sf.Shape())
+            if fixed.is_valid and abs(fixed.volume - shape.volume) <= 1e-6 * max(1.0, abs(shape.volume)):
+                shape, sound = fixed, True
         except Exception:
-            sound = False
+            pass
+    if not want:
         if sound:
             return shape
         try:                                       # (session exports carry no volumes: all bodies measured once)

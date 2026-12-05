@@ -53,7 +53,13 @@ for the idiom, never copy their numbers):
    - what SolidCraft has no feature for (`spoked_ring`, `helmet_shell`, freeform blends, `boards.board(...)`) and
      every bought part (pcad / catalogue: motors, bearings, screws, boards) as a body with `d.pcad_part(name, fn,
      ...)` / `d.shape(name, shape)`: the same models, sizes and colours as plain Prometheus;
-   - joints as parameters (`ABAD`, `HIP`, `KNEE` deg) driving `move` features, child first, about each joint's axis.
+   - joints as parameters (`ABAD`, `HIP`, `KNEE` deg) driving `move` features, child first, about each joint's axis;
+   - rounding that SolidCraft's kernel takes (the desk arm, `cad_bench/benchmarks/sc_parity/arm/`): a pcad piece you
+     join into a designed part comes in already rounded, `d.shape(name, piece, probe=False, edge_break=1.0)`; break
+     each designed piece's edges on its own before you join it (`d.edge_break(beam, 1.0)`, then `d.fuse(...)`), so the
+     joined part's `edge_break` has only the seams left; prefer flat-faced features (a side outline extruded with
+     `profile(..., plane=...)`) to two-section lofts where the shape allows: SolidCraft rounds flat faces at once and
+     refuses many edges on lofted ones. The build's notes list every edge left sharp.
 2. `NAME_sc.py` is a normal harness program: `parts = scraft.parts(SC_DESIGN, **pose)`, dimensions from
    `scraft.values(SC_DESIGN)`, and every declaration (MOTION, ACTUATORS, REQUIRE, CHOICES, ASSEMBLY, COLORS ...);
    cables are routed here from the pose. Rounds: `agent_build NAME_sc.py out/`.

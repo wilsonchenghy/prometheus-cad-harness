@@ -25,16 +25,18 @@ FASTENER_PREFIX = ("screw", "nut", "bolt", "washer", "standoff")   # (threaded h
 DIRS = [(2, 1), (0, 1), (0, -1), (1, 1), (1, -1), (2, -1)]
 
 
-def _frame(shapes, box):
-    """the design's own axes when it is built tilted (from the biggest part's largest flat faces), as rows of a rotation
-    taking them onto x, y, z; None when they are the world's (within 1 deg)"""
+def _frame(shapes, box, root=None):
+    """the design's own axes when it is built tilted (from the root part's largest flat faces: ``root`` its index, the
+    program's ROOT; else the biggest part by its own volume), as rows of a rotation taking them onto x, y, z; None when they
+    are the world's (within 1 deg). The root first: an arm posed reaching out has a link bigger than its
+    base, and the link's tilted axes made every straight move of the base's parts run askew (a desk arm, Dec 5)"""
     try:
         def _vol(k):                               # by the part's own volume, not its box: a tilted cradle on a flat
             try:                                   # base has the bigger box and would tilt the whole design's frame
                 return float(shapes[k].volume)     # (the phone stand's ballast plates then read as stuck)
             except Exception:                      # noqa: BLE001
                 return float(np.prod(box[k][1] - box[k][0]))
-        big = shapes[int(np.argmax([_vol(k) for k in range(len(shapes))]))]
+        big = shapes[root if root is not None else int(np.argmax([_vol(k) for k in range(len(shapes))]))]
         fs = sorted((f for f in big.faces() if f.geom_type in ("PLANE", "Plane") or str(f.geom_type).endswith("PLANE")),
                     key=lambda f: -f.area)
         n1 = np.array(tuple(fs[0].normal_at()))
@@ -48,8 +50,13 @@ def _frame(shapes, box):
     return R
 
 
-def sequence(parts: Dict[str, object], budget_s: float = 20.0, max_tests: int = 20000, give=()) -> Dict:
-    """give: pairs of parts that may pass each other on the way in (a snap-fit's clips, a press fit: they deform)"""
+def sequence(parts: Dict[str, object], budget_s: float = 20.0, max_tests: int = 20000, give=(), root=None,
+             groups=()) -> Dict:
+    """give: pairs of parts that may pass each other on the way in (a snap-fit's clips, a press fit: they deform);
+    root: the part the design is built on (ROOT): its axes are the moves' axes; groups: the bench sub-assemblies the
+    program declares (ASSEMBLY's nested lists, first part first): parts still locked together at the end that all
+    belong to one are put together on the bench, in that group's own frame (its first part's axes), not the world's:
+    a servo slides into the holder of a link posed at 35 deg along the link, as it is built"""
     from kinematics import _manifold
     from pcad import cached_bbox
     names = [n for n in parts if not n.lower().startswith(FASTENER_PREFIX)]
@@ -59,7 +66,7 @@ def sequence(parts: Dict[str, object], budget_s: float = 20.0, max_tests: int = 
         b = cached_bbox(s)
         box.append((np.array([b.min.X, b.min.Y, b.min.Z]), np.array([b.max.X, b.max.Y, b.max.Z])))
     mesh = [_manifold(s) for s in shapes]
-    R = _frame(shapes, box)                     # (a design built tilted, a macropad at its typing angle: its own axes)
+    R = _frame(shapes, box, names.index(root) if root in names else None)                     # (a design built tilted, a macropad at its typing angle: its own axes)
     if R is not None and all(m is not None for m in mesh):
         mesh = [m.transform([list(R[k]) + [0.0] for k in range(3)]) for m in mesh]
         box = [(np.array(m.bounding_box()[:3]), np.array(m.bounding_box()[3:])) for m in mesh]
@@ -151,6 +158,20 @@ def sequence(parts: Dict[str, object], budget_s: float = 20.0, max_tests: int = 
     except TimeoutError:
         timed_out = True
     stuck = sorted(names[i] for i in left) if len(left) > 1 and not timed_out else []
+    if stuck:
+        for g in groups:                                 # a declared bench sub-assembly: checked again on its own
+            members = [n for n in g if n in parts]
+            if set(stuck) <= set(members) and len(members) < len(names):
+                for r in [m for m in members if m in stuck] + [m for m in members if m not in stuck]:
+                    # (in the frame of each of its parts in turn: a servo slides into a link's holder along the
+                    #  servo's own axes, which a tapered beam's largest flat face misses by its taper)
+                    sub = sequence({n: parts[n] for n in members}, budget_s=max(1.0, t_end - time.monotonic()),
+                                   max_tests=max(1, max_tests - tests[0]), give=give, root=r)
+                    if not sub["stuck"] and not sub["timed_out"]:
+                        stuck = []
+                        break
+                if not stuck:
+                    break
     if len(left) == 1:
         out.append(sorted(left))
     build = [names[g[0]] if len(g) == 1 else sorted(names[i] for i in g) for g in reversed(out)]

@@ -621,15 +621,27 @@ class Design(Library):
             new = [name]
         return new
 
-    def shape(self, name: str, shape, probe: bool = True) -> str:
+    def shape(self, name: str, shape, probe: bool = True, edge_break: float = 0.0) -> str:
         """A build123d shape as a body (through STEP): for bought parts drawn by pcad (screws, nuts, bearings, servos).
         A shape of several solids becomes bodies ``name#0``, ``name#1`` ... (one part again in ``scraft.parts``).
 
         ``probe``: also a tiny asymmetric tetrahedron ``name#probe`` that every move of ``name`` carries
         (``move`` moves a name's ``#`` companions with it). ``scraft.parts`` reads the part's rigid placement off it and
         places the exact shape stored in the design (the Import feature's STEP), not SolidCraft's re-export of it:
-        exact, and immune to SolidCraft's STEP writer (which gives OCCT an unsound ball bearing)."""
+        exact, and immune to SolidCraft's STEP writer (which gives OCCT an unsound ball bearing).
+
+        ``edge_break`` > 0: a library piece that will be joined into a designed part (an STS3215 fork or holder, a hub)
+        comes in with its outside edges already broken by ``pcad.edge_break`` (OCCT, cached): SolidCraft's fillet
+        refuses many of those edges once the piece is part of a body (faces narrowing to a point, contact lines
+        leaving a face), so the body's own ``edge_break`` left them sharp where plain Prometheus rounds them. Break the
+        body's edges afterwards as usual: only the seams and the native features' edges are left for SolidCraft."""
         from build123d import export_step, Compound, Solid
+        if edge_break and edge_break > 0:
+            try:
+                from pcad import edge_break as _eb
+            except ImportError:
+                from .pcad import edge_break as _eb
+            shape = _eb(shape, float(edge_break))
         name = name or self.tmp("lib")
         twin = self._same_as_inserted(shape)
         if twin is not None:                          # the same geometry again (a screw, a nut, a prop turned):
@@ -1109,16 +1121,58 @@ class Design(Library):
             return {"edges": 0, "applied": 0}
         do = self.chamfer if chamfer else self.fillet
 
-        def attempt(es, r):
+        err = [None]
+
+        def attempt(es, r, chain=True):
             try:
-                do(body, [e["mid"] for e in es], r)
+                if chamfer:
+                    do(body, [e["mid"] for e in es], r)
+                else:
+                    do(body, [e["mid"] for e in es], r, tangent_chain=chain)
                 return True
-            except scraft.SolidCraftError:
+            except scraft.SolidCraftError as e:
+                err[0] = str(e)
                 return False
 
         if attempt(rows, size):
             return {"edges": len(rows), "applied": len(rows), "size": size}
         applied, left = 0, rows
+        # SolidCraft names the edge it could not round ("... at the edge at (x, y, z) ..."): set that one aside and
+        # try the rest again, one attempt per refused edge, before bisecting blind (each attempt recomputes the body,
+        # ~1 s: the desk arm's six bodies took 218 attempts, 234 s, by bisection alone)
+        guided = []
+        for _ in range(min(len(rows), 24)):
+            at = _err_point(err[0])
+            if at is None or not left:
+                break
+            k = min(range(len(left)), key=lambda i: _edge_dist(left[i], at))
+            if _edge_dist(left[k], at) > 2.0:
+                break
+            guided.append(left.pop(k))
+            if not left:
+                break
+            if attempt(left, size):
+                applied, left = len(left), []
+                break
+        left = left + guided
+        if not left:
+            return {"edges": len(rows), "applied": applied, "size": size}
+        if len(left) <= 24:
+            # one edge at a time: with its tangent chain, then without it (SolidCraft refuses a chain that runs into a
+            # wall, a beam's rim ending on a fork's arm, where the picked edge alone rounds), then at half the size.
+            # n attempts, against bisection's ~2n per size, each of which recomputes the body
+            nxt = []
+            for e in left:
+                if attempt([e], size) or (not chamfer and attempt([e], size, chain=False)) or \
+                        (not chamfer and attempt([e], size * 0.5, chain=False)):
+                    applied += 1
+                else:
+                    nxt.append(e)
+            left = nxt
+            note = {"body": body, "asked": size, "edges": len(rows), "applied": applied, "left_sharp": len(left)}
+            if left:
+                self.notes.append(note)
+            return note
         for r in (size, size * 0.5):
             stack, nxt = [left], []
             budget = 48
@@ -1199,6 +1253,28 @@ class Design(Library):
 
     def __exit__(self, *a):
         self.close()
+
+
+_ERR_AT = re.compile(r"at the edge at \(\s*(-?[\d.]+),\s*(-?[\d.]+),\s*(-?[\d.]+)\)")
+
+
+def _err_point(msg):
+    """the point SolidCraft names in a refused fillet ("at the edge at (x, y, z)"), or None"""
+    m = _ERR_AT.search(msg or "")
+    return tuple(float(v) for v in m.groups()) if m else None
+
+
+def _edge_dist(row, p) -> float:
+    """distance from p to an edge row (its mid and ends; exact on the build123d edge when it has one)"""
+    e = row.get("edge")
+    if e is not None:
+        try:
+            from build123d import Vector
+            return float(e.distance_to(Vector(*p)))
+        except Exception:
+            pass
+    import math as _m
+    return min(_m.dist(row[k], p) for k in ("mid", "start", "end"))
 
 
 def _step_round_trips(shape) -> bool:
