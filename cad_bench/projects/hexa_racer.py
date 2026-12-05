@@ -335,9 +335,9 @@ WIRE_ROUTES = {
                    (2.0, 28.0, _e2), (2.0, BOARD / 2, _e2)],
     "lead_esc_fc": [(_ex, 0.0, _e1), (_ex + 3.0, 0.0, _e1), (_ex + 3.0, 0.0, _fz), (_ex, 0.0, _fz)],
     "lead_fc_cam": [(_ex, 4.0, _fz), (_ex + 8.0, 4.0, _fz), _cam_pt(-CAM_DEPTH / 2 - 5.0), _cam_pt(-CAM_DEPTH / 2)],
-    "lead_fc_rx": [(_ex - BOARD, 4.0, _fz), (_ex - BOARD - 4.0, 4.0, _fz), (VTX_X, 3.0, 20.0), (VTX_X, 3.0, 16.6)],
-    "lead_fc_vtx": [(_ex - BOARD, -6.0, _fz), (_ex - BOARD - 4.0, -6.0, _fz), (VTX_X + 7.0, -8.5, 16.0),
-                    (VTX_X + 7.0, -8.5, 12.3)],
+    "lead_fc_rx": [(_ex - BOARD, 4.0, _fz), (_ex - BOARD - 4.0, 4.0, _fz), (VTX_X, 3.0, T_BOT + 14.0), (VTX_X, 3.0, T_BOT + 10.6)],
+    "lead_fc_vtx": [(_ex - BOARD, -6.0, _fz), (_ex - BOARD - 4.0, -6.0, _fz), (VTX_X + 7.0, -8.5, T_BOT + 10.0),
+                    (VTX_X + 7.0, -8.5, T_BOT + 6.3)],
 }
 WIRE_OD = {"lead_batt": 5.0, "lead_esc_1": 4.0, "lead_esc_2": 4.0, "lead_esc_fc": 1.4, "lead_fc_cam": 1.0,
            "lead_fc_rx": 1.0, "lead_fc_vtx": 1.4}
