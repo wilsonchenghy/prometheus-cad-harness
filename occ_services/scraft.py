@@ -603,6 +603,22 @@ def parts(design, prefix: str = "", only: Optional[list] = None, rename: Optiona
                 shp.color = Color(*m["color"])
             except Exception:
                 pass
+        kcol = m.get("solid_colors") or []
+        if kcol and not str(m.get("label", "")).startswith("board:") and len(shp.solids()) == len(kcol):
+            try:                                         # each solid in its own colour again (the look, the renders)
+                from build123d import Color, Solid
+                kids = []
+                for so, c in zip(shp.solids(), kcol):
+                    so = Solid(so.wrapped)
+                    if c:
+                        so.color = Color(*_rgb(c))
+                    kids.append(so)
+                lab = getattr(shp, "label", None)
+                shp = Compound(children=kids)
+                if lab:
+                    shp.label = lab
+            except Exception:
+                pass
         out[prefix + rename.get(base, base)] = shp
     return out
 
@@ -623,8 +639,12 @@ def paint(design, colors: Optional[dict] = None, bought=()) -> int:
             if name.endswith("#probe"):
                 continue
             part = name.split("#")[0]
+            kcol = (meta.get(part) or {}).get("solid_colors") or []
+            k_ = int(name.split("#")[1]) if "#" in name and name.split("#")[1].isdigit() else 0
             if part in colors:
                 c = colors[part]
+            elif k_ < len(kcol) and kcol[k_]:           # a bought part's own colour for this solid (its body #k)
+                c = _rgb(kcol[k_])
             elif (meta.get(part) or {}).get("color"):
                 c = meta[part]["color"]
             elif part in bought or any(w in part.lower() for w in ("servo", "motor", "bearing", "screw", "nut")):
@@ -666,6 +686,12 @@ def off_library(design) -> dict:
             if any(w.startswith(BOUGHT_WORDS) for w in ws) and not any(w.startswith(MADE_WORDS) for w in ws):
                 out[n] = f"imported from {src}" if src else f"drawn with a '{f.get('type')}' feature"
     return {n: w for n, w in out.items() if n not in ok}
+
+
+def _rgb(h: str):
+    """'#rrggbb' -> (r, g, b) 0..1"""
+    h = h.lstrip("#")
+    return tuple(int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
 
 
 def part_meta(design) -> dict:

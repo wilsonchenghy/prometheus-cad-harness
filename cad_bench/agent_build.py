@@ -425,19 +425,25 @@ def look(prog: str, out: str, ref: str = None, size: int = 420, views=("iso", "f
         pass
     import subd
     t_mesh = time.time()
-    _look_prefetch([s_ for n, s_ in parts.items() if s_ is not None and n not in hide])
-    named = [(n, _look_mesh(s_), hexrgb(colors.get(n))) for n, s_ in parts.items()
-             if s_ is not None and n not in hide]                                   # --hide: a shell, a cover
-    items = [(m, c) for _, m, c in named if m is not None]
-    if len(items) < len(named):
-        print(f"look: {len(named) - len(items)} part(s) could not be meshed, left out", file=sys.stderr)
+    shown = [(n, s_) for n, s_ in parts.items() if s_ is not None and n not in hide]   # --hide: a shell, a cover
+    groups = {n: _own_colour_groups(s_) if n not in colors else None for n, s_ in shown}
+    _look_prefetch([g for n, s_ in shown for g, _ in (groups[n] or [(s_, None)])])
+    named = []                                          # (part, [(mesh, rgb), ...]): a bought part drawn in colours
+    for n, s_ in shown:                                 # (a QDD actuator's black can, silver flange, yellow XT30)
+        segs = groups[n] or [(s_, None)]                # shows each solid in its own colour; COLORS still wins
+        named.append((n, [(_look_mesh(g), hexrgb(colors.get(n)) if c is None else c) for g, c in segs]))
+    items = [(m, c) for _, segs in named for m, c in segs if m is not None]
+    if any(m is None for _, segs in named for m, _ in segs):
+        print(f"look: {sum(m is None for _, segs in named for m, _ in segs)} piece(s) could not be meshed, left out",
+              file=sys.stderr)
     t_mesh = time.time() - t_mesh
     _look_glb(named, out_p / "look.glb")                # the same meshes for a browser viewer (watch mode)
     if os.environ.get("STUDIO_LOOK_EVENTS"):            # (watch mode: the model can be shown before the shading)
         try:
             with open(os.environ["STUDIO_LOOK_EVENTS"], "a") as f:
                 f.write(json.dumps({"event": "geometry", "glb": str(out_p / "look.glb"), "n_parts": len(items),
-                                    "parts": [n for n, m, _ in named if m is not None]}) + "\n")
+                                    "parts": [n for n, segs in named if any(m is not None for m, _ in segs)]})
+                        + "\n")
         except OSError:
             pass
     _look_sheet(items, views, size, ref).save(out_p / "look.png")
@@ -484,6 +490,21 @@ def _look_sheet(items, views=("iso", "front", "right", "back", "left"), size: in
     return sheet
 
 
+def _glb_colour_items(mesh, colour):
+    """[(mesh, rgb)] of a part's GLB mesh for the look: in ``colour`` (its COLORS entry), else in the colours its own
+    solids carry (a drawn bought part's black can, silver flange, yellow XT30: the GLB keeps them per face), one mesh
+    per colour, else the neutral grey"""
+    import numpy as np
+    fc = getattr(getattr(mesh, "visual", None), "face_colors", None) if colour is None else None
+    if fc is None or getattr(mesh.visual, "kind", None) != "face" or len(fc) != len(mesh.faces):
+        return [(mesh, hexrgb(colour))]
+    cols, inv = np.unique(np.asarray(fc)[:, :3], axis=0, return_inverse=True)
+    if len(cols) < 2:
+        return [(mesh, hexrgb(colour))]
+    return [(mesh.submesh([np.flatnonzero(inv.ravel() == i)], append=True), tuple(c / 255.0 for c in col))
+            for i, col in enumerate(cols)]
+
+
 def _first_look(out_p: Path, ev_path: Path, stop, got: dict, t0: float) -> None:
     """(a thread beside the runner) tail the runner's event file; at its "geometry" event (every part's GLB written,
     the checks still to run) shade the parts in the look tier's views and write out/look.png: the round's first
@@ -510,8 +531,8 @@ def _first_look(out_p: Path, ev_path: Path, stop, got: dict, t0: float) -> None:
                 from occ_services.printability import load_glb_part
                 d = Path(r.get("out_dir") or out_p)
                 colors = dict(r.get("colors") or {})
-                items = [(load_glb_part(str(d / p["glb"])), hexrgb(colors.get(p["name"])))
-                         for p in r.get("parts") or [] if p.get("glb") and (d / p["glb"]).exists()]
+                items = [it for p in r.get("parts") or [] if p.get("glb") and (d / p["glb"]).exists()
+                         for it in _glb_colour_items(load_glb_part(str(d / p["glb"])), colors.get(p["name"]))]
                 if items:
                     _look_sheet(items).save(out_p / "look.png")
                     got["look_s"] = round(time.time() - t0, 1)
@@ -640,19 +661,43 @@ def _look_mesh(shape):
     return m
 
 
+def _own_colour_groups(shape):
+    """[(shape, rgb 0..1), ...] of a part whose solids carry their own colours (pcad's drawn bought parts, a coloured
+    board model), one Compound per colour, solids with no colour of their own as None (the part's look colour); None
+    when the part has no colours of its own"""
+    try:
+        import pcad
+        sc = pcad.solid_colors(shape)
+    except Exception:                                    # noqa: BLE001
+        return None
+    if not sc:
+        return None
+    from build123d import Compound
+    by = {}
+    for s_, c in sc:
+        by.setdefault(c, []).append(s_)
+    return [(ss[0] if len(ss) == 1 else Compound(children=list(ss)), c) for c, ss in by.items()]
+
+
 def _look_glb(named, path) -> None:
-    """one GLB of the look's meshes, a node per part (its name), coloured as the look"""
+    """one GLB of the look's meshes, a node per part (its name), coloured as the look (a part in several colours: its
+    pieces in one mesh, each face in its piece's colour)"""
     try:
         import numpy as np
         import trimesh
         sc = trimesh.Scene()
-        for n, m, c in named:
-            if m is None:
-                continue
-            mm = trimesh.Trimesh(m.vertices, m.faces, vertex_normals=m.vertex_normals, process=False)
-            mm.visual = trimesh.visual.ColorVisuals(mm, face_colors=np.tile((np.array(c) * 255).astype(np.uint8).tolist()
-                                                                            + [255], (len(mm.faces), 1)))
-            sc.add_geometry(mm, node_name=str(n), geom_name=str(n))
+        for n, segs in named:
+            ms = []
+            for m, c in segs:
+                if m is None:
+                    continue
+                mm = trimesh.Trimesh(m.vertices, m.faces, vertex_normals=m.vertex_normals, process=False)
+                mm.visual = trimesh.visual.ColorVisuals(mm, face_colors=np.tile(
+                    np.round(np.array(c) * 255).astype(np.uint8).tolist() + [255], (len(mm.faces), 1)))
+                ms.append(mm)
+            if ms:
+                mm = ms[0] if len(ms) == 1 else trimesh.util.concatenate(ms)
+                sc.add_geometry(mm, node_name=str(n), geom_name=str(n))
         tmp = Path(str(path) + ".tmp")
         tmp.write_bytes(sc.export(file_type="glb"))
         tmp.replace(path)

@@ -880,6 +880,11 @@ def _part_key(shape, deflection, check_valid, bought, film):
                 import hashlib
                 from pathlib import Path as _P
                 shown += hashlib.sha1(_P(__file__).with_name("drawn_parts.py").read_bytes()).hexdigest()[:10]
+        try:                                         # (a drawn bought part's own colours, per solid: a colour
+            from pcad import solid_colors            #  changed in pcad re-exports its GLB)
+            shown += repr([c for _, c in solid_colors(shape) or []])
+        except Exception:                            # noqa: BLE001
+            pass
         return ic.digest("part", ic.strong_key(shape), lab, shown,
                          repr(tuple(col) if col is not None and hasattr(col, "__iter__") else col),
                          float(deflection), bool(check_valid), bool(bought), bool(film))
@@ -1266,9 +1271,30 @@ def _export_glb(shape, path_out, deflection: float) -> bool:
             ang = min(ang, 0.12)
     except Exception:
         pass
+    def coloured():
+        # a part whose solids carry their own colours (pcad's drawn bought parts: a QDD actuator's black can, silver
+        # flange, yellow XT30): its placed solids, each with its colour, in a fresh compound off any assembly (the
+        # part itself, still in the result Compound, exported empty and the plain compound fell back to no colours)
+        from build123d import Compound, Solid
+        from pcad import solid_colors, _bd_color
+        kids = []
+        for so, c in solid_colors(shape):
+            k = Solid(so.wrapped)
+            if c is not None:
+                k.color = _bd_color(c)
+            kids.append(k)
+        return Compound(children=kids)
+
     makes = (raw_compound, copied, lambda: shape)
-    if any(getattr(c, "color", None) is not None for c in getattr(shape, "children", ())[:1]):
-        makes = (lambda: shape,) + makes                 # (children in their own colours: a fresh compound drops them)
+    try:
+        from pcad import solid_colors
+        own = solid_colors(shape) is not None
+    except Exception:                                    # noqa: BLE001
+        own = False
+    if own:
+        makes = (coloured, lambda: shape) + makes        # (children in their own colours: a fresh compound drops them)
+    elif any(getattr(c, "color", None) is not None for c in getattr(shape, "children", ())[:1]):
+        makes = (lambda: shape,) + makes
     for make in makes:
         try:
             cand = make()
