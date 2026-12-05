@@ -618,3 +618,14 @@ def test_solidcraft_mode_flags_bought_parts_not_from_the_library(tmp_path):
     assert set(scraft.off_library(f)) == {"servo_SG90", "screw_m3_1"}
     from occ_services import studio
     assert any("Not from the parts library" in p for p in studio.check_feedback({"off_library": scraft.off_library(f)}))
+
+
+def test_a_stale_cache_folder_without_its_index_is_rebuilt(tmp_path):
+    import shutil
+    sc = tmp_path / "phone_stand.sc"
+    shutil.copy(STAND, sc)
+    d = scraft.CACHE / scraft._key(sc, {})
+    shutil.rmtree(d, ignore_errors=True)
+    d.mkdir(parents=True)
+    (d / "000.step.brep").write_text("left by an interrupted export")
+    assert "base" in scraft.parts(sc)
