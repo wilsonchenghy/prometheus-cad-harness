@@ -980,8 +980,17 @@ class WarmProcess:
         open_fds = set(bufs)
         status = None
         t_status = None
+        t_gone = None
         try:
             while open_fds or status is None:
+                if status is None and _gone(self.pid):
+                    # the worker is dead and no status came (its server died with it): a process it left behind that
+                    # holds its pipes (pcad's spawned edge-break pool) must not hold this build for ever (seen: a
+                    # quick round waited 14 min on a dead worker)
+                    t_gone = t_gone or time.time()
+                    if time.time() - t_gone > DRAIN_S:
+                        status, t_status = {"returncode": -signal.SIGKILL, "lost": True}, time.time()
+                        break
                 if status is not None and open_fds and time.time() - t_status > DRAIN_S:
                     break                              # the job has exited (its parent reaped it): a process it
                                                        # left behind that still holds its pipes (a spawned pool
@@ -1025,6 +1034,21 @@ class WarmProcess:
         self.returncode = int(status.get("returncode", -signal.SIGKILL))
         get = lambda fd: b"".join(bufs.get(fd, [])) if fd is not None else b""
         return get(self._stdout), get(self._stderr)
+
+
+def _gone(pid: int) -> bool:
+    """the worker is no more: reaped, or a zombie nobody reaps (its server died)"""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    try:
+        import psutil
+        return psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+    except Exception:                                  # noqa: BLE001
+        return False
 
 
 def _write_all(fd: int, data: bytes) -> None:

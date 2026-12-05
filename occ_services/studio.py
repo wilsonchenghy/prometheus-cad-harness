@@ -892,39 +892,58 @@ def render_outputs(out: Path, title: str = "", parts: Optional[List[Dict[str, An
     if not stl.exists():
         return {}
     mesh = load_mesh(str(stl))
-    render_drawing(mesh, size=1100, title=title).save(out / "drawing.png")
-    contact_sheet(mesh, views=("iso", "iso_back", "front", "top", "right", "iso_below"),
-                  size=520).save(out / "views.png")         # big enough to see a small ear or gap
     from .render_mesh import render_view, drawing_sheet, save_pdf
-    render_view(mesh, "iso", size=360).save(out / "thumb.png")
     files = {"drawing": "drawing.png", "views": "views.png", "thumb": "thumb.png"}
     glbs = [(p["name"], out / p["glb"]) for p in (parts or []) if p.get("glb") and (out / p["glb"]).exists()]
     pm = None
     try:
         from .printability import load_glb_part
-        from .render_mesh import color_render
         pm = [(n, load_glb_part(str(g))) for n, g in glbs] if len(glbs) > 1 else [("model", mesh)]
+    except Exception as e:
+        print(f"[studio] colour render skipped: {e}")
+
+    # the sheets are independent: drawn at once in threads (the compiled rasteriser serialises itself and uses every
+    # core; the rest - edge visibility, hole analysis, PIL drawing - overlaps). The same pictures as one after another.
+    def _drawing():
+        render_drawing(mesh, size=1100, title=title).save(out / "drawing.png")
+
+    def _views():
+        contact_sheet(mesh, views=("iso", "iso_back", "front", "top", "right", "iso_below"),
+                      size=520).save(out / "views.png")     # big enough to see a small ear or gap
+        render_view(mesh, "iso", size=360).save(out / "thumb.png")
+
+    def _colour():
+        from .render_mesh import color_render
         color_render(pm, purchased=purchased or (), size=1000,
                      colors={k: tuple(v) for k, v in (colors or {}).items()} or None).save(out / "render.png")
         files["render"] = "render.png"
         if len(pm) > 1:                                  # colour multi-view: every part its own colour, six angles,
             views_color_sheet(pm, purchased or ()).save(out / "views_color.png")   # so seams, gaps and overlaps show
             files["views_color"] = "views_color.png"
+
+    def _closeups():
+        if len(pm) > 1:
             sheet, _ = closeup_sheet(pm, purchased or ())       # each bought part's interface, zoomed in
             if sheet is not None:
                 sheet.save(out / "closeups.png")
                 files["closeups"] = "closeups.png"
-    except Exception as e:
-        print(f"[studio] colour render skipped: {e}")
-    if len(glbs) > 1:
-        try:
-            from .printability import load_glb_part
+
+    def _exploded():
+        if len(glbs) > 1:
             from .render_mesh import exploded_view
             ex = pm if pm is not None and len(pm) == len(glbs) else [(n, load_glb_part(str(g))) for n, g in glbs]
             exploded_view(ex, size=1000, offsets=explode).save(out / "exploded.png")     # (exploded_view moves copies: pm as loaded)
             files["exploded"] = "exploded.png"
-        except Exception as e:
-            print(f"[studio] exploded view skipped: {e}")
+
+    from concurrent.futures import ThreadPoolExecutor
+    jobs = [("drawing", _drawing), ("views", _views)] + ([("colour render", _colour), ("closeups", _closeups),
+                                                            ("exploded view", _exploded)] if pm is not None else [])
+    with ThreadPoolExecutor(max_workers=int(os.environ.get("RENDER_THREADS", len(jobs)))) as ex:
+        for (what, _fn), fut in [(j, ex.submit(j[1])) for j in jobs]:
+            try:
+                fut.result()
+            except Exception as e:
+                print(f"[studio] {what} skipped: {e}")
     if len(glbs) <= 1 and (out / "model.step").exists():
         # one part: the drawing is the exact B-rep engineering sheet (Ø / R callouts, hole ordinates, scale, PDF)
         try:

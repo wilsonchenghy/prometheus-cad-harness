@@ -30,6 +30,9 @@ interfaces first, electronics with the mechanics, one build a round, every block
 A round: `python -m cad_bench.agent_build prog.py out/ --log=out/rounds.json 2>/dev/null | head -60`. The quick tier
 takes seconds to a minute; add `--full` before you call a design done. Rounds run in a warm worker, so an edit
 recomputes only what it touched.
+The round's first line is `look: out/look.png (N s)`: the parts as built, shaded in the look tier's five views,
+written the moment the geometry exists, before the checks and the review sheets. Open it at once: a wrong shape is
+edited now, not after the checks.
 
 Everything a program can declare (joints, motion, loads, bolts, materials, requirements, electronics) is documented in
 [occ_services/ai_prompts_v2.py](occ_services/ai_prompts_v2.py). The examples in `cad_bench/projects/` show each
