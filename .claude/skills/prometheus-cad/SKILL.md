@@ -56,9 +56,15 @@ for the idiom, never copy their numbers):
    - joints as parameters (`ABAD`, `HIP`, `KNEE` deg) driving `move` features, child first, about each joint's axis,
      and these pose moves LAST in the timeline, after every bought part and finished body: a parameter change
      recomputes every feature from the first it touches, so each MOTION pose costs the moves alone, not the design.
-2. `NAME_sc.py` is a normal harness program: `parts = scraft.parts(SC_DESIGN, **pose)`, dimensions from
-   `scraft.values(SC_DESIGN)`, and every declaration (MOTION, ACTUATORS, REQUIRE, CHOICES, ASSEMBLY, COLORS ...);
-   cables are routed here from the pose. Rounds: `agent_build NAME_sc.py out/`.
+2. `NAME_sc.py` is a normal harness program: `SC_DESIGN = scdesign.build_script(<path of NAME_build.py>)` (the round
+   rebuilds NAME.sc itself, in its warm worker, whenever the build script changed: one command per iteration, never a
+   stale design), `parts = scraft.parts(SC_DESIGN, **pose)`, dimensions from `scraft.values(SC_DESIGN)`, and every
+   declaration (MOTION, ACTUATORS, REQUIRE, CHOICES, ASSEMBLY, COLORS ...); cables are routed here from the pose.
+   Rounds: `agent_build NAME_sc.py out/` (`--look` first). A size that is a `param` can also be tried without a
+   rebuild: `scraft.parts(SC_DESIGN, RF="12 mm")` recomputes the design with it in seconds.
+   Styled shells: a rounded plan (`profile`) with its faces' edges filleted is exact in both kernels; hollow it with
+   the same form inset by the wall and split it with `intersect` against a box (the handheld,
+   `cad_bench/benchmarks/sc_parity/handheld/`).
 
 Never hand-write SolidCraft command lists for a whole design (a raw `generator.insert` / `solid.box` batch): that is
 what made plain boxes. The harness is the only judge: done is the full tier clean, never SolidCraft's own checks or

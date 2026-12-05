@@ -674,6 +674,79 @@ CATALOG: Dict[str, Dict] = {
         "heat_w": 1.5, "t_max_c": 70, "theta": {"bare": 6.0}, "mass_g": 280,
         "color": "#0d0f12", "elec": {"kind": "load", "v_in": [4.75, 5.25], "A": 0.55},
     },
+    "pitft_plus_28_cap": {
+        "title": "Adafruit PiTFT Plus 2.8 inch capacitive touch (320 x 240, ILI9341 + FT6206, #2423) on a tall 2x20 header",
+        "verified": True,
+        "source": "Adafruit-PiTFT-Plus-2.8-PCB (github, Eagle .brd): outline 56.007 x 84.963 R3.048, the Pi header pads "
+                  "(RPI1) centred 52.705 along / 52.585 across, holes dia 3.0 at (3.28, 81.71) (52.27, 81.71) (3.25, 3.81) "
+                  "(52.25, 3.81) (3.28, 23.72), the TFT (U$2) at (31.115, 45.212), tact switches at y 81.28; Multi-Inno "
+                  "MI0283QT-11 datasheet: module 50.2 x 69.3 x 4.0, active area 43.2 x 57.6; the L cutout over the USB "
+                  "stacks from the outline (layer 20). ASSUMED: PCB 1.6 thick, the female header the Adafruit #1992 tall "
+                  "2x20 (16.5 mm body: the Pi's pins fill its lower 8.6 mm), tact switch bodies 6 x 3.5 x 3.5",
+        # frame = the Raspberry Pi's own (x along its 85, y across its 56, z up from the PCB's underside), so stacked on
+        # the Pi at Pos(0, 0, PI_PCB_TOP + 16.5) it sits on the Pi's header: Pi x = 85.2 - Eagle y, Pi y = Eagle x + 0.22
+        "pcb": (85.0, 56.0, 1.6), "corner_r": 3.0, "hole_d": 3.0, "screw": "M2.5", "mount": "holes",
+        "holes": [(3.5, 3.5), (3.5, 52.5), (81.4, 3.5), (81.4, 52.5), (61.5, 3.5)],
+        "blocks": [("display module", (8.0, 6.2, 1.6), (77.4, 56.0, 5.6)),
+                   ("gpio socket", (7.1, 50.0, -7.9), (57.9, 55.1, 0.0)),       # the part of the header above the Pi's pins
+                   ("touch controller", (40.0, 41.0, 1.6), (48.0, 46.0, 2.6))] +
+                  [(f"tact switch {k}", (2.2, y - 3.0, 1.6), (5.7, y + 3.0, 5.1)) for k, y in enumerate((11.0, 22.4, 33.2, 44.7))],
+        "cuts": [("usb cutout a", (57.3, 16.5, -0.1), (65.1, 53.9, 1.7)), ("usb cutout b", (57.3, 36.9, -0.1), (77.1, 53.9, 1.7))],
+        "buttons": [(f"tact {k}", (2.2, y, 3.35), NX) for k, y in enumerate((11.0, 22.4, 33.2, 44.7))],
+        "active": ((10.8, 9.7), (68.4, 52.9)),
+        "ports": [_box("screen", (10.8, 9.7, 5.6), (68.4, 52.9, 40.0), True,
+                       why="the face: the active area must be seen and touched (fingers reach it)")],
+        "heat_w": 0.5, "t_max_c": 70, "theta": {"bare": 6.0}, "mass_g": 47,
+        "color": "#0d0f12", "elec": {"kind": "load", "v_in": [4.75, 5.25], "A": 0.1},
+    },
+    "reg_pololu_d36v28f5": {
+        "title": "Pololu D36V28F5 5 V 3.2 A step-down regulator (#3782)", "verified": True,
+        "source": "Pololu D36V28Fx dimension drawing (pololu.com/file/0J1659, July 2023): board 17.8 x 20.3, 2 x dia 2.18 "
+                  "holes at (2.2, 2.2) and (15.7, 18.2) for M2, 6 x dia 1.02 pins on 2.54 along the bottom edge 1.27 in, "
+                  "6.1 tall over the top (the inductor), 5.8 (the capacitors), 1.57 below (pads); 3.3 g. "
+                  "ASSUMED: the component layout read from the drawing's picture, the PCB 1.1 thick",
+        "pcb": (17.8, 20.3, 1.1), "corner_r": 0.5, "hole_d": 2.18, "screw": "M2", "mount": "holes",
+        "holes": [(2.2, 2.2), (15.7, 18.2)],
+        "blocks": [("inductor", (1.2, 11.6, 1.1), (8.4, 18.8, 7.2)), ("cap in", (1.6, 4.0, 1.1), (7.2, 9.6, 6.9)),
+                   ("cap out", (8.2, 8.2, 1.1), (13.8, 13.8, 6.9)), ("ic", (10.5, 15.0, 1.1), (14.5, 18.6, 2.1)),
+                   ("pads", (2.0, 0.3, 1.1), (16.5, 2.3, 1.15))],
+        "ports": [_box("wires", (1.5, -7.0, -0.5), (16.3, 1.27, 4.0), True, why="VIN / GND / VOUT wires soldered to the pin row")],
+        "heat_w": 1.2, "t_max_c": 125, "theta": {"bare": 30.0}, "mass_g": 3,
+        "color": "#1b5e20", "elec": {"kind": "regulator", "v_in": [5.3, 50.0], "v_out": 5.0, "max_A": 3.2, "eff": 0.9},
+    },
+    "switch_kcd1_101": {
+        "title": "KCD1-101 mini rocker switch, SPST on-off, 6 A 250 V (snap-in, 19.5 x 13.3 panel cutout)", "verified": True,
+        "source": "NCR KCD1-101 drawing (ncr.hk, 2011-10-28): flange 21.3 x 15.2, body 19 x 12.8, cutout 19.5 x 13.3 in a "
+                  "1.0-1.5 panel, rocker 3.5 proud of the flange, 22.6 flange top to terminal tips, 4.8 x 0.6 terminals 7 "
+                  "apart. ASSUMED: flange 2.5 thick, the body 10.7 below the flange, terminals 7 long",
+        # frame: z = 0 the flange's underside = the panel's OUTER face, +z INTO the enclosure (the body sits in the panel
+        # cutout, the terminals inside); the flange and rocker lie at z < 0, outside. x along the rocker's throw.
+        "body": (19.0, 12.8, 10.7), "body_r": 0.0,
+        "blocks": [("flange", (-1.15, -1.2, -2.5), (20.15, 14.0, 0.0)), ("rocker", (1.0, 1.8, -6.0), (18.0, 11.0, -2.5)),
+                   ("terminal 1", (5.1, 6.1, 10.7), (5.7, 10.9, 17.7)), ("terminal 2", (13.3, 6.1, 10.7), (13.9, 10.9, 17.7))],
+        "cutout": (19.5, 13.3), "mount": "panel", "holes": [], "form": lambda c, k: _form_rocker(c, k),
+        "ports": [_box("thumb", (-4.0, -4.0, -22.0), (23.0, 16.8, -6.0), True, why="a thumb flicks the rocker: nothing over it"),
+                  _box("spade connectors", (2.0, 4.0, 17.7), (17.0, 13.0, 30.0), True,
+                       why="4.8 mm female spades and their wires pushed onto the terminals from behind")],
+        "heat_w": 0.0, "t_max_c": 85, "theta": {"bare": 0.0}, "mass_g": 4, "color": "#1b1b1b",
+        "elec": {"kind": "connector", "cont_A": 6.0, "burst_A": 10.0},
+    },
+    "charger_2s_typec": {
+        "title": "2S Li-ion USB-C charger module with cell protection (8.4 V 2 A, IP2326 class)", "verified": False,
+        "source": "generic listing (robu.in '2S 8.4V 2A 18650 charger module Type C'): 25 x 18 x 6; the USB-C receptacle "
+                  "drawn as the GCT USB4105 at the x = 0 end; ASSUMED outline and layout, measure the board you buy",
+        "pcb": (25.0, 18.0, 1.2), "corner_r": 1.0, "mount": "tape", "holes": [],
+        "blocks": [("usb-c receptacle", (-1.0, 4.6, 1.2), (6.8, 13.4, 4.5)), ("charger ic", (10.0, 6.0, 1.2), (15.0, 11.0, 2.2)),
+                   ("inductor", (16.0, 3.0, 1.2), (22.0, 9.0, 5.2)), ("protection mosfet", (16.5, 11.0, 1.2), (22.0, 15.5, 2.4)),
+                   ("pads", (23.0, 2.0, 1.2), (24.6, 16.0, 1.25))],
+        "ports": [_box("plug shell", (-7.65, 4.83, 1.6), (-1.0, 13.17, 4.1), True,
+                       why="the plug's metal shell goes 6.65 mm in: the opening in front must clear 8.34 x 2.56"),
+                  _box("plug overmould", (-31.0, 2.8, -0.4), (-7.65, 15.2, 6.1), True,
+                       why="the plug body and cable bend stay outside: the outer face must be within 6.65 mm of the mouth"),
+                  _box("battery wires", (24.6, 2.0, 0.0), (32.0, 16.0, 5.0), True, why="B+ / B- / BM wires soldered to the pads")],
+        "heat_w": 1.0, "t_max_c": 85, "theta": {"bare": 25.0}, "mass_g": 4,
+        "color": "#1a237e", "elec": {"kind": "connector", "cont_A": 2.0, "burst_A": 3.0},
+    },
     # ---- FPV quadcopter electronics: the 30.5 x 30.5 mm M3 stack boards and the 19 mm micro camera ---------------
     "fc_f405_30x30": {
         "title": "F405 flight controller, 30.5 x 30.5 mm M3 stack (SpeedyBee F405 V3 / Matek F405 class)",
@@ -791,6 +864,35 @@ def _form_hardcase(c, cooling):
     boss = bd.Pos(0, W / 2, H / 2) * bd.Rot(0, 90, 0) * bd.Cylinder(min(0.3 * H, 0.2 * W), 2.0,
                                                                        align=(bd.Align.CENTER, bd.Align.CENTER, bd.Align.MIN))
     return [case + boss]
+
+
+def _form_rocker(c, cooling):
+    """a snap-in mini rocker (KCD1 class), z = 0 the panel's outer face: the bezel (a rounded frame, its outer edge
+    chamfered), the rocker tilted to one side in it (the "on" end proud), the body under the panel with its two
+    snap tabs, the two spade blades"""
+    (fx0, fy0, fz0), (fx1, fy1, _) = [b for n, *b in c["blocks"] if n == "flange"][0]
+    (rx0, ry0, rz0), (rx1, ry1, _) = [b for n, *b in c["blocks"] if n == "rocker"][0]
+    L, W, H = c["body"]
+    bez = _rbox((fx0, fy0, fz0), (fx1, fy1, 0.0), 1.2)
+    try:
+        bez = bez.chamfer(0.8, None, bez.faces().sort_by(bd.Axis.Z)[0].edges())
+    except Exception:
+        pass
+    bez = bez - _rbox((rx0 - 0.4, ry0 - 0.4, fz0 - 1.0), (rx1 + 0.4, ry1 + 0.4, 1.0), 0.8)
+    # the rocker: its outer face two planes meeting at a ridge, the "on" end (low x) proud by the full height
+    zt = rz0                                                       # the rocker's proud end, outside
+    lx = rx1 - rx0
+    prof = bd.Polygon((rx0, fz0 + 0.5), (rx0, zt), (rx0 + 0.45 * lx, zt + 1.6), (rx1, fz0 - 0.6), (rx1, fz0 + 0.5), align=None)
+    rocker = bd.Pos(0, ry1, 0) * bd.Rot(90, 0, 0) * bd.extrude(prof, ry1 - ry0)
+    try:
+        rocker = rocker.fillet(0.5, rocker.edges().filter_by(bd.Axis.Y))
+    except Exception:
+        pass
+    body = _rbox((0.0, 0.0, 0.0), (L, W, H), 0.8)
+    tabs = [_boxsolid((L / 2 - 2.5, -0.6, 1.6), (L / 2 + 2.5, 0.0, 6.0)),     # (they spring out behind a panel up to
+            _boxsolid((L / 2 - 2.5, W, 1.6), (L / 2 + 2.5, W + 0.6, 6.0))]    #  1.5 thick)
+    blades = [_boxsolid(lo, hi) for n, lo, hi in c["blocks"] if n.startswith("terminal")]
+    return [bez, rocker, body.fuse(*tabs).clean(), *blades]
 
 
 def _form_esc_fan(c, cooling):

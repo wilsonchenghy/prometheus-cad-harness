@@ -806,14 +806,7 @@ class Design(Library):
         return name
 
     def _probe(self, name: str):
-        from build123d import export_step
-        fd, path = tempfile.mkstemp(suffix=".step", prefix="scd_probe_")
-        os.close(fd)
-        try:
-            export_step(scraft.probe_solid(), path)
-            got = self.insert_step(path, f"{name}#probe")
-        finally:
-            os.unlink(path)
+        got = self.insert_step(_probe_step(), f"{name}#probe")
         if len(got) == 1 and got[0] != f"{name}#probe":
             self.rename(got[0], f"{name}#probe")
 
@@ -1357,8 +1350,43 @@ def _loops(rows) -> list:
     return sorted([g for g in groups.values() if len(g) > 1], key=len, reverse=True)
 
 
+_PROBE_STEP: list = []                               # the probe's STEP file, written once per process
+
+
+def _probe_step() -> str:
+    """the probe tetrahedron as a STEP file (the same for every part: written once, not once per bought part)"""
+    if not _PROBE_STEP or not os.path.exists(_PROBE_STEP[0]):
+        from build123d import export_step
+        fd, path = tempfile.mkstemp(suffix=".step", prefix="scd_probe_")
+        os.close(fd)
+        export_step(scraft.probe_solid(), path)
+        import atexit
+        atexit.register(lambda p=path: os.path.exists(p) and os.unlink(p))
+        _PROBE_STEP[:] = [path]
+    return _PROBE_STEP[0]
+
+
+_ROUND_TRIPS: dict = {}                              # unplaced geometry -> _step_round_trips' answer
+
+
 def _step_round_trips(shape) -> bool:
-    """does OCCT read ``shape`` back from its own STEP as the same solid?"""
+    """does OCCT read ``shape`` back from its own STEP as the same solid? Answered once per geometry: a placement does
+    not change it, so the six screws of one size and length are read back once, not six times (0.04 s each)"""
+    try:
+        from build123d import Location
+        from pcad import geom_key
+        k = geom_key(shape.located(Location()))
+    except Exception:
+        k = None
+    if k is not None and k in _ROUND_TRIPS:
+        return _ROUND_TRIPS[k]
+    ok = _step_round_trips_uncached(shape)
+    if k is not None:
+        _ROUND_TRIPS[k] = ok
+    return ok
+
+
+def _step_round_trips_uncached(shape) -> bool:
     from build123d import export_step, import_step
     fd, path = tempfile.mkstemp(suffix=".step", prefix="scd_rt_")
     os.close(fd)
@@ -1544,6 +1572,52 @@ def build_once(fn, out: Optional[str] = None, **kw) -> str:
 
 
 BUILD_NOTES: dict = {}                               # build_once: each design's Design.notes (fallbacks taken)
+
+
+def build_script(script, out: Optional[str] = None) -> str:
+    """The SolidCraft + Prometheus recipe's ``NAME_build.py`` (a ``build(out_path)`` that writes ``NAME.sc``), run by the
+    harness program itself: ``SC_DESIGN = scdesign.build_script(BUILD)`` in ``NAME_sc.py`` rebuilds the design in the
+    round's own (warm) process when the build script, these helpers, the catalogue (boards.py) or pcad changed since
+    the .sc was written, and otherwise returns the .sc as it is. One command per iteration, as in plain Prometheus:
+    edit the build script, run ``agent_build NAME_sc.py out/`` (``--look`` for the look). Before, each iteration ran
+    the build script in a process of its own first (imports, a new SolidCraft session: +4 s), and an agent that forgot
+    it checked a stale design. ``out``: the design's path (default: NAME.sc beside the script, NAME the script's name
+    without "_build"). Returns the path."""
+    import hashlib
+    script = Path(script).resolve()
+    if out is None:
+        stem = script.stem[:-len("_build")] if script.stem.endswith("_build") else script.stem
+        out = str(script.with_name(stem + ".sc"))
+    path = Path(out).resolve()
+    try:
+        import reactive                                  # (the warm worker re-runs the statement when the script changes)
+        reactive.watch_file(script)
+    except Exception:
+        pass
+    h = hashlib.sha256(script.read_bytes())
+    here = Path(__file__).resolve().parent
+    for dep in ("boards.py", "pcad.py"):                 # the bought parts' models and the helpers a build draws with
+        try:
+            h.update((here / dep).read_bytes())
+        except OSError:
+            pass
+    h.update(_helpers_key().encode())
+    h.update(scraft.version().encode())
+    key = h.hexdigest()[:20]
+    stamp = path.with_name(path.name + ".key")
+    if path.exists() and stamp.exists() and stamp.read_text().strip() == key:
+        return str(path)
+    import types
+    mod = types.ModuleType(f"_sc_build_{key}")         # (run from its source, never a cached .pyc: an edit that keeps
+    mod.__file__ = str(script)                         #  the file's size within one second read as unchanged there)
+    exec(compile(script.read_bytes(), str(script), "exec"), mod.__dict__)
+    if not callable(getattr(mod, "build", None)):
+        raise scraft.SolidCraftError(f"{script.name}: no build(out_path) to call")
+    got = mod.build(str(path))
+    notes = got[0] if isinstance(got, tuple) else got
+    BUILD_NOTES[str(path)] = list(notes or [])
+    stamp.write_text(key)
+    return str(path)
 
 
 def _solid_colors(shape):
