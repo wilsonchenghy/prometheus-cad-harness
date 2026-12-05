@@ -477,8 +477,8 @@ parts = scraft.parts(SC, ANGLE=f"{ANGLE} deg")
 Helpers: box(name, (l, w, h), center), box_corner, cylinder(name, r, h, base, axis), tube, sphere, profile(name,
 points, radii, height, z0) (a rounded polygon), rounded_rect, revolve(name, rz_points), helical_ridge (a thread),
 fuse / cut / intersect(target, *tools), move(bodies, axis, angle, origin, translate), fillet(body, [edge midpoints],
-r), chamfer, edge_break(body, size, keep), shape(name, pcad_shape) (a bought part: servo, screw, board; keeps its
-label). Build a moving part in its own frame at zero pose, then move it by expressions of the MOTION parameters
+r), safe_fillet (the radius the faces allow), chamfer, edge_break(body, size, keep), shape(name, pcad_shape) (a bought
+part: servo, screw, board; keeps its label; the same geometry again is a copy, not another import). Build a moving part in its own frame at zero pose, then move it by expressions of the MOTION parameters
 (child joint first, then its parents, each about its axis at the zero pose). Units in expressions: "LX - 2 mm".
 Avoid freeform surfaces (lofts, blends, sweeps other than threads): SolidCraft's booleans refuse many of them.
 """

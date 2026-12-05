@@ -6,6 +6,6 @@ venv/
 out/
 .env
 *.mp4
-*.sc.parts/*.brep
+**/*.sc.parts/*.brep
 *.sc.bak
 .~*.sc.lock

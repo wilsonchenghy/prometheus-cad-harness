@@ -172,3 +172,18 @@ if __name__ == "__main__":
               f"entry {boards.info(m).get('pcb') or boards.info(m).get('size') or boards.info(m).get('body')}")
         for n, cv, dz in blocks:
             print(f"    {n:18s} cover {cv:4.2f}  top {'' if dz is None else f'{dz:+.1f}'}")
+
+
+def test_a_clone_cut_off_part_way_is_not_taken_for_the_library(tmp_path):
+    """a worker killed mid-clone leaves .git with objects/ only: vendor_parts._usable says no, so _repo() clones
+    again instead of every library part falling back to a drawn box (Dec 5: the SG90s rendered as boxes)"""
+    import subprocess
+    import vendor_parts
+    cut = tmp_path / "cut"
+    (cut / ".git" / "objects").mkdir(parents=True)
+    assert not vendor_parts._usable(cut)
+    ok = tmp_path / "ok"
+    subprocess.run(["git", "init", "-q", str(ok)], check=True)
+    subprocess.run(["git", "-C", str(ok), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty",
+                    "-m", "x"], check=True)
+    assert vendor_parts._usable(ok)

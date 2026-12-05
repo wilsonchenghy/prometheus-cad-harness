@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence
 
 import scraft
+from sclib import Library
 
 Num = Any                                   # a number or an expression string
 
@@ -60,7 +61,10 @@ def _pt2(x: Num, y: Num) -> list:
     return [vx, vy]
 
 
-class Design:
+class Design(Library):
+    """A SolidCraft design under construction. The modelling helpers pcad has (gears, pulleys, bosses, enclosures,
+    holes, threads, text ...) are the ``Library`` methods (``sclib.py``)."""
+
     def __init__(self, connect=False, session: Optional[scraft.Session] = None, log: bool = False):
         self.s = session or scraft.Session(connect=connect)
         self._n = 0
@@ -78,6 +82,8 @@ class Design:
         #   OCCT on the same bodies and the volumes compared ("strict": a disagreement raises); SolidCraft 0.52 cut a
         #   freeform body silently wrong once (sc_freeform_bench envelope_cuts: 24 000 mm3 removed for 12 525)
         self.verified: list = []                    # each verified boolean: target, op, volumes, ok
+        self._moves: dict = {}                      # body -> the moves it has had since it was made (see shape())
+        self._inserted: list = []                   # shape() inserts: (name, vertices, volume, area, shape, probe)
 
     # ---- plumbing ----------------------------------------------------------------------------------------------
     def run(self, command: str, **params):
@@ -647,7 +653,10 @@ class Design:
         exact, and immune to SolidCraft's STEP writer (which gives OCCT an unsound ball bearing)."""
         from build123d import export_step, Compound, Solid
         name = name or self.tmp("lib")
-        fd, path = tempfile.mkstemp(suffix=".step", prefix="scd_")
+        twin = self._same_as_inserted(shape)
+        if twin is not None:                          # the same geometry again (a screw, a nut, a prop turned):
+            return self._copy_inserted(name, shape, probe, *twin)   # copied in SolidCraft (ms), not imported (a
+        fd, path = tempfile.mkstemp(suffix=".step", prefix="scd_")   # 5 inch prop's STEP took its reader 3 s)
         os.close(fd)
         try:
             try:                                      # (a part still in an assembly fails to write as it is)
@@ -699,7 +708,89 @@ class Design:
             self._probe(name)
             if self.keep_exact or not _step_round_trips(shape):   # OCCT cannot read it back from STEP (pcad's ball
                 self.exact[name] = shape              # bearings: invalid, 5-10 % too big): kept as BREP beside the
-        return name                                   # design on save (<design>.parts/<name>.brep)
+        try:                                          # design on save (<design>.parts/<name>.brep)
+            self._inserted.append((name, scraft._vertices(shape), float(shape.volume), float(shape.area), shape, probe))
+        except Exception:                             # noqa: BLE001
+            pass
+        return name
+
+    def _same_as_inserted(self, shape):
+        """an earlier shape() insert of this very geometry, up to a rigid move: (its name, R, t) with shape = R x it
+        + t, or None. Matched on vertex count, volume and area, then scraft's vertex-order rigid fit."""
+        try:
+            import numpy as np
+            V = scraft._vertices(shape)
+            vol, area = float(shape.volume), float(shape.area)
+        except Exception:                             # noqa: BLE001
+            return None
+        alive = None
+        for name, V0, vol0, area0, _shp, _pr in reversed(self._inserted):
+            if V0.shape != V.shape or abs(vol - vol0) > 1e-6 * max(1.0, abs(vol0)) or abs(area - area0) > 1e-6 * max(1.0, area0):
+                continue
+            m = scraft._rigid(V0, V)
+            if m is None:
+                continue
+            if alive is None:
+                alive = set(self.bodies())
+            if name not in alive or name not in self._moves and False:
+                continue
+            return name, m[0], m[1]
+        return None
+
+    @staticmethod
+    def _neg(v):
+        return -float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else f"-({v})"
+
+    def _copy_inserted(self, name: str, shape, probe: bool, src: str, R, t) -> str:
+        """``name`` as a copy of the inserted body ``src`` (and its companions: its solids, its probe), moved back
+        to where ``src`` was inserted by the inverse of the moves ``src`` has had (parametric: the copy follows the
+        same parameters), then by the rigid move (R, t) to where ``shape`` is. The harness reads the copy as the
+        exact ``src`` geometry placed by its probe, as it reads ``src``."""
+        import numpy as np
+        from build123d import Location as _Loc
+        allb = self.bodies()
+        comps = [b for b in allb if b == src or b.startswith(src + "#")]
+        made = []
+        for b in comps:
+            if b.endswith("#probe"):
+                if not probe:
+                    continue
+                nb = f"{name}#probe"
+            else:
+                nb = name if b == src else name + b[len(src):]
+            self.copy(b, nb)
+            made.append(nb)
+        for mv in reversed(self._moves.get(src, [])):   # back to the insert pose
+            if mv[0] == "move":
+                _, translate, axis, angle, origin = mv
+                if translate is not None:
+                    self.run("solid.move", bodies=made, translate=[self._neg(c) for c in translate])
+                if angle is not None:
+                    self.run("solid.move", bodies=made, axis=[float(a) for a in axis], angle=self._neg(angle),
+                             origin=_p3(origin) if origin is not None else None)
+            else:
+                M = np.eye(4)
+                M[:3, :] = np.array(mv[1], dtype=float).reshape(3, 4)
+                Mi = np.linalg.inv(M)
+                self.run("solid.move", bodies=made, matrix=[float(x) for x in Mi[:3, :].ravel()])
+        if not (np.allclose(R, np.eye(3), atol=1e-12) and np.allclose(t, 0.0, atol=1e-9)):
+            M = np.eye(4)
+            M[:3, :3], M[:3, 3] = R, t
+            self.run("solid.move", bodies=made, matrix=[float(x) for x in M[:3, :].ravel()])
+        src_shape = next((row[4] for row in self._inserted if row[0] == src), None)
+        if probe and f"{name}#probe" not in made:         # the source had none: one at the insert pose, moved along
+            self._probe(name)
+            if not (np.allclose(R, np.eye(3), atol=1e-12) and np.allclose(t, 0.0, atol=1e-9)):
+                M = np.eye(4)
+                M[:3, :3], M[:3, 3] = R, t
+                self.run("solid.move", bodies=[f"{name}#probe"], matrix=[float(x) for x in M[:3, :].ravel()])
+        self.meta[name] = {**self.meta.get(src, {}), "copy_of": src}   # (scraft finds its exact shape by the source's)
+        if src in self.own:
+            self.own[name] = self.own[src]
+        if probe and src_shape is not None:             # the exact geometry the probe places: the source's, as inserted
+            self.exact[name] = self.exact.get(src, src_shape)
+        self._moves[name] = []
+        return name
 
     def _probe(self, name: str):
         from build123d import export_step
@@ -874,17 +965,26 @@ class Design:
         the first one it touches to the last, so a pose move placed before the bought parts' imports and fillets
         had SolidCraft recompute 47 features (5.5 s) a pose where the four moves alone take well under a second."""
         bodies = self._expand(bodies) if not copy else ([bodies] if isinstance(bodies, str) else list(bodies))
-        return self.run("solid.move", bodies=bodies, translate=_p3(translate) if translate is not None else None,
-                        axis=[float(a) for a in axis] if axis is not None else None,
-                        angle=(f"{float(angle)!r} deg" if isinstance(angle, (int, float)) else angle),
-                        origin=_p3(origin) if origin is not None else None, copy=copy or None,
-                        body_name=body_name, name=feature)
+        ang = (f"{float(angle)!r} deg" if isinstance(angle, (int, float)) else angle)
+        r = self.run("solid.move", bodies=bodies, translate=_p3(translate) if translate is not None else None,
+                     axis=[float(a) for a in axis] if axis is not None else None, angle=ang,
+                     origin=_p3(origin) if origin is not None else None, copy=copy or None,
+                     body_name=body_name, name=feature)
+        if not copy:                                  # (what a copy of the body must undo: shape() twins)
+            for b in bodies:
+                self._moves.setdefault(b, []).append(("move", _p3(translate) if translate is not None else None,
+                                                      axis, ang, origin))
+        return r
 
     def transform(self, bodies, matrix: Sequence[Sequence[float]], copy: bool = False, body_name=None, feature=None):
         """A rigid 3x4 / 4x4 row-major matrix (numbers)."""
         bodies = self._expand(bodies) if not copy else ([bodies] if isinstance(bodies, str) else list(bodies))
         flat = [float(x) for row in matrix for x in row][:12]
-        return self.run("solid.move", bodies=bodies, matrix=flat, copy=copy or None, body_name=body_name, name=feature)
+        r = self.run("solid.move", bodies=bodies, matrix=flat, copy=copy or None, body_name=body_name, name=feature)
+        if not copy:
+            for b in bodies:
+                self._moves.setdefault(b, []).append(("matrix", flat))
+        return r
 
     def locate(self, bodies, origin: Sequence[float], x_dir: Sequence[float], z_dir: Sequence[float], copy=False,
                body_name=None):
@@ -914,14 +1014,20 @@ class Design:
                 raise scraft.SolidCraftError(f"rename {body!r} -> {name!r}: an earlier Combine used up a body of that "
                                              f"name; features would find this one instead. Pick another name.")
         self.run("body.rename", body=body, name=name)
+        if body in self._moves:
+            self._moves[name] = self._moves.pop(body)
+        self._inserted = [(name if r[0] == body else r[0], *r[1:]) for r in self._inserted]
         return name
 
     def remove(self, *bodies: str):
         self.run("solid.remove", bodies=list(bodies))
+        self._inserted = [r for r in self._inserted if r[0] not in bodies]
 
     def mirror(self, bodies, plane, name: Optional[str] = None, combine: bool = False):
         bodies = [bodies] if isinstance(bodies, str) else list(bodies)
         r = self.run("solid.mirror", bodies=bodies, plane=plane, combine=combine or None)
+        if combine:                                   # (a body that is no longer what shape() inserted)
+            self._inserted = [x for x in self._inserted if x[0] not in bodies]
         made = (r or {}).get("created_bodies") or []
         if name and len(made) == 1:
             self.rename(made[0], name)
@@ -931,6 +1037,71 @@ class Design:
     def fillet(self, body: str, edges: Sequence[Sequence[float]], r: Num, tangent_chain: bool = True, feature=None):
         return self.run("solid.fillet", body=body, edges=[[float(c) for c in e] for e in edges], radius=_v(r),
                         tangent_chain=tangent_chain, name=feature)
+
+    def safe_fillet(self, body: str, edges: Sequence[Sequence[float]], r: float, min_radius_ratio: float = 0.25,
+                    tangent_chain: bool = True) -> dict:
+        """pcad's ``safe_fillet`` on a SolidCraft body: a fillet that never kills the build. Tries ``r`` on every
+        edge at once; an edge SolidCraft calls smooth (tangent to its neighbours: nothing to round) is dropped; an
+        edge whose faces cannot take ``r`` (SolidCraft names it) goes to a second group, which gets 0.75 r, 0.5 r,
+        0.25 r, then one edge at a time at the smallest radius: the edges that take the full radius keep it. A
+        reduced or skipped round is recorded in ``notes`` (as pcad's FILLET_LOG), so a design does not come out boxy
+        in silence. Returns {"asked", "got" (the smallest radius applied), "edges", "applied"}."""
+        edges = [tuple(float(c) for c in e) for e in edges]
+        if not edges or r <= 0:
+            return {"asked": r, "got": 0.0, "edges": 0, "applied": 0}
+
+        def named_edge(msg: str, what: str):
+            m = re.search(what + r" at \(([-\d.]+), ([-\d.]+), ([-\d.]+)\)", msg)
+            return tuple(float(x) for x in m.groups()) if m else None
+
+        def same(a, b):
+            return max(abs(x - y) for x, y in zip(a, b)) <= 1e-3
+
+        def attempt(es, rr, smaller):
+            """the edges of ``es`` rounded at rr (smooth ones dropped, ones the faces refuse moved to ``smaller``)"""
+            es = list(es)
+            for _ in range(len(es) + 1):
+                if not es:
+                    return []
+                try:
+                    self.fillet(body, es, rr, tangent_chain=tangent_chain)
+                    return es
+                except scraft.SolidCraftError as e:
+                    msg = str(e)
+                    sm = named_edge(msg, "the edge") if "is smooth" in msg else None
+                    if sm is not None:
+                        es = [e_ for e_ in es if not same(e_, sm)]
+                        continue
+                    big = named_edge(msg, "at the edge") if "larger than the faces" in msg else None
+                    if big is not None and any(same(e_, big) for e_ in es):
+                        smaller += [e_ for e_ in es if same(e_, big)]
+                        es = [e_ for e_ in es if not same(e_, big)]
+                        continue
+                    return []
+            return []
+
+        smaller: list = []
+        done = attempt(edges, float(r), smaller)
+        applied, got = len(done), float(r) if done else 0.0
+        left = smaller if done else list(edges)
+        rr = float(r)
+        while left and rr > r * min_radius_ratio + 1e-9:
+            rr *= 0.75 if rr > r * 0.5 else 0.66
+            rr = max(rr, r * min_radius_ratio)
+            more: list = []
+            d2 = attempt(left, rr, more)
+            if d2:
+                applied += len(d2)
+                got = rr
+                left = more
+        for e in left:                                    # last resort: one at a time at the smallest radius
+            if attempt([e], r * min_radius_ratio, []):
+                applied += 1
+                got = r * min_radius_ratio
+        rec = {"asked": r, "got": got, "edges": len(edges), "applied": applied}
+        if applied < len(edges) or got < r - 1e-9:
+            self.notes.append({"body": body, **rec})
+        return rec
 
     def chamfer(self, body: str, edges, d: Num, feature=None):
         return self.run("solid.chamfer", body=body, edges=[[float(c) for c in e] for e in edges], distance=_v(d),
@@ -1118,6 +1289,7 @@ class Design:
         got = self.s.save(str(Path(path).resolve()), overwrite=overwrite)
         if self.exact or self.meta or self.own:     # the bought parts OCCT cannot read back from STEP, exact; the
             import json as _json                    # placed ones in their own frame; labels, colours, placements
+            import zipfile
             from build123d import export_brep
             side = scraft.sidecar(path)
             side.mkdir(parents=True, exist_ok=True)
@@ -1127,6 +1299,18 @@ class Design:
                 export_brep(shp, str(side / f"{n}.own.brep"))
             if self.meta:
                 (side / "meta.json").write_text(_json.dumps(self.meta, indent=1, sort_keys=True))
+            # the design carries them too (prometheus/parts/ inside the .sc, which SolidCraft leaves alone): the
+            # sidecar is a cache a fresh clone does not have, and a bearing read back from the Import's STEP is
+            # unsound (Dec 5: a pan-tilt head's checks ran out of memory on its tessellated stand-in). The
+            # own-frame shapes are derived from the placement when missing (scraft._derive_own): not carried.
+            try:
+                with zipfile.ZipFile(str(Path(path).resolve()), "a", compression=zipfile.ZIP_DEFLATED) as z:
+                    for n in self.exact:
+                        z.write(str(side / f"{n}.brep"), f"{scraft.IN_DESIGN}/{n}.brep")
+                    if self.meta:
+                        z.write(str(side / "meta.json"), f"{scraft.IN_DESIGN}/meta.json")
+            except Exception as e:                  # noqa: BLE001  (the sidecar still holds them)
+                self.notes.append(f"exact parts not written into the design: {e}")
         return got
 
     def close(self):

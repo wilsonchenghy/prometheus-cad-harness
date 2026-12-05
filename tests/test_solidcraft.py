@@ -644,3 +644,89 @@ def test_profile_mixing_numbers_and_expressions_is_held():
         assert bb["max"][1] == pytest.approx(45.0, abs=1e-6) and bb["max"][0] == pytest.approx(20.0, abs=1e-6)
     finally:
         d.close()
+
+
+def test_a_repeated_bought_part_is_a_copy_in_solidcraft_and_comes_back_exact(tmp_path):
+    """shape() of the same geometry again, anywhere (a screw at every hole, a prop turned on its motor): SolidCraft
+    copies the first body instead of importing another STEP (a 5 inch prop's STEP took its reader 3 s), the copy
+    is moved back through the first body's parametric moves to the insert pose and on by the rigid move between the
+    two, so scraft reads every one exact, placed by its probe, and off_library counts the copies as library parts."""
+    from pcad import button_head_screw, hex_nut
+    import scdesign
+    path = str(tmp_path / "twins.sc")
+    scr = bd.Rot(180, 0, 0) * button_head_screw("M3", 8, thread="pilot")
+    with Design() as d:
+        d.param("DX", 20.0)
+        d.shape("screw_1", scr)
+        d.move("screw_1", translate=("DX", 0.0, 0.0))                   # (moved before the twin is asked for)
+        d.shape("screw_2", bd.Pos(5, 7, 0) * bd.Rot(0, 0, 30) * scr)   # the same screw, turned and elsewhere
+        d.move("screw_2", axis=(0, 0, 1), angle="90 deg", origin=(0, 0, 0), translate=(0.0, "DX", 1.0))
+        d.shape("nut_1", hex_nut("M3"))
+        d.shape("nut_2", bd.Pos(0, 0, 9) * hex_nut("M3"))
+        d.save(path)
+        imports = [st for st in d.steps if st["command"] == "file.insert_step"]
+        copies = [st for st in d.steps if st["command"] == "solid.move" and st["params"].get("copy")]
+    assert len(imports) == 2 + 2, "one import per geometry (and one per probe); the twins are copies"
+    assert len(copies) >= 4
+    assert scraft.off_library(path) == {}
+    got = scraft.parts(path, DX=20.0)
+    want = {"screw_1": bd.Pos(20, 0, 0) * scr,
+            "screw_2": bd.Pos(0, 20, 1) * bd.Rot(0, 0, 90) * bd.Pos(5, 7, 0) * bd.Rot(0, 0, 30) * scr,
+            "nut_1": hex_nut("M3"), "nut_2": bd.Pos(0, 0, 9) * hex_nut("M3")}
+    for n, ref in want.items():
+        assert abs(got[n].volume - ref.volume) < 1e-6 * ref.volume, n
+        assert (got[n] - ref).volume < 1e-3 and (ref - got[n]).volume < 1e-3, n
+    got2 = scraft.parts(path, DX=35.0)                                 # the copies follow the parameter too
+    assert abs(got2["screw_2"].center(bd.CenterOf.BOUNDING_BOX).Y - got["screw_2"].center(bd.CenterOf.BOUNDING_BOX).Y - 15.0) < 1e-6
+
+
+def test_safe_fillet_keeps_the_full_radius_where_the_faces_allow_it():
+    """pcad.safe_fillet's rule on a SolidCraft body: a plate with a wide boss and a narrow one: R6 fits the wide
+    boss's junction, not the narrow one's; the wide edges keep R6, the narrow ones get what they take, the notes say"""
+    with Design() as d:
+        p = d.box("plate", (120, 60, 6), (0, 0, 3))
+        d.fuse(p, d.cylinder(None, 14.0, 10.0, (-30, 0, 6)), d.cylinder(None, 4.0, 4.0, (30, 0, 6)))
+        shp = d.body_shape(p)
+        v0 = shp.volume
+        mids = [tuple(e.position_at(0.5)) for e in shp.edges().filter_by(bd.GeomType.CIRCLE)
+                if abs(e.position_at(0.5).Z - 6.0) < 1e-6]          # the two junction circles
+        assert len(mids) == 2
+        rec = d.safe_fillet(p, mids, 6.0)
+        assert rec["applied"] == 2 and rec["got"] <= 6.0    # (SolidCraft 0.55 takes R6 on the narrow junction too)
+        if rec["got"] < 6.0:
+            assert d.notes and d.notes[-1]["asked"] == 6.0
+        assert d.body_shape(p).volume > v0           # both junctions rounded (material added at a concave edge)
+
+
+def test_a_design_is_whole_without_its_sidecar(tmp_path):
+    """the exact shapes of bought parts OCCT cannot read back from STEP (a ball bearing) and meta.json travel inside
+    the .sc (scdesign.save: prometheus/parts/); the sidecar folder is a cache, refilled from the design on first use,
+    and a placed board's own-frame shape is derived from its recorded placement: a fresh clone (the .sc alone) builds
+    the same parts, the bearing valid and exact, the board still placed as Pos(...) * board(...) for its checks"""
+    import shutil
+    from build123d import Pos, Rot
+    from pcad import ball_bearing
+    from boards import board
+    import scdesign
+    import scraft
+    brg = Pos(0, 0, 5) * ball_bearing("608")
+    cam = Pos(30, 10, 2) * Rot(0, 0, 90) * board("picam_v2")
+    path = tmp_path / "whole.sc"
+    with scdesign.Design() as d:
+        d.param("A", 0.0, "deg")
+        d.shape("bearing_x", brg)
+        d.shape("camera", cam)
+        d.move(["bearing_x", "camera"], axis=(0, 0, 1), origin=(0, 0, 0), angle="A")
+        d.save(path)
+    side = scraft.sidecar(path)
+    assert (side / "bearing_x.brep").exists() and (side / "camera.own.brep").exists() and (side / "meta.json").exists()
+    shutil.rmtree(side)                                       # a fresh clone: the design alone
+    for a in (0.0, 90.0):
+        got = scraft.parts(path, A=f"{a} deg")
+        b, c = got["bearing_x"], got["camera"]
+        assert b.is_valid and abs(b.volume - brg.volume) < 1e-6 * brg.volume   # exact, not OCCT's STEP read-back
+        assert str(getattr(c, "label", "")).startswith("board:picam_v2")
+        want = (Rot(0, 0, a) * cam).location.position
+        assert (c.location.position - want).length < 1e-6, (c.location.position, want)
+        assert abs(c.volume - cam.volume) < 1e-6 * cam.volume
+    assert (side / "bearing_x.brep").exists()   # the cache, refilled (a placed part needs no own-frame file: taken back in memory)

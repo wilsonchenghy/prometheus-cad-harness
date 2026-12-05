@@ -34,11 +34,37 @@ CACHE = Path(os.environ.get("PROMETHEUS_PARTS_CACHE", str(Path.home() / ".cache"
 def _repo() -> Path:
     """a shallow, blob-less clone: the file list without the 2 GB of models; files are fetched one at a time"""
     d = CACHE / "freecad-library"
-    if not (d / ".git").exists():
-        d.parent.mkdir(parents=True, exist_ok=True)
+    if (d / ".git").exists() and _usable(d):
+        return d
+    # none yet, or a clone cut off part way (a worker killed mid-clone left .git with objects/ only: every later
+    # ls-tree failed, and every library part quietly fell back to a drawn box, Dec 5). Clone beside it and swap in
+    # whole, so a cut-off clone never stands where a finished one should.
+    d.parent.mkdir(parents=True, exist_ok=True)
+    import shutil
+    import tempfile
+    tmp = Path(tempfile.mkdtemp(prefix=".freecad-library.", dir=str(d.parent)))
+    try:
         subprocess.run(["git", "clone", "-q", "--depth", "1", "--filter=blob:none", "--no-checkout", FREECAD_REPO,
-                        str(d)], check=True, env={**os.environ, "GIT_LFS_SKIP_SMUDGE": "1"}, timeout=600)
+                        str(tmp / "repo")], check=True, env={**os.environ, "GIT_LFS_SKIP_SMUDGE": "1"}, timeout=600)
+        if (d / ".git").exists() and _usable(d):       # (another process finished first)
+            return d
+        old = d.with_name(f".freecad-library.broken.{os.getpid()}")
+        if d.exists():
+            os.replace(d, old)
+        os.replace(tmp / "repo", d)
+        shutil.rmtree(old, ignore_errors=True)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
     return d
+
+
+def _usable(d: Path) -> bool:
+    """a finished clone: git can read its HEAD commit"""
+    try:
+        return subprocess.run(["git", "-C", str(d), "rev-parse", "--verify", "-q", "HEAD^{commit}"],
+                              capture_output=True, timeout=30).returncode == 0
+    except Exception:                                  # noqa: BLE001
+        return False
 
 
 def find(pattern: str, ext=(".step", ".stp")) -> List[str]:

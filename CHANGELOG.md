@@ -12,6 +12,13 @@
   the sheets draw in threads, the hole table is computed once a mesh, the PDF sheet no longer draws a throw-away first
   drawing. `doctor` lists numba.
 - A warm job whose worker died with its server (a pool child kept its pipes open) no longer holds the round for ever.
+- SolidCraft + Prometheus mode at parity with plain Prometheus on a 5 inch FPV quad
+  (`cad_bench/benchmarks/sc_parity/drone/`): the checked runner gives a program its `__file__` (a program finds its
+  `.sc` beside it); `scdesign.shape` copies a repeated bought part instead of importing its STEP again (the quad's
+  design builds in 22 s, from 31); `scdesign.safe_fillet` rounds what the faces allow, as pcad's; copies of library
+  bodies count as library parts. Checks: a connection's conductors (a + / - pair, three phase leads) are counted
+  once; a designed part named after what it serves is never "not from the library". `pcad.propeller` lofts piecewise where one loft fails. Three
+  catalogue parts: a 30.5 mm F405 flight controller, a 4-in-1 ESC, a 19 mm micro FPV camera.
 
 ## 0.1.0
 

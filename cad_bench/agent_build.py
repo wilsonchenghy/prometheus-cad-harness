@@ -312,8 +312,10 @@ def run_round(prog: str, out: str, drawings: bool = False, render: bool = True, 
         look_th = threading.Thread(target=_first_look, args=(out_p, ev_path, look_stop, look_got, time.time()), daemon=True)
         look_th.start()
     try:
-        res = asyncio.run(studio.build(code, out_p, quick=quick, flags={**plan.job_flags(),
-                                                                     "program": str(Path(prog).resolve()), **job_extra}))
+        # the program's own path: its __file__ in the runner (a SolidCraft program finds its .sc beside it; the
+        # viewer runs a copy, STUDIO_PROGRAM_FILE is the original)
+        prog_file = os.environ.get("STUDIO_PROGRAM_FILE") or str(Path(prog).resolve())
+        res = asyncio.run(studio.build(code, out_p, quick=quick, flags={"program_file": prog_file, **plan.job_flags(), **job_extra}))
     finally:
         if look_th is not None:
             look_stop.set()

@@ -30,6 +30,17 @@ Run as:  python occ_services/occ_runner.py   (job JSON on stdin)
 """
 
 RUNNER_NAMESPACE = "__prometheus_occ__"
+_PROGRAM_FILE = None                     # the program's own path, when the job names it ("program_file"): its __file__
+
+
+def _program_ns() -> dict:
+    """a fresh namespace for the program, with ``__file__`` when the job named the program's file: a program then finds
+    what lives beside it (a SolidCraft design: ``os.path.join(os.path.dirname(__file__), "NAME.sc")``), as it does
+    under ``python prog.py`` and the look tier, instead of a NameError in the checked tiers (Dec 5)"""
+    ns = {"__name__": RUNNER_NAMESPACE}
+    if _PROGRAM_FILE:
+        ns["__file__"] = _PROGRAM_FILE
+    return ns
 RUNNER_RESULT_MARKER = "__OCC_RESULT__"
 
 import io
@@ -1238,11 +1249,21 @@ def _export_glb(shape, path_out, deflection: float) -> bool:
         from build123d import Compound
         return Compound(children=[_copy.copy(shape)])
 
-    ang = 0.3                                            # freeform (lofted) faces: 0.12 rad, or a styled grip
-    try:                                                 # shows 17 deg facets the surface does not have (twice the
-        from build123d import GeomType                  # triangles, on those parts only)
-        if any(f.geom_type == GeomType.BSPLINE for f in shape.faces()[:400]):
-            ang = 0.12
+    # the angular step of the mesh, from the part's size: a chord sagitta under ~0.08 mm on its largest radius (a
+    # R56 base drum: 0.1 rad, 63 facets round; a screw head: the 0.3 rad cap). build123d's linear deflection is
+    # relative to the part, so on a big smooth body only this angle limits the facets: at a flat 0.3 rad a SolidCraft
+    # drum rendered as a 21-sided prism while the build123d twin, with one B-spline fillet, drew smooth (Dec 5).
+    ang = 0.3
+    try:
+        import math as _math
+        R = max(1.0, shape.bounding_box().diagonal / 2.0)
+        ang = min(0.3, max(0.06, 2.0 * _math.acos(max(-1.0, 1.0 - 0.08 / R))))
+    except Exception:
+        pass
+    try:                                                 # freeform (lofted) faces: 0.12 rad at most, or a styled grip
+        from build123d import GeomType                  # shows 17 deg facets the surface does not have (twice the
+        if any(f.geom_type == GeomType.BSPLINE for f in shape.faces()[:400]):   # triangles, on those parts only)
+            ang = min(ang, 0.12)
     except Exception:
         pass
     makes = (raw_compound, copied, lambda: shape)
@@ -1397,8 +1418,10 @@ class _Ctx:
 
 
 def run_job(job: dict) -> dict:
+    global _PROGRAM_FILE
     code = job.get("code", "")
     out_dir = job.get("out_dir", ".")
+    _PROGRAM_FILE = str(job["program_file"]) if job.get("program_file") else None
     deflection = float(job.get("deflection", 0.1))
     os.makedirs(out_dir, exist_ok=True)
 
@@ -1468,9 +1491,8 @@ def run_job(job: dict) -> dict:
                 _R = _reactive.Reactive()
         except Exception:
             _R = None
-    _seed = {"__name__": RUNNER_NAMESPACE, **({"__file__": str(job["program"])} if job.get("program") else {})}
-    ns = _R.namespace(dict(_seed)) if _R is not None else dict(_seed)   # (__file__: a program finds the files beside
-    stdout_buf = io.StringIO()                                           #  it, such as its SolidCraft design)
+    ns = _R.namespace(_program_ns()) if _R is not None else _program_ns()
+    stdout_buf = io.StringIO()
     _fix_compound_volume()
     _fast_moved()
     try:
@@ -1526,7 +1548,7 @@ def run_job(job: dict) -> dict:
                 _R.reset()
                 _R = None
                 result.pop("reactive", None)
-            ns = dict(_seed)
+            ns = _program_ns()
             stdout_buf = io.StringIO()
             if _pcad is not None:
                 _pcad.FILLET_LOG.clear()
@@ -1583,6 +1605,9 @@ def run_job(job: dict) -> dict:
                 _rows.append({"design": os.path.basename(_f), "file": f"solidcraft/{os.path.basename(_f)}",
                               "source": _f})
                 _off = _sc.off_library(_f)           # SolidCraft + Prometheus: the bought parts are the harness's
+                if _off and isinstance(ns.get("PURCHASED"), (list, tuple, set)):   # the program says what is bought: a
+                    _bt = {str(x) for x in ns["PURCHASED"]}                        # designed part named after what it
+                    _off = {n: w for n, w in _off.items() if n.split("#")[0] in _bt}   # serves (battery_pad) is not
                 if _off:
                     result.setdefault("off_library", {}).update(_off)
             if _rows:
@@ -2180,15 +2205,13 @@ def _step_motion(c):
             pose_springs = {}
             pose_tendons = []
 
-            _seed2 = {"__name__": RUNNER_NAMESPACE, **({"__file__": str(job["program"])} if job.get("program") else {})}
-
             def _exec_parts(src):
                 Rp = _POSE_R[0] if _POSE_R[0] is not None and os.getpid() != _POSE_R[1] else None
                 _m0 = dict(MEMO_STATS)
                 if Rp is not None:               # a forked pose: re-run what the pose parameter reaches, the rest
                     saved = dict(Rp.ns)          # the main run's objects (this process's copies: the build's own
                     try:                         # are in the parent); in the one namespace (cached functions'
-                        ns2 = Rp.namespace(dict(_seed2))                         # globals), the main run's
+                        ns2 = Rp.namespace(_program_ns())                        # globals), the main run's
                         with contextlib.redirect_stdout(io.StringIO()), _memo_active():   # values put back after
                             Rp.run(src, ns2, main=False)
                         ns2 = dict(ns2)
@@ -2196,7 +2219,7 @@ def _step_motion(c):
                         Rp.ns.clear()
                         Rp.ns.update(saved)
                 else:
-                    ns2 = dict(_seed2)
+                    ns2 = _program_ns()
                     with contextlib.redirect_stdout(io.StringIO()), _memo_active():
                         exec(compile(src, "<generated_model>", "exec"), ns2, ns2)
                 from kinematics import MESH_STATS as _MS          # (sent back from forked poses with the mesh counts)
