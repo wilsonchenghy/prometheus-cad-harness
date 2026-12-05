@@ -691,6 +691,19 @@ class Design(Library):
                 meta["color"] = [float(c) for c in col.to_tuple()]
             except Exception:
                 pass
+        sc = _solid_colors(shape)                     # a bought part drawn in colours (pcad's QDD actuators, NEMA 17,
+        if sc:                                        #  FPV motors ...): each solid's colour, in solids() order, which
+            meta["solid_colors"] = sc                 #  is the STEP's and so the bodies' (name#k) order
+            if len(got) == len(sc):
+                by_col: dict = {}
+                for k, c in enumerate(sc):           # (the bodies are name#k by now; a single one is name)
+                    if c:
+                        by_col.setdefault(c, []).append(f"{name}#{k}" if len(got) > 1 else got[0])
+                for c, bodies in by_col.items():
+                    try:
+                        self.s.call("call_command", id="appearance.assign", params={"bodies": bodies, "color": c})
+                    except Exception:                 # (an older SolidCraft: scraft.paint colours them on save)
+                        pass
         try:                                          # its placement as a Location (Pos(...) * board(...)): a board's
             T = shape.location.wrapped.Transformation()   # checks read the placement there, not off the geometry
             m34 = [[T.Value(i, j) for j in range(1, 5)] for i in range(1, 4)]
@@ -1531,3 +1544,15 @@ def build_once(fn, out: Optional[str] = None, **kw) -> str:
 
 
 BUILD_NOTES: dict = {}                               # build_once: each design's Design.notes (fallbacks taken)
+
+
+def _solid_colors(shape):
+    """['#rrggbb' or None per solid, in shape.solids() order] of a part that carries its own colours, else None"""
+    try:
+        import pcad
+        sc = pcad.solid_colors(shape)
+    except Exception:                                 # noqa: BLE001
+        return None
+    if not sc:
+        return None
+    return [None if c is None else "#%02x%02x%02x" % tuple(int(round(255 * v)) for v in c) for _, c in sc]
