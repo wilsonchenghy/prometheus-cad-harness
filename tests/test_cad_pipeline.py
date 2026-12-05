@@ -3420,3 +3420,56 @@ def test_streamed_part_has_its_final_colour(tmp_path):
     G._exec_program(R, code, io.StringIO(), None, S(R, code, tmp_path, 0.05))
     assert got["body"]["color"] == "#9ea3a8" and got["motor"]["color"] == "#c8102e"
     assert got["cap"]["purchased"] and got["cap"]["material"] == "clear acrylic" and not got["body"]["purchased"]
+
+
+def test_electrical_counts_a_connection_s_conductors_once():
+    """a + / - pair and a motor's three phase leads are several wire entries between the same two components (each
+    its own gauge, route and modelled cable): the connection's current is counted once in the tree, each conductor
+    checked against it, and the tree is not a loop"""
+    from electrical import report
+    decl = {"components": {
+        "battery": {"kind": "battery", "cells": 4, "chem": "lipo", "capacity_mAh": 1500, "c_cont": 75, "c_burst": 150},
+        "xt60": {"kind": "connector", "type": "XT60"},
+        "esc": {"kind": "esc", "v_in": [7, 26], "channels": 4, "cont_A": 45, "burst_A": 55},
+        "fc": {"kind": "load", "v_in": [7, 26], "A": 0.4},
+        **{f"motor_{k}": {"kind": "motor", "v_in": [7, 26], "avg_A": 4.0, "max_A": 12.0} for k in range(1, 5)}},
+        "wires": [{"from": "battery", "to": "xt60", "gauge": "14AWG", "length_mm": 80, "cable": f"battery_lead_{n}"} for n in ("pos", "neg")]
+        + [{"from": "xt60", "to": "esc", "gauge": "14AWG", "length_mm": 40, "cable": f"pigtail_{n}"} for n in ("pos", "neg")]
+        + [{"from": "esc", "to": f"motor_{k}", "gauge": "20AWG", "kind": "phase", "length_mm": 100, "cable": f"lead_{k}_{c}"}
+           for k in range(1, 5) for c in "abc"]
+        + [{"from": "esc", "to": "fc", "gauge": "28AWG", "length_mm": 30}, {"from": "fc", "to": "esc", "kind": "signal"}]}
+    rep = report(decl)
+    assert rep["problems"] == [], rep["problems"]
+    assert abs(rep["battery"]["peak_A"] - 48.4) < 1e-6 and abs(rep["battery"]["avg_A"] - 16.4) < 1e-6   # 4 motors + the FC, once
+    pair = [w for w in rep["wires"] if w["from"] == "battery"]
+    assert len(pair) == 2 and all(abs(w["peak_A"] - 48.4) < 1e-6 for w in pair)      # each conductor the whole current
+    phase = [w for w in rep["wires"] if w["to"] == "motor_1"]
+    assert len(phase) == 3 and all(abs(w["peak_A"] - 12.0 * 0.82) < 1e-6 for w in phase)
+    assert not any("loops back" in p for p in rep["problems"])
+
+
+def test_propeller_lofts_at_every_common_size():
+    """pcad.propeller: a 5 x 3 on a 13 mm hub failed to loft through every station at once while each pair lofted;
+    the blade is lofted piecewise then, and every common size builds one valid solid"""
+    from pcad import propeller
+    for d_in, p_in, hub_d, hub_h, bore in ((5, 3, 13, 7, 5), (5, 3, 13, 9, 5), (5, 4.3, 13, 7, 5), (3, 3, 7, 5, 1.6), (5, 5, 7, 5, 5)):
+        for spin in (1, -1):
+            p = propeller(d_in, p_in, 3, spin, hub_d=hub_d, hub_h=hub_h, bore=bore)
+            assert p.is_valid and len(p.solids()) == 1 and p.volume > 100, (d_in, p_in, hub_d, hub_h, spin)
+
+
+PROGRAM_FILE = '''
+import os
+from build123d import *
+HERE = os.path.dirname(os.path.abspath(__file__))            # a program next to its SolidCraft design reads it from here
+assert HERE == {here!r}, HERE
+result = Box(10, 10, 10)
+'''
+
+
+def test_a_checked_program_knows_its_file(tmp_path):
+    """the runner's program gets ``__file__`` (as the look tier's does): a SolidCraft program finds its .sc beside it"""
+    from occ_services import studio
+    res = asyncio.run(studio.build(PROGRAM_FILE.format(here=str(tmp_path)), tmp_path / "a",
+                                   flags={"program_file": str(tmp_path / "prog.py")}))
+    assert res["ok"], res.get("traceback") or res.get("error")

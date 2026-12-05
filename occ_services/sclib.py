@@ -434,6 +434,10 @@ class Library:
         from pcad import spur_gear
         name = name or self.tmp("gear")
         x, y, z = (float(c) for c in at)
+        if not self._has_command("gear.insert"):
+            return self._pcad_gear(name, spur_gear(module, teeth, thickness, bore, pressure_angle, hub_d, hub_length,
+                                                   backlash, keyway_w, keyway_depth, profile_shift, addendum,
+                                                   tip_clearance), at, "this SolidCraft has no Gear feature")
         if abs(addendum - 1.0) > 1e-9:
             self.shape(name, spur_gear(module, teeth, thickness, bore, pressure_angle, hub_d, hub_length, backlash,
                                        keyway_w, keyway_depth, profile_shift, addendum, tip_clearance), probe=False)
@@ -459,10 +463,35 @@ class Library:
                 self.cut(name, self.box(None, (2 * keyway_depth, keyway_w, total + 2), (x + bore / 2, y, z + total / 2)))
         return name
 
+    def _has_command(self, command: str) -> bool:
+        """whether this SolidCraft has ``command`` (the Gear feature is newer than the 0.55 release: there pcad's
+        own gear goes in as a body, exact)"""
+        cache = self.__dict__.setdefault("_commands_seen", {})
+        if command not in cache:
+            try:
+                got = self.s.call("find_commands", query=command)
+                cache[command] = any(m.get("id") == command for m in (got or {}).get("matches") or [])
+            except Exception:
+                cache[command] = False
+        return cache[command]
+
+    def _pcad_gear(self, name: str, shape, at, why: str) -> str:
+        x, y, z = (float(c) for c in at)
+        self.shape(name, shape, probe=False)
+        if (x, y, z) != (0.0, 0.0, 0.0):
+            self.move(name, translate=(x, y, z))
+        self.notes.append(f"{name}: {why}; pcad's gear inserted")
+        return name
+
     def helical_gear(self, name: Optional[str], module: float, teeth: int, thickness: float, helix_angle: float = 20.0,
                      bore: float = 0.0, pressure_angle: float = 20.0, at=(0.0, 0.0, 0.0)) -> str:
         """pcad's ``helical_gear`` (normal ``module``; SolidCraft's Gear takes the transverse one, module / cos of the
         helix angle), its bore as a feature."""
+        if not self._has_command("gear.insert"):
+            from pcad import helical_gear
+            return self._pcad_gear(name or self.tmp("gear"), helical_gear(module, teeth, thickness, helix_angle, bore,
+                                                                          pressure_angle), at,
+                                   "this SolidCraft has no Gear feature")
         mt = module / math.cos(math.radians(helix_angle))
         return self.spur_gear(name, mt, teeth, thickness, bore, pressure_angle, at=at, helix_angle=helix_angle)
 
@@ -473,6 +502,10 @@ class Library:
         SolidCraft's internal Gear with a rim ``rim_width`` (default 3 modules) outside the roots."""
         name = name or self.tmp("ring")
         rim_width = rim_width or 3 * module
+        if not self._has_command("gear.insert"):
+            from pcad import ring_gear
+            return self._pcad_gear(name, ring_gear(module, teeth, thickness, rim_width, pressure_angle, backlash,
+                                                   tip_clearance), at, "this SolidCraft has no Gear feature")
         before = set(self.bodies())
         self.run("gear.insert", module=float(module), teeth=int(teeth), pressure_angle=float(pressure_angle),
                  face_width=float(thickness), backlash=float(backlash) or None, clearance=float(tip_clearance),

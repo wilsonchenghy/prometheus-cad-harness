@@ -1631,6 +1631,9 @@ def run_job(job: dict) -> dict:
                 _rows.append({"design": os.path.basename(_f), "file": f"solidcraft/{os.path.basename(_f)}",
                               "source": _f})
                 _off = _sc.off_library(_f)           # SolidCraft + Prometheus: the bought parts are the harness's
+                if _off and isinstance(ns.get("PURCHASED"), (list, tuple, set)):   # the program says what is bought: a
+                    _bt = {str(x) for x in ns["PURCHASED"]}                        # designed part named after what it
+                    _off = {n: w for n, w in _off.items() if n.split("#")[0] in _bt}   # serves (battery_pad) is not
                 if _off:
                     result.setdefault("off_library", {}).update(_off)
             if _rows:
