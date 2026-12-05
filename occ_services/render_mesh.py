@@ -818,8 +818,6 @@ def _inside_along(mesh, pts: np.ndarray, d: np.ndarray) -> np.ndarray:
     """Point-in-closed-mesh by ray parity along direction d (compiled; trimesh's generic contains() builds millions
     of rtree candidates on a large mesh). The rays are nudged off exact edges/vertices by a tiny irrational offset."""
     k = _parity_kernel()
-    if k is None:
-        return np.asarray(mesh.contains(pts), dtype=bool)
     d = d / np.linalg.norm(d)
     a = np.cross(d, [1.0, 0, 0] if abs(d[0]) < 0.9 else [0, 1.0, 0])
     a /= np.linalg.norm(a)
@@ -829,7 +827,30 @@ def _inside_along(mesh, pts: np.ndarray, d: np.ndarray) -> np.ndarray:
     uvt = np.stack([V @ a, V @ b, V @ d], axis=1)
     eps = 1e-6 * (float(mesh.extents.max()) or 1.0)
     P = np.stack([pts @ a + eps * 0.7548776662, pts @ b + eps * 0.5698402910, pts @ d], axis=1)
+    if k is None:                    # (no numba: the same parity in numpy, one probe at a time over the faces whose
+        return _parity_numpy(uvt, F, P) % 2 == 1      # box holds it; trimesh's contains() took 8 GB on a robot dog)
     return k(np.ascontiguousarray(uvt), F, np.ascontiguousarray(P)) % 2 == 1
+
+
+def _parity_numpy(uvt, F, P):
+    """the parity kernel's count without numba: faces crossed by the ray +t from each probe"""
+    T = uvt[F]                                           # (faces, 3 corners, u v t)
+    u, v, t = T[..., 0], T[..., 1], T[..., 2]
+    den = (v[:, 1] - v[:, 2]) * (u[:, 0] - u[:, 2]) + (u[:, 2] - u[:, 1]) * (v[:, 0] - v[:, 2])
+    ok = np.abs(den) >= 1e-18
+    umin, umax, vmin, vmax = u.min(1), u.max(1), v.min(1), v.max(1)
+    cnt = np.zeros(len(P), dtype=np.int64)
+    for q, (pu, pv, pt) in enumerate(P):
+        s = np.nonzero(ok & (pu >= umin) & (pu <= umax) & (pv >= vmin) & (pv <= vmax))[0]
+        if not len(s):
+            continue
+        us, vs, ts, dn = u[s], v[s], t[s], den[s]
+        l0 = ((vs[:, 1] - vs[:, 2]) * (pu - us[:, 2]) + (us[:, 2] - us[:, 1]) * (pv - vs[:, 2])) / dn
+        l1 = ((vs[:, 2] - vs[:, 0]) * (pu - us[:, 2]) + (us[:, 0] - us[:, 2]) * (pv - vs[:, 2])) / dn
+        l2 = 1.0 - l0 - l1
+        hit = (l0 >= 0) & (l1 >= 0) & (l2 >= 0) & (l0 * ts[:, 0] + l1 * ts[:, 1] + l2 * ts[:, 2] > pt)
+        cnt[q] = int(hit.sum())
+    return cnt
 
 
 def _parity_kernel():

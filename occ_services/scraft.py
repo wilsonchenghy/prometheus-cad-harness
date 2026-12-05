@@ -791,6 +791,31 @@ def sidecar_file(design, name: str) -> Optional[Path]:
         return t
 
 
+def _blob_shape(data: bytes):
+    """a bought part's STEP (as kept inside the .sc) as a shape, read once per content: kept as BREP under the cache
+    (parsing the robot dog's 34 STEPs took 5.4 s in every new process: each round's worker, each MOTION pose's)"""
+    from build123d import export_brep, import_brep, import_step
+    f = _mk(CACHE / "stored") / (hashlib.sha256(data).hexdigest()[:24] + ".brep")
+    if f.exists():
+        try:
+            return import_brep(str(f))
+        except Exception:
+            pass
+    with tempfile.NamedTemporaryFile(suffix=".step", delete=False) as t:
+        t.write(data)
+    try:
+        shape = import_step(t.name)
+    finally:
+        os.unlink(t.name)
+    try:                                               # atomic: parallel workers race
+        tmp = f.with_suffix(f".tmp{os.getpid()}.brep")
+        export_brep(shape, str(tmp))
+        os.replace(tmp, f)
+    except Exception:
+        pass
+    return shape
+
+
 def stored_shape(design: Path, name: str):
     """the exact shape a bought part was inserted as: <design>.parts/<name>.brep when scdesign kept one (a shape
     OCCT cannot read back from STEP), else its Import feature's STEP, kept inside the .sc"""
@@ -809,13 +834,7 @@ def stored_shape(design: Path, name: str):
             f = next((f for f in doc.get("features") or [] if f.get("type") == "import" and f.get("name") == name
                       and f.get("step_blob")), None)
             if f is not None:
-                with tempfile.NamedTemporaryFile(suffix=".step", delete=False) as t:
-                    t.write(z.read(f["step_blob"]))
-                try:
-                    from build123d import import_step
-                    shape = import_step(t.name)
-                finally:
-                    os.unlink(t.name)
+                shape = _blob_shape(z.read(f["step_blob"]))
     if shape is None:                                  # a copy of another inserted part (scdesign.shape's twins: a
         src = (part_meta(design).get(name) or {}).get("copy_of")   # SolidCraft copy, no Import feature of its own)
         if src and src != name:
@@ -922,12 +941,9 @@ SESSION = os.environ.get("SCRAFT_SESSION", "1") != "0"
 _SESS: dict = {}
 
 
-def _session_export(design: Path, out_dir: Path, params: dict) -> None:
-    """export_bodies through one long-lived MCP session per design and process: the design is opened once, a pose
-    only sets its parameters and exports (0.4 s for the actuator's 123 bodies, against ~12 s for two CLI runs that
-    reopen and recompute it). Parameters a previous call set and this one does not are put back to the file's
-    expressions. Reopened when the file changes; never shared across a fork (MOTION's workers open their own).
-    No volumes.json here: a body OCCT reads as invalid is measured on its own (_check_body)."""
+def _session(design: Path) -> dict:
+    """the long-lived headless session on ``design`` for this process: opened once, reopened when the file changes,
+    never shared across a fork (MOTION's workers open their own). {s, defaults, current, pid, mtime}."""
     st = design.stat()
     e = _SESS.get(str(design))
     if e is None or e["pid"] != os.getpid() or e["mtime"] != st.st_mtime_ns:
@@ -941,7 +957,12 @@ def _session_export(design: Path, out_dir: Path, params: dict) -> None:
         defaults = {r["name"]: r.get("expression") for r in rows if r.get("source") == "user"}
         e = _SESS[str(design)] = {"pid": os.getpid(), "mtime": st.st_mtime_ns, "s": sess, "defaults": defaults,
                                   "current": dict(defaults)}
-    sess = e["s"]
+    return e
+
+
+def _session_set(e: dict, design: Path, params: dict) -> None:
+    """``params`` set on the session's design; parameters a previous call set and this one does not go back to the
+    file's expressions"""
     want = dict(e["defaults"])
     unknown = [k for k in params if k not in want]
     if unknown:
@@ -949,10 +970,20 @@ def _session_export(design: Path, out_dir: Path, params: dict) -> None:
     want.update({k: _expr(v) for k, v in params.items()})
     for k, v in want.items():
         if e["current"].get(k) != v:
-            got = sess.call("set_parameter", name=k, value=v)
+            got = e["s"].call("set_parameter", name=k, value=v)
             if isinstance(got, dict) and got.get("errors"):
                 raise SolidCraftError(f"{design.name}: {k} = {v}: {got['errors']}")
             e["current"][k] = v
+
+
+def _session_export(design: Path, out_dir: Path, params: dict) -> None:
+    """export_bodies through one long-lived MCP session per design and process: the design is opened once, a pose
+    only sets its parameters and exports (0.4 s for the actuator's 123 bodies, against ~12 s for two CLI runs that
+    reopen and recompute it). No volumes.json here: a body OCCT reads as invalid is measured on its own
+    (_check_body)."""
+    e = _session(design)
+    _session_set(e, design, params)
+    sess = e["s"]
     info = sess.call("inspect_design", measure=False, sketches=False)
     names = [b["name"] for b in (info.get("bodies") or []) if b.get("visible", True)]
     files, cmds = {}, []
@@ -994,10 +1025,19 @@ def values(design, user_only: bool = True, **params) -> dict:
     if f.exists():
         rows = json.loads(f.read_text())
     else:
-        with Session(design=design) as s:
-            for k, v in params.items():
-                s.call("set_parameter", name=k, value=_expr(v))
-            got = s.execute("parameters.list")
+        got = None
+        if SESSION:                                # the process's open session (0.05 s a pose, against ~5 s for a
+            try:                                   # fresh CLI that reopens and recomputes the design: a motion
+                e = _session(design)               # animation's every frame, a program's every MOTION pose)
+                _session_set(e, design, params)
+                got = e["s"].execute("parameters.list")
+            except SolidCraftError:
+                _SESS.pop(str(design), None)
+        if got is None:
+            with Session(design=design) as s:
+                for k, v in params.items():
+                    s.call("set_parameter", name=k, value=_expr(v))
+                got = s.execute("parameters.list")
         rows = [{k: r.get(k) for k in ("name", "value", "unit", "source", "expression", "error")}
                 for r in (got.get("parameters") or [])]
         _mk(CACHE)

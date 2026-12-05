@@ -64,7 +64,10 @@ Never hand-write SolidCraft command lists for a whole design (a raw `generator.i
 what made plain boxes. The harness is the only judge: done is the full tier clean, never SolidCraft's own checks or
 its assistant. A bought part drawn as a box or cylinder, or SolidCraft's own `parts.insert`, blocks the build ("Not
 from the parts library"). In the app by hand, the same parts are SolidCraft parts by code (`SG90`, `SHCS-M3X10`;
-`python -m cad_bench.sc_library list`). `docs/solidcraft.md`.
+`python -m cad_bench.sc_library list`). Every deliverable a plain design gets (drawing set, fab pack, STEP /
+STL / GLB, studio still and turntable, exploded view, assembly and motion animations, MJCF and URDF) comes
+out of the `_sc.py` program by the same commands: `python -m cad_bench.outputs NAME_sc.py out/` makes them all
+and lists which came out. `docs/solidcraft.md`.
 
 ## Rules
 
