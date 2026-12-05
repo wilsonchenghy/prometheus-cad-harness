@@ -1468,8 +1468,9 @@ def run_job(job: dict) -> dict:
                 _R = _reactive.Reactive()
         except Exception:
             _R = None
-    ns = _R.namespace({"__name__": RUNNER_NAMESPACE}) if _R is not None else {"__name__": RUNNER_NAMESPACE}
-    stdout_buf = io.StringIO()
+    _seed = {"__name__": RUNNER_NAMESPACE, **({"__file__": str(job["program"])} if job.get("program") else {})}
+    ns = _R.namespace(dict(_seed)) if _R is not None else dict(_seed)   # (__file__: a program finds the files beside
+    stdout_buf = io.StringIO()                                           #  it, such as its SolidCraft design)
     _fix_compound_volume()
     _fast_moved()
     try:
@@ -1525,7 +1526,7 @@ def run_job(job: dict) -> dict:
                 _R.reset()
                 _R = None
                 result.pop("reactive", None)
-            ns = {"__name__": RUNNER_NAMESPACE}
+            ns = dict(_seed)
             stdout_buf = io.StringIO()
             if _pcad is not None:
                 _pcad.FILLET_LOG.clear()
@@ -2179,13 +2180,15 @@ def _step_motion(c):
             pose_springs = {}
             pose_tendons = []
 
+            _seed2 = {"__name__": RUNNER_NAMESPACE, **({"__file__": str(job["program"])} if job.get("program") else {})}
+
             def _exec_parts(src):
                 Rp = _POSE_R[0] if _POSE_R[0] is not None and os.getpid() != _POSE_R[1] else None
                 _m0 = dict(MEMO_STATS)
                 if Rp is not None:               # a forked pose: re-run what the pose parameter reaches, the rest
                     saved = dict(Rp.ns)          # the main run's objects (this process's copies: the build's own
                     try:                         # are in the parent); in the one namespace (cached functions'
-                        ns2 = Rp.namespace({"__name__": RUNNER_NAMESPACE})        # globals), the main run's
+                        ns2 = Rp.namespace(dict(_seed2))                         # globals), the main run's
                         with contextlib.redirect_stdout(io.StringIO()), _memo_active():   # values put back after
                             Rp.run(src, ns2, main=False)
                         ns2 = dict(ns2)
@@ -2193,7 +2196,7 @@ def _step_motion(c):
                         Rp.ns.clear()
                         Rp.ns.update(saved)
                 else:
-                    ns2 = {"__name__": RUNNER_NAMESPACE}
+                    ns2 = dict(_seed2)
                     with contextlib.redirect_stdout(io.StringIO()), _memo_active():
                         exec(compile(src, "<generated_model>", "exec"), ns2, ns2)
                 from kinematics import MESH_STATS as _MS          # (sent back from forked poses with the mesh counts)

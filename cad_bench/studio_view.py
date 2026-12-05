@@ -975,7 +975,8 @@ def _round_with_events(ab, prog: str, out: str, quick: bool, events_path: str):
     from occ_services import check_plan, studio
     code = Path(prog).read_text()
     plan = check_plan.plan_for(code)
-    res = asyncio.run(studio.build(code, Path(out), quick=quick, flags={**plan.job_flags(), "events_path": events_path}))
+    res = asyncio.run(studio.build(code, Path(out), quick=quick, flags={**plan.job_flags(), "events_path": events_path,
+                                                                        "program": str(Path(prog).resolve())}))
     summary = {"ok": bool(res.get("ok")), "tier": "quick" if quick else "full", "error": res.get("error"),
                "timings": res.get("timings")}
     if not res.get("ok"):

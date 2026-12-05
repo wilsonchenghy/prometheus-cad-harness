@@ -629,3 +629,18 @@ def test_a_stale_cache_folder_without_its_index_is_rebuilt(tmp_path):
     d.mkdir(parents=True)
     (d / "000.step.brep").write_text("left by an interrupted export")
     assert "base" in scraft.parts(sc)
+
+
+def test_profile_mixing_numbers_and_expressions_is_held():
+    """a corner given as (number, "PARAM") is driven by both coordinates, so the profile follows the parameter and
+    nothing else moves (Dec 5: such corners were left loose and the sketch kept free degrees of freedom)"""
+    d = Design()
+    try:
+        d.param("H", 30.0)
+        d.profile("p", [(0.0, 0.0), (20.0, 0.0), (20.0, "H"), (5.0, "H"), (0.0, 10.0)], [0, 0, 2.0, 0, 0], 5.0)
+        assert d.measure("p")["p"]["bbox"]["max"][1] == pytest.approx(30.0, abs=1e-6)
+        d.set("H", "45 mm")
+        bb = d.measure("p")["p"]["bbox"]
+        assert bb["max"][1] == pytest.approx(45.0, abs=1e-6) and bb["max"][0] == pytest.approx(20.0, abs=1e-6)
+    finally:
+        d.close()

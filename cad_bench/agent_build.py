@@ -312,7 +312,8 @@ def run_round(prog: str, out: str, drawings: bool = False, render: bool = True, 
         look_th = threading.Thread(target=_first_look, args=(out_p, ev_path, look_stop, look_got, time.time()), daemon=True)
         look_th.start()
     try:
-        res = asyncio.run(studio.build(code, out_p, quick=quick, flags={**plan.job_flags(), **job_extra}))
+        res = asyncio.run(studio.build(code, out_p, quick=quick, flags={**plan.job_flags(),
+                                                                     "program": str(Path(prog).resolve()), **job_extra}))
     finally:
         if look_th is not None:
             look_stop.set()
@@ -332,7 +333,7 @@ def run_round(prog: str, out: str, drawings: bool = False, render: bool = True, 
         try:
             with contextlib.redirect_stdout(sys.stderr):
                 renders = studio.render_outputs(out_p, Path(prog).stem, res.get("parts"), res.get("purchased"), res.get("colors"),
-                                               explode=res.get("explode"))
+                                               explode=res.get("explode"), drawings=drawings or not quick)
             summary["render"] = str(out_p / "render.png") if (out_p / "render.png").exists() else renders
             # look at EVERY view each round: overlaps, stacked plates, ears and gaps hide from a single iso render
             studio.schematic_png(res, out_p, Path(prog).stem)
