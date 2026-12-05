@@ -7,3 +7,4 @@ out/
 .env
 *.mp4
 *.sc.parts/*.brep
+*.sc.bak

@@ -585,3 +585,13 @@ def test_a_catalogue_part_packaged_for_solidcraft_inserts_by_its_code_in_its_col
         assert got["bodies"]
         b = s.call("inspect_design")["bodies"][0]
         assert abs(b["bbox"]["max"][0] - b["bbox"]["min"][0] - 22.0) < 0.01         # a 608: 22 mm outside
+
+
+def test_paint_colours_every_body_but_the_probes(tmp_path):
+    import shutil
+    sc = tmp_path / "phone_stand.sc"
+    shutil.copy(STAND, sc)
+    n = scraft.paint(sc, {"base": (55, 71, 79)})
+    with scraft.Session(design=str(sc)) as s:
+        bodies = [b["name"] for b in s.call("inspect_design")["bodies"]]
+    assert n == len([b for b in bodies if not b.endswith("#probe")]) > 0
