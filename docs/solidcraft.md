@@ -47,7 +47,7 @@ Generated part caches (`*.sc.parts/*.brep`) are rebuilt on first use and are not
 ## The harness's parts in the app
 
 `python -m cad_bench.sc_library build` packages the harness's bought-part catalogue (servos, motors, bearings,
-heat-set inserts, rod ends, linear-guide carriages and every catalogue board, 112 parts) as SolidCraft part
+heat-set inserts, rod ends, linear-guide carriages and every catalogue board, 111 parts) as SolidCraft part
 packages in its generators folder, each in its real colours. In the app, insert one by its code (`SG90`, `RPI5`,
 `BEARING-608`); an agent calls `generator.insert {generator: "prometheus-sg90"}`. Screws, nuts, washers and pins
 are SolidCraft's own (`parts.insert`).

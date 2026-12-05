@@ -39,7 +39,6 @@ def catalogue() -> dict:
         "std_servo": ("Standard-size hobby servo", lambda: pcad.std_servo(), BLACK),
         "microswitch": ("Lever microswitch", lambda: pcad.microswitch(), BLACK),
         "n20": ("N20 micro gearmotor", lambda: pcad.n20_gearmotor(), STEEL),
-        "ak60_6": ("CubeMars AK60-6 actuator", lambda: pcad.ak60_6(), BLACK),
     }
     for k in pcad.FPV_MOTORS:
         cat[f"fpv_{k}"] = (f"FPV brushless motor {k}", lambda k=k: pcad.fpv_motor(k), BLACK)
@@ -83,14 +82,16 @@ def build(key: str, out: Path, cat: dict) -> Path:
     gid = "prometheus-" + re.sub(r"[^a-z0-9]+", "-", key.lower()).strip("-")
     pkg = out / gid
     pkg.mkdir(parents=True, exist_ok=True)
+    from build123d import Compound
+    by_colour: dict = {}                             # one import per colour: the Pi 5's 2826 pieces one by one took
+    for shp, col in _groups(fn(), colour):           # SolidCraft over 25 min
+        by_colour.setdefault(col, []).append(shp)
     d = scdesign.Design()
     try:
-        by_colour: dict = {}
-        for i, (shp, col) in enumerate(_groups(fn(), colour)):
-            body = d.shape(f"{key}_{i}", shp, probe=False)
-            by_colour.setdefault(col, []).append(body)
-        for col, bodies in by_colour.items():
-            d.s.call("call_command", id="appearance.assign", params={"bodies": bodies, "color": col})
+        for i, (col, shps) in enumerate(by_colour.items()):
+            body = d.shape(f"{key}_{i}", shps[0] if len(shps) == 1 else Compound(children=shps), probe=False)
+            d.s.call("call_command", id="appearance.assign", params={"bodies": [b["name"] for b in d.s.call(
+                "inspect_design")["bodies"] if b["name"] == body or b["name"].startswith(body + "#")], "color": col})
         d.save(pkg / f"{gid}.sc")
     finally:
         d.s.close()
@@ -114,6 +115,8 @@ def main(argv=None):
             print(f"{k:28s} {n}")
         return
     keys = [k for k in a.only.split(",") if k] or list(cat)
+    if not a.only:                                   # (a rebuild of everything: --only names the ones to redo)
+        keys = [k for k in keys if not (Path(a.out) / ("prometheus-" + re.sub(r"[^a-z0-9]+", "-", k.lower()).strip("-")) / "generator.toml").exists()]
     bad = []
     for k in keys:
         try:
