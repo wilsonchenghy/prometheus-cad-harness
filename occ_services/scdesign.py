@@ -70,6 +70,11 @@ _TARGET: list = [None]                      # the design a build is writing (fro
 #   plain Design() inside a build script lands on that design's warm server and journal
 
 
+_KEEPS_SHAPE = {"solid.move", "body.rename", "file.insert_step", "parameters.add", "parameters.comment",
+                "parameters.change", "sketch.create", "sketch.line", "sketch.fillet", "sketch.finish",
+                "sketch.constraint.fix", "appearance.assign"}   # (commands that leave every body's shape as it was)
+
+
 class Design(Library):
     """A SolidCraft design under construction. The modelling helpers pcad has (gears, pulleys, bosses, enclosures,
     holes, threads, text ...) are the ``Library`` methods (``sclib.py``)."""
@@ -119,6 +124,15 @@ class Design(Library):
         got = self._io({"c": command, "p": params},
                        lambda: self.s.batch([{"command": command, "params": params}], verbose=True), mutating=True)
         self.steps.append({"command": command, "params": params})
+        if self._inserted and command not in _KEEPS_SHAPE:
+            # a body a feature has reshaped (joined into, cut, filleted ...) is no longer the geometry shape() inserted:
+            # a later twin of that geometry must not be copied from it. The desk arm's second link copied its fork
+            # from the first link's fork, renamed to "upper_arm" and by then joined and filleted: the whole link
+            # came in as the fork and the joins after it failed (Dec 5)
+            hit = {str(params.get(k)) for k in ("target", "body") if params.get(k)}
+            hit |= {str(b) for b in (params.get("bodies") or []) if isinstance(b, str)}
+            if hit:
+                self._inserted = [r for r in self._inserted if r[0] not in hit]
         res = (got.get("results") or [None])[-1] if isinstance(got, dict) else got
         if isinstance(res, dict) and isinstance(res.get("ms"), (int, float)):
             self.kernel_ms += float(res["ms"])           # the feature's own compute time, as SolidCraft reports it
@@ -1429,11 +1443,19 @@ class Design(Library):
                         continue
                     try:
                         self.chamfer(body, e["picks"], size * 0.5)
-                        chamfered += 1
-                        progress = True
-                        break
                     except scraft.SolidCraftError:
                         refused_c.append(e["mid"])
+                        continue
+                    if not _meshes_closed(self.body_shape(body)):   # a break that leaves the body unmeshable (a
+                        #                                              sliver where it meets a rounded rim) costs
+                        self._io({"c": "edit.undo", "p": {}}, lambda: self.s.execute("edit.undo"), mutating=True)
+                        if self.steps:                               # every collision check its fast path: the
+                            self.steps.pop()                         # desk arm's turret, Dec 5. The edge stays
+                        refused_c.append(e["mid"])                   # sharp instead, and is noted
+                        continue
+                    chamfered += 1
+                    progress = True
+                    break
         left = candidates(self.body_shape(body))
         note = {"body": body, "asked": size, "edges": n0, "applied": applied, "left_sharp": len(left)}
         if chamfered:
@@ -1540,6 +1562,18 @@ def _cache_pending(reply: dict) -> bool:
     """a save whose model cache was left out only because a background check had not ended yet"""
     why = str(reply.get("cache_not_saved") or "")
     return "still being checked" in why or "was still running" in why
+
+
+def _meshes_closed(solid) -> bool:
+    """the body tessellates to a closed mesh, as the build's collision checks need (kinematics._manifold's test)"""
+    try:
+        try:
+            from kinematics import _manifold_uncached
+        except ImportError:
+            from .kinematics import _manifold_uncached
+        return bool(solid.is_valid) and _manifold_uncached(solid) is not None
+    except Exception:                                # noqa: BLE001  (no mesher here: do not block the round)
+        return True
 
 
 def _loops(rows) -> list:
