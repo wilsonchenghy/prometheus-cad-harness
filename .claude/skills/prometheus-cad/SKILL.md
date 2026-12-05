@@ -74,7 +74,8 @@ from the parts library"). In the app by hand, the same parts are SolidCraft part
 `python -m cad_bench.sc_library list`). Every deliverable a plain design gets (drawing set, fab pack, STEP /
 STL / GLB, studio still and turntable, exploded view, assembly and motion animations, MJCF and URDF) comes
 out of the `_sc.py` program by the same commands: `python -m cad_bench.outputs NAME_sc.py out/` makes them all
-and lists which came out. `docs/solidcraft.md`.
+and lists which came out. Every check runs on a `.sc` design as on a build123d program (`cad_bench/sc_checks.py`
+proves it). `docs/solidcraft.md` has both matrices.
 
 ## Rules
 

@@ -1306,9 +1306,9 @@ class Design(Library):
             got = self.s.save(str(Path(path).resolve()), overwrite=True)
         if isinstance(got, dict) and got.get("cache_not_saved"):
             self.notes.append({"save": str(path), "cache_not_saved": got["cache_not_saved"]})
-        if self.exact or self.meta or self.own:     # the bought parts OCCT cannot read back from STEP, exact; the
-            import json as _json                    # placed ones in their own frame; labels, colours, placements
-            import zipfile
+        if self.exact or self.meta or self.own or self.notes:   # the bought parts OCCT cannot read back from STEP,
+            import json as _json                    # exact; the placed ones in their own frame; labels, colours,
+            import zipfile                          # placements; and what did not come out as asked
             from build123d import export_brep
             side = scraft.sidecar(path)
             side.mkdir(parents=True, exist_ok=True)
@@ -1318,6 +1318,11 @@ class Design(Library):
                 export_brep(shp, str(side / f"{n}.own.brep"))
             if self.meta:
                 (side / "meta.json").write_text(_json.dumps(self.meta, indent=1, sort_keys=True))
+            notes = side / "notes.json"             # (edge_break fallbacks: the build's "rounding" check reads them,
+            if self.notes:                          #  as it reads pcad's FILLET_LOG for a build123d program)
+                notes.write_text(_json.dumps(self.notes, indent=1, default=str))
+            elif notes.exists():
+                notes.unlink()
             # the design carries them too (prometheus/parts/ inside the .sc, which SolidCraft leaves alone): the
             # sidecar is a cache a fresh clone does not have, and a bearing read back from the Import's STEP is
             # unsound (Dec 5: a pan-tilt head's checks ran out of memory on its tessellated stand-in). The
@@ -1328,6 +1333,8 @@ class Design(Library):
                         z.write(str(side / f"{n}.brep"), f"{scraft.IN_DESIGN}/{n}.brep")
                     if self.meta:
                         z.write(str(side / "meta.json"), f"{scraft.IN_DESIGN}/meta.json")
+                    if self.notes:                  # (the build's rounding check reads them in a clone too)
+                        z.writestr(f"{scraft.IN_DESIGN}/notes.json", _json.dumps(self.notes, indent=1, default=str))
             except Exception as e:                  # noqa: BLE001  (the sidecar still holds them)
                 self.notes.append(f"exact parts not written into the design: {e}")
         return got
