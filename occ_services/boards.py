@@ -1257,6 +1257,15 @@ def _mount(row, name, c, loc, others):
         elif len(held) < len(c["holes"]):
             row["notes"].append(f"'{name}': {len(held)} of {len(c['holes'])} holes held.")
         return
+    if c.get("holes") and c.get("hole_d"):           # a header-mounted board screwed down by its holes instead (a
+        held = 0                                     # GY-521 on two standoffs): held at every hole is held
+        for x, y in c["holes"]:
+            r_in = float(c["hole_d"]) / 2 + 0.15
+            probes = [_probe_ring(x, y, -0.6, -0.05, r_in).moved(loc), _probe_ring(x, y, T + 0.05, T + 0.6, r_in).moved(loc)]
+            held += any(_overlap(sh, pr) > 0.05 for pr in probes for _, sh in others)
+        if held >= min(2, len(c["holes"])) and held == len(c["holes"]):
+            row["mount"] = {"holes": len(c["holes"]), "held": held}
+            return
     L, W = (c.get("pcb") or c.get("body") or c.get("size"))[:2]
     # a part soldered through a board seats on its body (the pins pass through); others sit on their lowest feature
     zs = 0.0 if c.get("mount") == "pins" else min([lo[2] for _, lo, _ in c.get("blocks", [])] + [0.0])

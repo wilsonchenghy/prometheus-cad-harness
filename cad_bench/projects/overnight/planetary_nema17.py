@@ -82,8 +82,9 @@ parts["motor_shaft"] = Rot(0, 0, IN) * nema17_shaft(shaft_len=11.0)
 lo = square(0.0, H_LO)
 lo -= along_z(11.25, -0.1, 2.2)                                  # the motor's 22 mm pilot boss
 lo -= along_z(3.2, 2.0, Z_FLOOR + 0.1)                           # the shaft
-lo -= ring_air(Z_FLOOR, C1_Z0 - 0.3 - Z_FLOOR)                   # ring 1 (z 3.5 .. 11.2)
-lo -= along_z(CAV_R, C1_Z0 - 0.3, H_LO + 0.1)                    # carrier 1 turns here
+lo -= ring_air(Z_FLOOR, H_LO + 0.1 - Z_FLOOR)                    # ring 1 (z 3.5 .. 14): the teeth run out of the top,
+lo -= along_z(CAV_R, C1_Z0 - 0.3, H_LO + 0.1)                    # so the carrier with its planets drops in; carrier 1
+                                                                 # turns in the bore above the planets
 up = square(H_LO, H_UP)
 up -= ring_air(H_LO, C2_Z0 - 0.2 - H_LO)                         # ring 2 (z 14 .. 23.8)
 up -= along_z(CAV_R, C2_Z0 - 0.2, H_UP + 0.1)

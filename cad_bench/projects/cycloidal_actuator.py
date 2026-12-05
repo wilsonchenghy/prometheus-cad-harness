@@ -269,7 +269,8 @@ def _shaft():
                           (SHAFT_D / 2, Z_COLLAR1), (SHAFT_D / 2, Z_FB1), (0, Z_FB1)])
     sh += Pos(ECC, 0, Z_LOBE0) * Cylinder(eb_d / 2, Z_LOBE_MID - Z_LOBE0, align=C_MIN)
     sh += Pos(-ECC, 0, Z_LOBE_MID) * Cylinder(eb_d / 2, Z_LOBE1 - Z_LOBE_MID, align=C_MIN)
-    sh -= Pos(SHAFT_D / 2 - FLAT, -10, Z_ROT0) * Box(10, 20, Z_ST1 - Z_ROT0, align=(Align.MIN, Align.MIN, Align.MIN))   # D-flat
+    sh -= Pos(SHAFT_D / 2 - FLAT, -10, Z_SHAFT0 - 1) * Box(10, 20, Z_ST1 - Z_SHAFT0 + 1,        # D-flat, out of the rear
+                                                          align=(Align.MIN, Align.MIN, Align.MIN))   # end: the rotor slides on
     sh -= Pos(0, 0, Z_SHAFT0 - 0.01) * Cylinder(MAG_D / 2, MAG_T + 0.01, align=C_MIN)                                   # magnet pocket
     return sh
 

@@ -138,10 +138,11 @@ parts["esp32"] = esp_at * board("esp32_devkit")
 BAT_X1 = 28.0                                   # turned 180 deg: the lead at x = 28, toward +x
 parts["battery"] = Pos(BAT_X1, 15.5, Z3 + DECK_T) * Rot(0, 0, 180) * board("lipo_3s_650")
 BAT_TOP = Z3 + DECK_T + 22.0
-strap = Pos(-18.0, 0, BAT_TOP + 0.75) * Box(15.0, 34.0, 1.5)                     # over the pack ...
-for sy in (1, -1):                                                                # ... down through the slots ...
-    strap += Pos(-18.0, sy * 17.0, (Z3 - 1.5 + BAT_TOP + 1.5) / 2) * Box(15.0, 1.5, BAT_TOP + 1.5 - (Z3 - 1.5))
-strap += Pos(-18.0, 0, Z3 - 0.75) * Box(15.0, 35.5, 1.5)                         # ... and under the deck
+# a 15 mm hook-and-loop strap: one loop over the pack, down through the deck's slots and back under the deck (a
+# band 1.5 thick, its corners rounded as a tensioned strap lies)
+_s_h, _s_w = BAT_TOP + 1.5 - (Z3 - 1.5), 35.5
+strap = Plane.YZ * (RectangleRounded(_s_w, _s_h, 4.0) - RectangleRounded(_s_w - 3.0, _s_h - 3.0, 2.5))
+strap = Pos(-18.0 - 7.5, 0, (Z3 - 1.5 + BAT_TOP + 1.5) / 2) * extrude(strap, 15.0)
 parts["battery_strap"] = strap
 XT_Z = Z3 + DECK_T + 2.5
 XT_X = 34.0                                     # along y: battery side at y = +16, robot side at y = -16

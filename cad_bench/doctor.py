@@ -95,6 +95,10 @@ def checks(quick=False):
     add(OK if ps else (FAIL if not os.path.exists("/proc/self/stat") else WARN), "psutil (worker CPU / memory)",
         _ver(ps) if ps else e, "" if ps else INSTALL)
 
+    nb, e = _imp("numba")                                # (the rasterizer / AO kernels: a render phase of seconds, not minutes)
+    add(OK if nb else WARN, "numba (render kernels)", _ver(nb) if nb else e + "; renders fall back to numpy, 10-50x slower",
+        "" if nb else INSTALL)
+
     mi, e = _imp("mitsuba")
     if mi is None:
         add(WARN, "mitsuba (studio renders)", e, INSTALL)

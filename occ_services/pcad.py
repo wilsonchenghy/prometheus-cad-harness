@@ -2817,6 +2817,8 @@ def gl30(part: str = "stator", lead: bool = True) -> Part:
         a = math.radians(g["base_ang0"] + 360.0 * k / g["base_n"])
         body = body - Pos(g["base_pcd"] / 2 * math.cos(a), g["base_pcd"] / 2 * math.sin(a), -g["length"] - 0.1) * \
             Cylinder(1.25, g["base_depth"] + 0.1, align=C_MIN)
+    base = body.edges().filter_by(GeomType.CIRCLE).group_by(Axis.Z)[0].sort_by(SortBy.RADIUS)[-1:]
+    body = safe_chamfer(body, base, g["chamfer"])             # the base's chamfer, as on the can (the real part's edge)
     if lead:
         x, y, lx, ly = g["lead"]
         body = body + Pos(x, y + ly / 2 - 0.5, -g["length"] - 4.0) * Box(lx, ly, 4.2, align=C_MIN)

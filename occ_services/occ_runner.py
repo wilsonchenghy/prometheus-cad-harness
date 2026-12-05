@@ -2791,6 +2791,23 @@ def _step_feature_audit(c):
     _mark("feature_audit")
 
 
+FLEX_WORDS = {"cable", "cables", "wire", "wires", "belt", "strap", "straps", "tie", "ziptie", "zip", "webbing", "cord",
+              "hose", "velcro", "lead", "leads", "harness"}
+FLEX_MATERIALS = ("hook-and-loop", "hook and loop", "velcro", "webbing", "elastic", "silicone wire", "pvc wire")
+
+
+def _flexible_name(name, ns) -> bool:
+    """a part that goes on bent or threaded (a cable, a belt, a strap, a zip tie), by a word of its name
+    (servo_cable_5, battery_strap, zip_tie_base) or its MATERIALS (nylon hook-and-loop): never a straight move,
+    so the assembly check leaves it out"""
+    words = set(str(name).lower().replace("-", "_").split("_"))
+    if words & FLEX_WORDS:
+        return True
+    mats = ns.get("MATERIALS") if isinstance(ns.get("MATERIALS"), dict) else {}
+    m = str(mats.get(name, "")).lower()
+    return any(w in m for w in FLEX_MATERIALS)
+
+
 def _step_assembly_seq(c):
     """assembly_seq"""
     job, result = c.job, c.result
@@ -2799,8 +2816,8 @@ def _step_assembly_seq(c):
             from assembly_seq import sequence
             give = [j[:2] for j in (c.ns.get("JOINS") or []) if isinstance(j, (list, tuple)) and len(j) > 2
                     and any(w in str(j[2]).lower() for w in ("snap", "press", "clip"))]   # (they deform going in)
-            flex = {n for n, _ in c.parts if str(n).startswith(("cable_", "wire_", "belt"))}   # belts and leads go on bent,
-            #  threaded round what they wrap: not straight moves (a FLEX switch lever still must go in straight)
+            flex = {n for n, _ in c.parts if _flexible_name(n, c.ns)}   # belts, leads and straps go on bent, threaded
+            #  round what they wrap: not straight moves (a FLEX switch lever still must go in straight)
             result["assembly_seq"] = sequence({n: s for n, s in c.parts if n not in flex}, budget_s=float(job.get("assembly_budget_s", 20)), give=give)
         except Exception as e:
             c.check_error('assembly_seq', e)
