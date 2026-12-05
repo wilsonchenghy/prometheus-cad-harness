@@ -144,7 +144,10 @@ PIN_BOT = Z_D1 + 0.2
 Z_PCB0 = PCB_RECESS_D - PCB_T
 
 # ---------------- geometry: every part is a body of the SolidCraft design, posed by its INPUT_ANGLE parameter -------
-SC_DESIGN = os.path.join(os.path.dirname(scraft.__file__), "..", "cad_bench", "projects", "solidcraft", "cycloidal_actuator.sc")
+import scdesign
+_SC_DIR = os.path.join(os.path.dirname(scraft.__file__), "..", "cad_bench", "projects", "solidcraft")
+SC_DESIGN = scdesign.from_script(os.path.join(_SC_DIR, "cycloidal_actuator_build.py"),          # rebuilt when the script, or
+                                 inputs=[os.path.join(_SC_DIR, "..", "cycloidal_actuator.py")])   # the program it reads, changed
 parts = scraft.parts(SC_DESIGN, INPUT_ANGLE=f"{float(INPUT_ANGLE)} deg")
 _names = lambda stem: {n: parts[n] for n in parts if n.startswith(stem)}
 ring_pins, output_pins, dowels = _names("ring_pin_"), _names("output_pin_"), _names("dowel_")

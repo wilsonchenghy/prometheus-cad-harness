@@ -23,10 +23,14 @@ NAME=value)``. Edge and face picks are plain numbers (SolidCraft resolves a pick
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import os
 import sys
 import re
+import sys
+import time
 import tempfile
 import time
 from pathlib import Path
@@ -62,12 +66,33 @@ def _pt2(x: Num, y: Num) -> list:
     return [vx, vy]
 
 
+_TARGET: list = [None]                      # the design a build is writing (from_script / build_once set it), so a
+#   plain Design() inside a build script lands on that design's warm server and journal
+
+
 class Design(Library):
     """A SolidCraft design under construction. The modelling helpers pcad has (gears, pulleys, bosses, enclosures,
     holes, threads, text ...) are the ``Library`` methods (``sclib.py``)."""
 
-    def __init__(self, connect=False, session: Optional[scraft.Session] = None, log: bool = False):
-        self.s = session or scraft.Session(connect=connect)
+    def __init__(self, connect=False, session: Optional[scraft.Session] = None, log: bool = False,
+                 target=None, journal: Optional[bool] = None):
+        """``target``: the .sc this design will be saved as (``save`` may still name it): with SolidCraft's warm
+        server for it (scraft.daemon) the design is built on a session that outlives this process, and a journal
+        of the build's commands and replies lets the next build of the same target replay every step up to the
+        first one that changed from the journal (no kernel work), undo the engine back to there, and run only the
+        rest for real (``journal=False`` turns that off). Without a target, or with ``connect`` / ``session``, a
+        session of this process's own, as before."""
+        target = target if target is not None else _TARGET[0]
+        self.target = Path(target).resolve() if target else None
+        self.j: Optional[_Journal] = None
+        self.s = session
+        if self.s is None and not connect and self.target is not None and journal is not False and scraft.DAEMON:
+            sess = scraft.daemon(key=scraft.daemon_key(self.target))
+            if sess is not None:
+                self.s = sess
+                self.j = _Journal(self, self.target)
+        if self.s is None:
+            self.s = scraft.Session(connect=connect)
         self._n = 0
         self.log = log
         self.steps: list = []                       # every command sent, in order (the design's recipe)
@@ -91,7 +116,8 @@ class Design(Library):
         params = {k: v for k, v in params.items() if v is not None}
         if self.log:
             print("sc>", command, {k: v for k, v in params.items() if k != "points"})
-        got = self.s.batch([{"command": command, "params": params}], verbose=True)
+        got = self._io({"c": command, "p": params},
+                       lambda: self.s.batch([{"command": command, "params": params}], verbose=True), mutating=True)
         self.steps.append({"command": command, "params": params})
         res = (got.get("results") or [None])[-1] if isinstance(got, dict) else got
         if isinstance(res, dict) and isinstance(res.get("ms"), (int, float)):
@@ -101,6 +127,14 @@ class Design(Library):
             if w:
                 raise scraft.SolidCraftError(f"{command}: {w}")
         return res
+
+    def _io(self, q: dict, do: Callable, mutating: bool = False):
+        """every exchange with the engine: through the journal when there is one (a step the last build made is
+        answered from it while the build follows the journal; the first that differs puts the engine back to that
+        point and the rest runs for real), else ``do()``"""
+        if self.j is not None:
+            return self.j.io(q, do, mutating)
+        return do()
 
     def tmp(self, stem: str = "t") -> str:
         self._n += 1                                    # (a stem ending in a digit gets a "_": "_sk3" + 6 was
@@ -210,7 +244,7 @@ class Design(Library):
                 groups.setdefault(_v(r), []).append({"a": a, "b": b})
         for r, corners in groups.items():
             self.run("sketch.fillet", points=corners, radius=r)
-        st = self.s.execute("sketch.solve")
+        st = self._io({"x": "sketch.solve"}, lambda: self.s.execute("sketch.solve"))
         dof = (st or {}).get("dof") if isinstance(st, dict) else None
         if dof not in (0, None):
             raise scraft.SolidCraftError(f"profile {name}: the sketch is left with {dof} degrees of freedom: it would "
@@ -228,7 +262,7 @@ class Design(Library):
         ids = set(((made or {}).get("created") or {}).get("points") or [])
         if not ids:
             return []
-        insp = self.s.execute("sketch.inspect")
+        insp = self._io({"x": "sketch.inspect"}, lambda: self.s.execute("sketch.inspect"))
         loose = [p["id"] for p in ((insp or {}).get("points") or []) if p.get("id") in ids and not p.get("fixed")]
         if loose:
             self.run("sketch.constraint.fix", entities=loose, fixed=True)
@@ -286,7 +320,7 @@ class Design(Library):
             cr = (made or {}).get("created") or {}
             if cr.get("points"):
                 self.run("sketch.constraint.fix", entities=cr["points"], fixed=True)
-            st = self.s.execute("sketch.solve")
+            st = self._io({"x": "sketch.solve"}, lambda: self.s.execute("sketch.solve"))
             dof = (st or {}).get("dof") if isinstance(st, dict) else None
             if dof not in (0, None):
                 raise scraft.SolidCraftError(f"airfoil section {sk}: {dof} degrees of freedom left")
@@ -299,7 +333,7 @@ class Design(Library):
             cr = (made or {}).get("created") or {}
             if cr.get("points"):
                 self.run("sketch.constraint.fix", entities=cr["points"], fixed=True)
-            st = self.s.execute("sketch.solve")
+            st = self._io({"x": "sketch.solve"}, lambda: self.s.execute("sketch.solve"))
             dof = (st or {}).get("dof") if isinstance(st, dict) else None
             if dof not in (0, None):
                 raise scraft.SolidCraftError(f"ellipse section {sk}: {dof} degrees of freedom left")
@@ -312,7 +346,7 @@ class Design(Library):
             cr = (made or {}).get("created") or {}
             if cr.get("points"):                                      # held: the fit points and their handles
                 self.run("sketch.constraint.fix", entities=cr["points"], fixed=True)
-            st = self.s.execute("sketch.solve")
+            st = self._io({"x": "sketch.solve"}, lambda: self.s.execute("sketch.solve"))
             dof = (st or {}).get("dof") if isinstance(st, dict) else None
             if dof not in (0, None):
                 raise scraft.SolidCraftError(f"spline section {sk}: {dof} degrees of freedom left")
@@ -333,7 +367,7 @@ class Design(Library):
                     raise scraft.SolidCraftError(f"section circle: expected a diameter dimension, got {dim}")
         else:
             sk = self._closed_sketch(plane, sec)
-        st = self.s.execute("sketch.solve")
+        st = self._io({"x": "sketch.solve"}, lambda: self.s.execute("sketch.solve"))
         dof = (st or {}).get("dof") if isinstance(st, dict) else None
         if dof not in (0, None):
             raise scraft.SolidCraftError(f"section sketch {sk}: {dof} degrees of freedom left: it would move when a "
@@ -681,6 +715,7 @@ class Design(Library):
                 export_step(scraft._detached(shape), path)
             except RuntimeError:
                 export_step(Compound(children=[Solid(s.wrapped) for s in shape.solids()]), path)
+            path = _stable_step(path, _shape_key(shape))   # named by its geometry: the same part, the same command
             try:
                 got = self.insert_step(path, name)
             except scraft.SolidCraftError as e:
@@ -688,7 +723,8 @@ class Design(Library):
                     raise
                 got, why = None, str(e)[-120:]        # SolidCraft cannot read it (a solid its STEP reader does not
         finally:                                      # support yet: "SMLib renumbered the solid's faces", one part
-            os.unlink(path)                           # of the QDD quadruped, Nov 28)
+            if os.path.exists(path) and not str(path).startswith(str(_STEPS)):
+                os.unlink(path)                       # of the QDD quadruped, Nov 28)
         if got is None:                               # a stand-in: its bounding box as a body, the exact shape
             bb = shape.bounding_box()                 # kept beside the design and placed by the probe (scraft.parts
             got = [self.box_corner(name, [max(bb.max.X - bb.min.X, 1e-3), max(bb.max.Y - bb.min.Y, 1e-3),
@@ -719,7 +755,7 @@ class Design(Library):
                         by_col.setdefault(c, []).append(f"{name}#{k}" if len(got) > 1 else got[0])
                 for c, bodies in by_col.items():
                     try:
-                        self.s.call("call_command", id="appearance.assign", params={"bodies": bodies, "color": c})
+                        self.run("appearance.assign", bodies=bodies, color=c)   # (journaled: a change)
                     except Exception:                 # (an older SolidCraft: scraft.paint colours them on save)
                         pass
         try:                                          # its placement as a Location (Pos(...) * board(...)): a board's
@@ -737,7 +773,7 @@ class Design(Library):
             self.meta[name] = meta
         if probe:
             self._probe(name)
-            if self.keep_exact or not _step_round_trips(shape):   # OCCT cannot read it back from STEP (pcad's ball
+            if self.keep_exact or not _step_round_trips(shape, path):   # OCCT cannot read it back from STEP (pcad's ball
                 self.exact[name] = shape              # bearings: invalid, 5-10 % too big): kept as BREP beside the
         try:                                          # design on save (<design>.parts/<name>.brep)
             self._inserted.append((name, scraft._vertices(shape), float(shape.volume), float(shape.area), shape, probe))
@@ -824,7 +860,16 @@ class Design(Library):
         return name
 
     def _probe(self, name: str):
-        got = self.insert_step(_probe_step(), f"{name}#probe")
+        from build123d import export_step
+        fd, path = tempfile.mkstemp(suffix=".step", prefix="scd_probe_")
+        os.close(fd)
+        try:
+            export_step(scraft.probe_solid(), path)
+            path = _stable_step(path)
+            got = self.insert_step(path, f"{name}#probe")
+        finally:
+            if os.path.exists(path) and not str(path).startswith(str(_STEPS)):
+                os.unlink(path)
         if len(got) == 1 and got[0] != f"{name}#probe":
             self.rename(got[0], f"{name}#probe")
 
@@ -890,7 +935,7 @@ class Design(Library):
         for _ in range(12):
             if set(self.bodies()) == bodies_before:
                 return
-            self.s.execute("edit.undo")
+            self._io({"c": "edit.undo", "p": {}}, lambda: self.s.execute("edit.undo"), mutating=True)
             if self.steps:
                 self.steps.pop()
 
@@ -1199,6 +1244,13 @@ class Design(Library):
         in SolidCraft as one Fillet feature (editable: its radius, its edges). ``keep(edge)`` -> True leaves an edge
         sharp; ``edge`` is {"mid", "start", "end", "length", "edge" (build123d)}. When the whole set will not take
         the size at once, chains that will are found by halving, then the rest at half the size, as pcad does."""
+        if self.j is not None:                        # (one journal entry: a replay skips the edge search and the
+            q = {"eb": body, "size": float(size), "chamfer": bool(chamfer), "max_len": float(max_len),
+                 "budget_s": float(budget_s), "keep": _code_sig(keep)}   #  fillet calls it made, when the body and
+            return self.j.span(q, lambda: self._edge_break(body, size, keep, chamfer, max_len, budget_s))  # the rule
+        return self._edge_break(body, size, keep, chamfer, max_len, budget_s)                          # are as before)
+
+    def _edge_break(self, body, size, keep, chamfer, max_len, budget_s) -> dict:
         try:
             from form_check import outer_edges
         except ImportError:
@@ -1375,19 +1427,22 @@ class Design(Library):
 
     # ---- reading back -------------------------------------------------------------------------------------------
     def bodies(self) -> list:
-        info = self.s.call("inspect_design", measure=False, sketches=False)
-        return [b["name"] for b in (info.get("bodies") or [])]
+        return list(self._io({"b": 1}, lambda: [b["name"] for b in (
+            self.s.call("inspect_design", measure=False, sketches=False).get("bodies") or [])]))
 
     def measure(self, body: Optional[str] = None) -> dict:
-        m = self.s.measure(summary=False) if body is None else self.s.measure(body=body)
+        m = self._io({"m": body}, lambda: self.s.measure(summary=False) if body is None else self.s.measure(body=body))
         return {b["name"]: b for b in (m.get("bodies") or [])}
 
     def edges(self, body: str) -> list:
-        got = self.s.execute("model.edges", body=body)
+        got = self._io({"e": body}, lambda: self.s.execute("model.edges", body=body))
         return got.get("edges", []) if isinstance(got, dict) else got
 
     def body_shape(self, body: str):
         """The body as SolidCraft has it now, as a build123d Solid (through STEP)."""
+        if self.j is not None:                        # (the STEP kept in the journal: a replay reads it back)
+            path = self._io({"s": body}, lambda: self.j.export_step(body))
+            return scraft._load_step(path)
         fd, path = tempfile.mkstemp(suffix=".step", prefix="scd_")
         os.close(fd)
         try:
@@ -1398,6 +1453,10 @@ class Design(Library):
 
     def save(self, path, overwrite: bool = True):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
+        if self.j is not None:
+            if not self.j._apply_patches():           # (features the script changed: edited in place; else for real)
+                self.j._go_live()
+            self.j._apply_params()                    # (parameters the script changed: set on the finished design)
         got = self.s.save(str(Path(path).resolve()), overwrite=overwrite)
         # SolidCraft leaves its model cache (every feature's result: an open then reads the bodies instead of
         # evaluating the whole timeline) out of a save made while a background check still runs (an imported bought
@@ -1411,6 +1470,8 @@ class Design(Library):
             got = self.s.save(str(Path(path).resolve()), overwrite=True)
         if isinstance(got, dict) and got.get("cache_not_saved"):
             self.notes.append({"save": str(path), "cache_not_saved": got["cache_not_saved"]})
+        if self.j is not None:
+            self.j.saved(Path(path).resolve())
         if self.exact or self.meta or self.own or self.notes:   # the bought parts OCCT cannot read back from STEP,
             import json as _json                    # exact; the placed ones in their own frame; labels, colours,
             import zipfile                          # placements; and what did not come out as asked
@@ -1445,6 +1506,8 @@ class Design(Library):
         return got
 
     def close(self):
+        if self.j is not None:
+            self.j.close()
         self.s.close()
 
     def __enter__(self):
@@ -1576,18 +1639,455 @@ def _step_round_trips_uncached(shape) -> bool:
     from build123d import export_step, import_step
     fd, path = tempfile.mkstemp(suffix=".step", prefix="scd_rt_")
     os.close(fd)
+
+
+_STEPS = scraft.CACHE / "steps"
+
+
+def _shape_key(shape) -> Optional[str]:
+    """a shape's identity for naming its STEP: its exact geometry and placement (incr_cache.strong_key), label and
+    colour. OCCT's STEP writer is not byte-stable for the same shape (a cosmetic-thread screw came out different
+    in the same process), so the bytes alone would make an unchanged part a changed command."""
     try:
-        try:
-            export_step(shape, path)
-        except RuntimeError:                         # (a part still parented to a program's result: its solids,
-            from build123d import Compound, Solid    #  as shape() exports it)
-            export_step(Compound(children=[Solid(x.wrapped) for x in shape.solids()]), path)
-        back = import_step(path)
-        return back.is_valid and abs(back.volume - shape.volume) <= 1e-6 * max(1.0, abs(shape.volume))
+        import incr_cache
+        k = incr_cache.strong_key(shape)
     except Exception:
-        return False
+        return None
+    col = getattr(shape, "color", None)
+    try:
+        col = tuple(round(float(c), 6) for c in col.to_tuple()) if col is not None else None
+    except Exception:
+        col = None
+    return hashlib.sha1(f"{k}|{getattr(shape, 'label', '')}|{col}".encode()).hexdigest()
+
+
+def _stable_step(path, key: Optional[str] = None) -> str:
+    """a STEP file moved to the cache under the name of its content (the DATA section: the header carries the time
+    it was written): the same shape exported twice is the same file, so the command that inserts it is the same
+    command to the journal. Returns the new path (the old one is gone)."""
+    try:
+        if key:
+            h = key[:24]
+        else:
+            data = Path(path).read_bytes()
+            i = data.find(b"DATA;")
+            h = hashlib.sha1(data[i:] if i >= 0 else data).hexdigest()[:24]
+        _STEPS.mkdir(parents=True, exist_ok=True)
+        dst = _STEPS / f"scd_{h}.step"             # ("scd_": scraft.off_library knows the harness's own imports by it)
+        if not dst.exists():
+            os.replace(path, dst)
+        else:
+            os.unlink(path)
+        return str(dst)
+    except OSError:
+        return str(path)
+
+
+def _code_sig(fn) -> Optional[str]:
+    """a callable's identity for the journal: its code and constants (a ``keep`` lambda), hashed"""
+    if fn is None:
+        return None
+    import types
+    co = getattr(fn, "__code__", None)
+    if co is None:
+        return repr(fn)
+
+    def sig(c):
+        return (c.co_code, tuple(sig(k) if isinstance(k, types.CodeType) else repr(k) for k in c.co_consts))
+    h = hashlib.sha1(repr(sig(co)).encode())
+    for c in (getattr(fn, "__closure__", None) or ()):
+        try:
+            h.update(repr(c.cell_contents).encode())
+        except Exception:
+            h.update(b"?")
+    return h.hexdigest()[:16]
+
+
+_FEATURE_FIELDS = {                                 # command -> {its parameter: the feature's field}, for the
+    "solid.box": {"length": "length", "width": "width", "height": "height", "center": "corner", "corner": "corner"},
+    "solid.cylinder": {"radius": "radius", "height": "height", "base": "base"},   # values timeline.edit can change
+    "solid.sphere": {"radius": "radius", "center": "center"},
+    "solid.move": {"translate": "translate", "angle": "angle", "origin": "origin"},
+    "solid.fillet": {"radius": "radius"},
+    "solid.chamfer": {"distance": "distance"},
+    "solid.extrude": {"distance": "distance"},
+}
+
+
+def _geometry_read(q: dict) -> bool:
+    """a request whose reply depends on the bodies' geometry (not their names): an edge list, a measurement, a
+    body's shape"""
+    return any(k in q for k in ("e", "m", "s"))
+
+
+def _plain(q):
+    """a request as JSON reads it back (lists for tuples, floats as floats): what the journal compares"""
+    return json.loads(json.dumps(q, sort_keys=True, default=str))
+
+
+class _Journal:
+    """The build of one design, step by step, on its warm server (scraft.daemon): every exchange with the engine
+    (q: the request, r: the reply, or err: what it raised; u: the undo depth after a change) in order. The next
+    build of the same design starts with the engine's design exactly as this build left it (the checkpoint taken
+    at save, restored: a MOTION pose's parameter changes undone with it) and follows the journal: a request that
+    matches the next entry is answered from it, with no kernel work; at the first one that does not, the engine goes
+    back to the last checkpoint before it (one every few changes), runs the matched changes after that again, and
+    everything after runs for real. A design whose journal cannot be followed (the server
+    restarted, the undo history gone) is built from an empty design, every step for real, as before.
+
+    Replayed: the gallery's phone stand (~470 steps) in well under a second against ~20 s; an edit near the end of
+    the script costs the steps after it."""
+
+    def __init__(self, d: "Design", target: Path):
+        self.d = d
+        self.s = d.s
+        self.target = target
+        self.dir = scraft._mk(scraft.CACHE / "journals" / scraft.daemon_key(target))
+        self.file = self.dir / "journal.json"
+        self.prev: list = []
+        self.new: list = []
+        self.i = 0                                  # the next journal entry to match
+        self.live = False                           # following the journal until the first step that differs
+        self.stats = {"replayed": 0, "ran": 0, "cold": False}
+        self.lock = scraft._daemon_lock(self.dir.name)
+        self.lock.acquire()
+        prev = None
+        try:
+            prev = json.loads(self.file.read_text())
+        except (OSError, ValueError):
+            pass
+        st = scraft._daemon_state(scraft.daemon_key(target))
+        ok = False
+        if prev and prev.get("server") == st.get("started") and prev.get("cli") == scraft.version():
+            try:                                    # the engine's design as the journal left it (or back to it)
+                ins = self._inspect()
+                if ins.get("revision") != prev.get("revision") and prev.get("checkpoint") is not None:
+                    self.s.execute("edit.restore_checkpoint", checkpoint=prev["checkpoint"])
+                    ins = self._inspect()
+                ok = ins.get("revision") == prev.get("revision")
+            except scraft.SolidCraftError:
+                ok = False
+        self.base: dict = {}                        # parameter -> the expression its parameters.add step holds
+        self.now: dict = {}                         # parameter -> the expression the engine's design holds now
+        self.script: dict = {}                      # parameter -> the expression this build asked (in order)
+        if ok:
+            self.prev = list(prev.get("entries") or [])
+            self.base = dict(prev.get("base") or {})
+            self.now = dict(prev.get("now") or {})
+            scraft._daemon_state(scraft.daemon_key(target), params={})   # (a pose's parameters: restored away)
+        else:                                       # from nothing: an empty design, every step for real
+            self.live = True
+            self.stats["cold"] = True
+        self.changes = 0                            # changes run for real in this build (checkpoint spacing)
+        self.patches: list = []                     # (entry index, {"feature", "set"}): feature edits pending
+        if not ok:
+            self._start()
+        elif self.prev and "start" in (self.prev[0].get("q") or {}):
+            self.new.append(dict(self.prev[0]))
+            self.i = 1
+        n_prev = sum(1 for e in self.prev if "c" in (e.get("q") or {}))
+        self.cp_every = max(8, -(-n_prev // 12)) if n_prev else 24   # (<= 12 a build: the engine keeps 16)
+
+    def _inspect(self) -> dict:
+        got = self.s.call("inspect_design", measure=False, sketches=False)
+        return got if isinstance(got, dict) else {}
+
+    # -- the gate --
+    def io(self, q: dict, do: Callable, mutating: bool):
+        q = _plain(q)
+        self._note_param(q)
+        if not self.live and self.patches and _geometry_read(q):
+            self._go_live()                         # (a read of geometry a pending feature edit changes: for real)
+        if not self.live:
+            fp = self._feature_patch(q) if self.i < len(self.prev) and self.prev[self.i].get("q") != q else None
+            if self.i < len(self.prev) and (self.prev[self.i].get("q") == q or self._patchable(q) or fp):
+                e = {k: v for k, v in self.prev[self.i].items()}
+                e["q"] = q                          # (a parameter's new expression: the step is kept, the value
+                self.i += 1                         #  is set on the finished design: parametric, as in the app;
+                if fp:                              #  a feature's new values: edited in place at save)
+                    self.patches.append((len(self.new), fp))
+                self.new.append(e)
+                self.stats["replayed"] += 1
+                if "err" in e:
+                    raise scraft.SolidCraftError(e["err"])
+                return e.get("r")
+            self._go_live()
+        e: dict = {"q": q}
+        try:
+            r = do()
+        except scraft.SolidCraftError as ex:
+            e["err"] = str(ex)
+            self.new.append(e)
+            raise
+        e["r"] = r
+        self.new.append(e)
+        self.stats["ran"] += 1
+        if mutating:
+            self._after_change(e)
+        return r
+
+    def _note_param(self, q: dict) -> None:
+        if q.get("c") == "parameters.add" and isinstance(q.get("p"), dict) and q["p"].get("name"):
+            self.script[q["p"]["name"]] = q["p"].get("expression")
+
+    def _patchable(self, q: dict) -> bool:
+        """the next journal entry is this parameter's add step with another expression (the same name and unit):
+        a design edit a parameter change on the built design makes, no step re-run"""
+        pq = self.prev[self.i].get("q") or {}
+        if q.get("c") != "parameters.add" or pq.get("c") != "parameters.add":
+            return False
+        a, b = q.get("p") or {}, pq.get("p") or {}
+        return bool(a.get("name")) and a.get("name") == b.get("name") and a.get("unit") == b.get("unit") \
+            and a.get("expression") != b.get("expression") and "err" not in self.prev[self.i]
+
+    def _apply_params(self, only_existing: bool = False) -> int:
+        """the engine's parameters set to what the script asked, where they differ (one coalesced batch; a
+        parameter not added yet is left for its own step): how many were set"""
+        todo = [(n, x) for n, x in self.script.items() if self.now.get(n) != x and (not only_existing or n in self.now)]
+        if not todo:
+            return 0
+        cmds = [{"command": "parameters.change", "params": {"name": n, "expression": x}} for n, x in todo]
+        self.s.batch(cmds, verbose=False, coalesce_parameters=True)
+        for n, x in todo:
+            self.now[n] = x
+        self.stats["params_set"] = self.stats.get("params_set", 0) + len(todo)
+        return len(todo)
+
+    def _after_change(self, e: dict) -> None:
+        """a change that ran for real: the parameters it added, and every CP_EVERY changes a checkpoint of the
+        engine (where a later build that differs from here on goes back to: SolidCraft's undo history keeps only
+        its last 200 steps, so a long build cannot be undone step by step)"""
+        q = e["q"]
+        if q.get("c") == "parameters.add":          # run for real: the history holds this expression
+            self.base[q["p"]["name"]] = q["p"].get("expression")
+            self.now[q["p"]["name"]] = q["p"].get("expression")
+        self.changes += 1
+        if self.changes % self.cp_every == 0:
+            self._checkpoint(e)
+
+    def _checkpoint(self, e: dict) -> None:
+        try:
+            got = self.s.execute("edit.checkpoint")
+            cp = got.get("checkpoint") if isinstance(got, dict) else None
+        except scraft.SolidCraftError:
+            cp = None
+        if cp is not None:
+            e["cp"], e["now"], e["base"] = cp, dict(self.now), dict(self.base)
+
+    def span(self, q: dict, do: Callable):
+        """a group of exchanges as one entry (edge_break): replayed as a whole (its inner entries skipped) when
+        ``q`` matches, else run for real with its inner entries journaled inside it"""
+        q = _plain(q)
+        if not self.live and self.patches:
+            self._go_live()
+        if not self.live and self.i < len(self.prev) and self.prev[self.i].get("q") == q:
+            n = int(self.prev[self.i].get("n") or 0)
+            self.new.extend(dict(e) for e in self.prev[self.i:self.i + 1 + n])
+            e = self.prev[self.i]
+            self.i += 1 + n
+            self.stats["replayed"] += 1 + n
+            if "err" in e:
+                raise scraft.SolidCraftError(e["err"])
+            return e.get("r")
+        if not self.live:
+            self._go_live()
+        at = len(self.new)
+        self.new.append({"q": q})
+        try:
+            r = do()
+        except scraft.SolidCraftError as ex:
+            self.new[at]["err"] = str(ex)
+            self.new[at]["n"] = len(self.new) - at - 1
+            raise
+        self.new[at]["r"] = r
+        self.new[at]["n"] = len(self.new) - at - 1
+        self.stats["ran"] += 1
+        return r
+
+    def _start(self) -> None:
+        """an empty design, with a checkpoint of it as the journal's first entry (a build that differs before its
+        first checkpoint goes back to it)"""
+        self.s.call("new_design")
+        self.base, self.now = {}, {}
+        e = {"q": {"start": 1}}
+        self._checkpoint(e)
+        self.new.append(e)
+
+    def _feature_patch(self, q: dict) -> Optional[dict]:
+        """the next journal entry is the same feature command with other values in fields its feature keeps (a box's
+        length, a cylinder's radius, a move's angle, a fillet's radius): {"feature": id, "set": {field: value}} to
+        edit it in place, or None"""
+        pe = self.prev[self.i]
+        pq = pe.get("q") or {}
+        c = q.get("c")
+        if c not in _FEATURE_FIELDS or pq.get("c") != c or "err" in pe or not isinstance(pe.get("r"), dict):
+            return None
+        res = (pe["r"].get("results") or [None])[-1] if "results" in pe["r"] else pe["r"]   # (a batch's reply)
+        fid = res.get("feature") if isinstance(res, dict) else None
+        a, b = q.get("p") or {}, pq.get("p") or {}
+        if not isinstance(fid, int) or set(a) != set(b):
+            return None
+        allowed = _FEATURE_FIELDS[c]
+        out = {}
+        for k in a:
+            if a[k] == b[k]:
+                continue
+            if k not in allowed:
+                return None
+            out[allowed[k]] = a[k]
+        return {"feature": fid, "set": out} if out else None
+
+    def _apply_patches(self) -> bool:
+        """the pending feature edits made in the engine (timeline.edit: each feature and what depends on it rebuilt,
+        nothing else), checked: no feature newly failing and the same bodies as before. False: not applied (the
+        caller goes back to before the first one and runs the rest for real)"""
+        if not self.patches:
+            return True
+        before = sorted(b["name"] for b in (self._inspect().get("bodies") or []))
+        try:
+            for _, fp in self.patches:
+                got = self.s.execute("timeline.edit", feature=fp["feature"], set=fp["set"])
+                if isinstance(got, dict) and got.get("failing"):
+                    raise scraft.SolidCraftError(f"timeline.edit {fp}: {got['failing']}")
+        except scraft.SolidCraftError:
+            return False
+        after = sorted(b["name"] for b in (self._inspect().get("bodies") or []))
+        if after != before:
+            return False
+        first = self.patches[0][0]
+        for e in self.new[first:]:                  # (checkpoints after the first edit hold the old geometry)
+            e.pop("cp", None)
+        self.stats["features_edited"] = len(self.patches)
+        self.patches = []
+        return True
+
+    def _go_live(self):
+        """the first step that differs from the journal: the engine back to the state after the matched steps (the
+        last checkpoint among them restored, the matched changes after it run again), then on for real. With
+        feature edits pending, from the last checkpoint before the first of them (they run as steps instead)."""
+        self.live = True
+        lim = self.patches[0][0] if self.patches else len(self.new)
+        self.patches = []
+        c = next((k for k in range(min(lim, len(self.new)) - 1, -1, -1) if "cp" in self.new[k]), None)
+        if c is None:
+            return self._cold()
+        cpe = self.new[c]
+        try:
+            self.s.execute("edit.restore_checkpoint", checkpoint=cpe["cp"])
+        except scraft.SolidCraftError:               # (dropped: more than the engine's 16 were taken since)
+            return self._cold()
+        self.now, self.base = dict(cpe.get("now") or {}), dict(cpe.get("base") or {})
+        del cpe["cp"]
+        self._checkpoint(cpe)                       # (restoring used it up: the same state, kept again)
+        tail, self.new = self.new[c + 1:], self.new[:c + 1]
+        self.stats["restored_at"] = c
+        self._rerun(tail)
+
+    def _rerun(self, entries: list) -> None:
+        """the changes among ``entries`` run again for real, in order (reads need no re-run: their replies were
+        this same state's); a step that failed then is tried again and fails the same way"""
+        for e in entries:
+            q = e["q"]
+            if "c" not in q:
+                self.new.append(e)
+                continue
+            try:
+                r = self.s.batch([{"command": q["c"], "params": q["p"]}], verbose=True) if q["c"] != "edit.undo" \
+                    else self.s.execute("edit.undo")
+            except scraft.SolidCraftError as ex:
+                self.new.append({"q": q, "err": str(ex)})
+                continue
+            ne = {"q": q, "r": r}
+            self.new.append(ne)
+            self.stats["rerun"] = self.stats.get("rerun", 0) + 1
+            self._after_change(ne)
+        self._apply_params(only_existing=True)
+
+    def _cold(self):
+        self.stats["cold"] = True
+        redo, self.new = [e for e in self.new if "start" not in e["q"]], []
+        self._start()
+        self._rerun(redo)
+
+    def export_step(self, body: str) -> str:
+        """body_shape's STEP, kept in the journal folder (a replay reads it back)"""
+        path = self.dir / f"shape_{len(self.new):05d}.step"
+        self.s.export(str(path), format="step", bodies=[body])
+        return str(path)
+
+    def saved(self, path: Path):
+        """the design was saved: a checkpoint of the engine (the next build starts from it) and the journal written"""
+        cp = None
+        try:
+            got = self.s.execute("edit.checkpoint")
+            cp = (got or {}).get("checkpoint") if isinstance(got, dict) else None
+        except scraft.SolidCraftError:
+            cp = None
+        ins = self._inspect()
+        key = scraft.daemon_key(self.target)
+        st = scraft._daemon_state(key)
+        rec = {"entries": self.new, "revision": ins.get("revision"), "undo": ins.get("undo"), "checkpoint": cp,
+               "server": st.get("started"), "cli": scraft.version(), "saved": str(path), "stats": self.stats,
+               "base": self.base, "now": self.now}
+        tmp = self.file.with_suffix(".tmp%d" % os.getpid())
+        tmp.write_text(json.dumps(rec))
+        tmp.replace(self.file)
+        try:                                        # the server holds this file now: scraft.parts exports from it
+            scraft._daemon_state(key, design=str(path), mtime_ns=path.stat().st_mtime_ns, params={})
+        except OSError:
+            pass
+        keep = {f"shape_{k:05d}.step" for k, e in enumerate(self.new) if "s" in (e.get("q") or {})}
+        for f in self.dir.glob("shape_*.step"):
+            if f.name not in keep:
+                try:
+                    f.unlink()
+                except OSError:
+                    pass
+
+    def close(self):
+        try:
+            self.lock.release()
+        except Exception:
+            pass
+
+
+def _step_round_trips(shape, step_path=None) -> bool:
+    """does OCCT read ``shape`` back from its own STEP as the same solid? ``step_path``: the STEP shape() just wrote
+    of it (read back, not written again); the verdict is kept beside a stable STEP (<hash>.step.rt), so a part
+    inserted again costs nothing here."""
+    from build123d import export_step, import_step
+    memo = None
+    if step_path and str(step_path).startswith(str(_STEPS)) and os.path.exists(step_path):
+        memo = Path(str(step_path) + ".rt")
+        try:
+            return memo.read_text().strip() == "1"
+        except OSError:
+            pass
+    path = str(step_path) if step_path and os.path.exists(step_path) else None
+    own = path is None
+    if own:
+        fd, path = tempfile.mkstemp(suffix=".step", prefix="scd_rt_")
+        os.close(fd)
+    try:
+        if own:
+            try:
+                export_step(shape, path)
+            except RuntimeError:                         # (a part still parented to a program's result: its solids,
+                from build123d import Compound, Solid    #  as shape() exports it)
+                export_step(Compound(children=[Solid(x.wrapped) for x in shape.solids()]), path)
+        back = import_step(path)
+        ok = bool(back.is_valid and abs(back.volume - shape.volume) <= 1e-6 * max(1.0, abs(shape.volume)))
+    except Exception:
+        ok = False
     finally:
-        os.unlink(path)
+        if own:
+            os.unlink(path)
+    if memo is not None:
+        try:
+            memo.write_text("1" if ok else "0")
+        except OSError:
+            pass
+    return ok
 
 
 def naca4_dat(code: str, n: int = 40) -> str:
@@ -1741,11 +2241,15 @@ def build_once(fn, out: Optional[str] = None, **kw) -> str:
         return str(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.sc")
-    with Design() as d:
-        fn(d, **kw)
+    with Design(target=path) as d:                   # (the design's warm server and journal: an edit to the
+        fn(d, **kw)                                  #  function re-runs only the steps after it)
         d.save(str(tmp))
         notes = list(d.notes)
     os.replace(tmp, path)
+    try:                                             # the server holds the saved design: parts() exports from it
+        scraft._daemon_state(scraft.daemon_key(path), design=str(path), mtime_ns=path.stat().st_mtime_ns)
+    except OSError:
+        pass
     side = scraft.sidecar(tmp)
     if side.exists():                                # (bought parts kept as BREP move with the design)
         dst = scraft.sidecar(path)
@@ -1816,3 +2320,105 @@ def _solid_colors(shape):
     if not sc:
         return None
     return [None if c is None else "#%02x%02x%02x" % tuple(int(round(255 * v)) for v in c) for _, c in sc]
+
+
+def from_script(build_py, out=None, inputs: Iterable = (), **kw) -> str:
+    """The design a build script writes (``NAME_build.py`` with ``build(out_path, **kw)``, as the gallery's
+    SolidCraft designs: ``cad_bench/projects/solidcraft/phone_stand_build.py``), built again when the script, one
+    of its ``inputs`` (files it reads: the plain program it takes its numbers from), these helpers or SolidCraft
+    changed, else left as it is. Returns the design's path (``out``, default ``NAME.sc`` beside the script). A
+    harness program calls it in place of a fixed .sc path:
+
+        SC_DESIGN = scdesign.from_script(os.path.join(HERE, "phone_stand_build.py"))
+        parts = scraft.parts(SC_DESIGN, NOTCH=NOTCH)
+
+    so one round (``agent_build NAME_sc.py out/``) takes an edit to the build script through SolidCraft and the
+    checks. The build runs on the design's warm server with its journal (Design): only the steps after the edit
+    are computed."""
+    build_py = Path(build_py).resolve()
+    stem = build_py.name[:-len("_build.py")] if build_py.name.endswith("_build.py") else build_py.stem
+    path = Path(out).resolve() if out else build_py.with_name(stem + ".sc")
+    files = [build_py] + [Path(f).resolve() for f in inputs]
+    try:                                             # each file is an input of the program (reactive re-runs)
+        import reactive
+        for f in files:
+            reactive.watch_file(f)
+    except Exception:
+        pass
+    h = hashlib.sha256()
+    for f in files:
+        try:
+            h.update(f.read_bytes())
+        except OSError:
+            h.update(b"missing")
+    h.update(json.dumps(sorted((k, repr(v)) for k, v in kw.items())).encode())
+    h.update(scraft.version().split(" ")[1].encode() if len(scraft.version().split(" ")) > 1 else b"")   # (its
+    h.update(_helpers_key().encode())               # release, not this binary's size: a checkout's design is current)
+    key = h.hexdigest()[:24]
+    stamp = scraft.sidecar(path) / "build.key"      # beside the design (committed with it): a fresh clone does not
+    if path.exists() and stamp.exists() and stamp.read_text().strip() == key:     # rebuild a design that is current
+        return str(path)
+    failed = scraft._mk(scraft.CACHE / "designs") / f"failed_{scraft.daemon_key(path)}.key"
+    legacy = path.exists() and not stamp.exists()   # (a design saved before build stamps: kept if its script fails)
+    if legacy and failed.exists() and failed.read_text().strip() == key:
+        BUILD_NOTES[str(path)] = [f"{build_py.name} does not build with this SolidCraft: the saved {path.name} is used"]
+        return str(path)
+    import types
+    mod = types.ModuleType(f"_scbuild_{stem}")       # the source as it is now (never a stale .pyc: an edit that
+    mod.__file__ = str(build_py)                     # keeps the file's size within the same second would be missed)
+    sys.path.insert(0, str(build_py.parent))
+    try:
+        exec(compile(build_py.read_text(), str(build_py), "exec"), mod.__dict__)
+    finally:
+        try:
+            sys.path.remove(str(build_py.parent))
+        except ValueError:
+            pass
+    build = getattr(mod, "build", None)
+    if build is None:
+        raise scraft.SolidCraftError(f"{build_py.name}: no build(out_path) function")
+    t0 = time.time()
+    _TARGET[0] = path
+    try:
+        notes = build(str(path), **kw)
+    except scraft.SolidCraftError as e:
+        if not legacy:                              # (the person's or the agent's edit broke the build: say so)
+            raise
+        failed.write_text(key + "\n")             # (tried once for this script; the saved design stays)
+        msg = f"{build_py.name} does not build with this SolidCraft ({str(e)[-160:]}): the saved {path.name} is used"
+        print(f"[scdesign] {msg}", file=sys.stderr)
+        BUILD_NOTES[str(path)] = [msg]
+        return str(path)
+    finally:
+        _TARGET[0] = None
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.write_text(key + "\n")
+    BUILD_NOTES[str(path)] = list(notes or []) if isinstance(notes, (list, tuple)) else []
+    BUILD_SECONDS[str(path)] = round(time.time() - t0, 2)
+    return str(path)
+
+
+BUILD_SECONDS: dict = {}                             # from_script: how long each design's last build took
+
+
+_PROGRAMS: dict = {}                                 # program file -> (its content's hash, its namespace)
+
+
+def program(path, name: str = "__prometheus_occ__"):
+    """A harness program run once for its numbers, profiles and part shapes (a build script that draws a plain
+    build123d program's parts in SolidCraft: ``g = scdesign.program(".../cycloidal_actuator.py")``, then
+    ``g.HOUSING_R``, ``g.parts["stator"]``). Kept for as long as this process lives, while the file is unchanged: in
+    a warm session (agent_build's next rounds) an edit to the build script does not run the program again (the
+    cycloidal actuator's: 20 s of its 23 s rebuild). The namespace comes back as an object with its names as
+    attributes."""
+    path = Path(path).resolve()
+    src = path.read_text()
+    h = hashlib.sha256(src.encode()).hexdigest()
+    got = _PROGRAMS.get(str(path))
+    if got is not None and got[0] == h:
+        return got[1]
+    ns = {"__name__": name, "__file__": str(path)}
+    exec(compile(src, path.name, "exec"), ns, ns)
+    g = type("P", (), ns)
+    _PROGRAMS[str(path)] = (h, g)
+    return g

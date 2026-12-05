@@ -31,7 +31,7 @@ def section(h, s=1.0):
 
 
 def build(out_path, connect=False, log=False):
-    d = Design(connect=connect, log=log)
+    d = Design(connect=connect, log=log, target=out_path)   # (its warm server and journal: a rebuild replays)
     d.param("CAP_TURN", "0 deg", comment="deg the cap is unscrewed from tight (the MOTION input: 0 .. 540)")
     d.param("THREAD_P", g.THREAD_P, comment="thread pitch: the cap rises one pitch a turn")
     # ---- the bottle: glass outside minus its bore, plus the thread ----------------------------------------------

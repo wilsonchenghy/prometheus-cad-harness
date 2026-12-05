@@ -95,6 +95,28 @@ Beyond pcad, SolidCraft's own plastic features are there too: `boss` (a drafted,
 design) if it is not open, so every edit shows as it happens and the person can edit alongside; a save re-checks in
 the viewer. `scraft.Session(design=...)` runs headless: faster, nothing on screen.
 
+### Iteration speed: warm servers, the build journal, the first look
+
+Every design has a warm server: `solidcraft-cli mcp --headless --http` with that design open, started on demand
+(`scraft.daemon`) and shared by every harness process (the build script's next run, each MOTION pose's worker, the
+viewer's next round). Nothing reopens or recomputes the design: a pose is one batch (its parameters set, every
+body exported). It stops after `SCRAFT_DAEMON_IDLE_S` (default 1800 s) without a request, with
+`python -m occ_services.warm_runner stop`, or with `SCRAFT_DAEMON=0` nothing is started.
+
+A build script (`NAME_build.py`) builds on the design's server with a journal of every command and reply. The next
+build of the same design replays the journal up to the first step that differs from the last build, undoes the
+engine back to that point, and runs only the rest for real: a one-dimension edit costs the steps after it, not the
+design. The harness program takes the design from the script, so one round rebuilds and checks:
+
+```python
+SC_DESIGN = scdesign.from_script(os.path.join(HERE, "phone_stand_build.py"))   # built when the script changed
+parts = scraft.parts(SC_DESIGN, NOTCH=NOTCH)
+```
+
+Bodies a rebuild left as they were load from a cache by content (`~/.cache/prometheus/scraft/bodies`), so only the
+changed body is read from STEP and checked again. A round's `out/look.png` is written as soon as the geometry is
+built, before the checks finish: look at it while the round runs (`timings.look` says when it was ready).
+
 ### With the person: saves, history, undo
 
 `python -m cad_bench.studio_view NAME_sc.py out/` (or `design.sc out/`) watches the design as it watches the

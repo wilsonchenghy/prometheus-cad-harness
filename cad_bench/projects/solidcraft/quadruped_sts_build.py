@@ -31,10 +31,9 @@ from scdesign import Design                                                 # no
 
 
 def program():
-    ns = {"__name__": "__prometheus_occ__"}
-    src = open(os.path.join(PROJECTS, "quadruped_sts.py")).read()
-    exec(compile(src, "quadruped_sts.py", "exec"), ns, ns)
-    return type("P", (), ns)
+    """the program run once (kept while its file is unchanged): its numbers, profiles and the bought parts' shapes"""
+    import scdesign
+    return scdesign.program(os.path.join(PROJECTS, "quadruped_sts.py"))
 
 
 def mid(e):
@@ -44,7 +43,7 @@ def mid(e):
 
 def build(out_path, connect=False, log=False):
     g = program()
-    d = Design(connect=connect, log=log)
+    d = Design(connect=connect, log=log, target=out_path)   # (its warm server and journal: a rebuild replays)
     d.param("ABAD", "0 deg", comment="abad angle, all four legs (+ = foot outward)")
     d.param("HIP", f"{g.HIP} deg", comment="hip angle (+ = thigh down)")
     d.param("KNEE", f"{g.KNEE} deg", comment="knee angle (+ = folds back)")
