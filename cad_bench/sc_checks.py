@@ -687,7 +687,9 @@ def judge(name: str, sc: Dict[str, Any], b3d: Dict[str, Any]) -> Dict[str, Any]:
     agree, differ = [], {}
     for n in sorted(set(ps) | set(pb)):
         a, b = ps.get(n), pb.get(n)
-        if a and b and all(abs(float(x) - float(y)) <= 0.05 for x, y in zip(a["min"] + a["max"], b["min"] + b["max"])):
+        fa = (a["min"] + a["max"]) if isinstance(a, dict) else [v for q in (a or []) for v in (q if isinstance(q, (list, tuple)) else [q])]
+        fb = (b["min"] + b["max"]) if isinstance(b, dict) else [v for q in (b or []) for v in (q if isinstance(q, (list, tuple)) else [q])]
+        if a and b and len(fa) == len(fb) and all(abs(float(x) - float(y)) <= 0.05 for x, y in zip(fa, fb)):
             agree.append(n)
         else:
             differ[n] = {"sc": a, "b3d": b}
