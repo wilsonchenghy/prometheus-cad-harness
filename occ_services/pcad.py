@@ -2678,8 +2678,8 @@ def sts3215(horn: bool = True, passive_horn: bool = True, clearance: float = 0.0
         body = _official_sts3215()
         body = Pos(0, 0, 0) * body                                      # a fresh copy each call
         if not horn:                                                    # the real case, its horn left off (a pinion
-            body = body - Pos(0, 0, STS3215["case_top"] + 0.02) * Cylinder(    # or a gear goes on the spline instead)
-                STS3215["horn_d"] / 2 + 0.6, 12.0, align=C_MIN)
+            body = body - Pos(0, 0, STS3215["case_top"] - 0.02) * Cylinder(    # or a gear goes on the spline instead;
+                STS3215["horn_d"] / 2 + 0.6, 12.0, align=C_MIN)                  # a horn drawn on the case top sits flush)
         if plug:
             body = body + Pos(-14.1, 0, -45.0) * Box(7.0, 19.0, 45.0 - 38.1 + 0.01, align=C_MIN)
         return body
