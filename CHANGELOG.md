@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Bought parts look like the product: the QDD actuators (and the AK60-6's drawn fallback), the NEMA 17, the FPV
+  motors, the GL30, the RC wheel and the N20 carry the features that make each recognisable (machined grooves, cooling
+  fins, flats between ears, chamfered flange steps, centre boss, rear cover screws, label, XT30 / JST / screw-terminal
+  connectors, laminations, copper windings, brass gear train) as solids in their real colours, inside the same
+  envelope, holes and frames. Each part builds in milliseconds after its first build (memory and disk cache). The
+  quick `--look` render and its GLB show each solid's own colour when `COLORS` does not name the part, and SolidCraft
+  gets the colours per solid (the catalogue, `scdesign.Design.shape`, `scraft.paint` / `scraft.parts`). Before / after
+  renders in docs/renders/parts.
 - Seven quasi-direct-drive actuators in the bought-parts library, drawn from the makers' datasheets and drawings
   (CubeMars AK70-10, AK80-9, AK10-9; Unitree GO-M8010-6; MyActuator RMD-X8, RMD-X6; Steadywin GIM8108-8), with
   their ratings for the ACTUATORS check, their colours in renders, and in the SolidCraft catalogue by code

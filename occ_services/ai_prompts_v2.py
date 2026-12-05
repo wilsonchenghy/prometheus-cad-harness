@@ -317,7 +317,9 @@ MECHANISMS: for anything that moves (hinges, arms, lids, levers, sliders, grippe
   by the maker's code (AK60-6, AK70-10, AK80-9, AK10-9, GO-M8010-6, RMD-X8, RMD-X6, GIM8108-8: 8..48 N m peak), each
   a spec dict with stall_Nm (peak), rated_Nm, speed_dps, mass_g, v_rated; qdd_actuator(spec) draws it (output axis +Z,
   flange face z = 0), qdd_holes(spec, "output"|"housing"|"rear") its bolt circles, qdd_mount_face(spec, face) the z a
-  bracket sits on (docs/actuators.md has the table with sources).
+  bracket sits on (docs/actuators.md has the table with sources). These and the other drawn bought parts (nema17,
+  fpv_motor, gl30, n20_gearmotor, rc_wheel) come as Compounds of solids in their real colours (black can, silver
+  flange, yellow XT30, copper windings): leave them out of COLORS and every render shows those colours.
   An owner's STEP assembly: step_assembly.step_parts(path, group) gives its parts by name (cached as BREP per file);
   declare IMPORTED = [their part names]: findings only among those parts (their press fits, their own fasteners
   not in the STEP, meshes as exported) become imported_notes, not feedback; anything touching your parts stays;
