@@ -179,7 +179,8 @@ def arm_design(d):
     holder = d.box_corner(None, (26.8, 22.7, 32.1), (-18.8, -26.7, 6.0))          # the channel the case lies in
     d.cut(holder, d.box_corner(None, (22.8, 24.7, 12.2), (-16.8, -27.7, 23.9)))    # the case, open toward +Y
     d.cut(holder, d.box_corner(None, (34.0, 3.5, 12.2), (-22.0, -11.3, 23.9)))     # the tabs' slot
-    d.fuse(base, holder)
+    stop = d.box_corner(None, (6.0, 3.4, 12.0), (27.0, 3.5, 6.0))                  # a stop under link1 alone: the
+    d.fuse(base, holder, stop)                                                     # sweep's first hit is one pair
     S = joint_frame((0, 0, 30), (0, 1, 0), (-1, 0, 0))                             # output +Y, case toward -X
     d.shape("servo", S * sg90(horn=False))
     d.shape("horn", S * sg90_horn())
@@ -503,7 +504,7 @@ DESIGNS: Dict[str, Dict[str, Any]] = {
                   "decls": ["ELECTRICAL", "BOARDS", "THERMAL", "CONNECTORS", "PCBS", "HIDDEN_OK"]},
     "looks": {"fn": looks_design, "consts": LOOKS_CONSTS, "pose": {}, "decl": LOOKS_DECL, "full": True,
               "checks": ["off_library", "stand_ins", "edge_breaks", "stacked_faces", "pass_through", "near_coaxial",
-                         "radius_families", "ledges", "seams", "solids"],
+                         "radius_families", "ledges", "seams", "solids", "floating"],
               "decls": ["INTENT", "CHECKS", "FINISHES"]},
     "walker": {"fn": walker_design, "consts": WALKER_CONSTS, "pose": {"G": "deg"}, "decl": WALKER_DECL,
                "checks": ["stance", "support", "wheels", "ball_joints", "motion", "joint_torque"],

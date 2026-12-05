@@ -167,8 +167,8 @@ python -m cad_bench.sc_checks show out.json         # the matrix again
 python -m cad_bench.sc_checks write arm out/        # one design's program, to build by hand (--b3d for the twin)
 ```
 
-Each design's full-tier round on the `.sc` side ran in: arm 5.5 s, bracket 20.9 s, enclosure 8.2 s, looks 2.5 s, walker 14.9 s, finger 1.8 s, cube 3.2 s, rocket 1.7 s, limits 3.4 s (SolidCraft 0.55, 4 cores). The MOTION poses of a
-`.sc` design cost one CLI export each (the walker's 3 poses: 12 s against 2 s for its twin); the rest is the harness.
+Each design's full-tier round on the `.sc` side ran in: arm 3.1 s, bracket 16.2 s, enclosure 7.6 s, looks 2.7 s, walker 6.1 s, finger 2.8 s, cube 3.7 s, rocket 2.4 s, limits 4.5 s (SolidCraft 0.55, 4 cores). The MOTION poses of a
+`.sc` design cost one CLI export each (the walker: 6 s against 3 s for its twin); the rest is the harness.
 
 The gallery ports against their build123d twins (`python -m cad_bench.check_matrix twins`, quick tier, a fresh clone):
 
@@ -189,7 +189,8 @@ The gallery ports against their build123d twins (`python -m cad_bench.check_matr
 | `harness` | no check crashed | limits | ran, 1 item(s) | yes |
 | `interference` | no two parts in the same space | arm | ran, 1 item(s) | yes |
 | `floating` | every part touches the assembly | arm | ran, clean | yes |
-| `motion` | MOTION poses: collisions, near misses, gears, linkages | arm | ran, 2 item(s) | yes |
+| `floating` | every part touches the assembly | looks | ran, 1 item(s) | yes |
+| `motion` | MOTION poses: collisions, near misses, gears, linkages | arm | ran, 3 item(s) | yes |
 | `motion` | MOTION poses: collisions, near misses, gears, linkages | walker | ran, 4 item(s) | yes |
 | `joints` | JOINTS swept over their range | arm | ran, 1 item(s) | yes |
 | `motion_load` | MOTION holds against gravity / springs | arm | ran, 1 item(s) | yes |
