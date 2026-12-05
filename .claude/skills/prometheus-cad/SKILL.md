@@ -44,9 +44,15 @@ for the idiom, never copy their numbers):
    - designed parts as SolidCraft features with history: `profile` / `revolve` / `loft` / `sweep`, `fuse` / `cut`,
      `fillet`, `edge_break` (the harness's rule), `shell`, `mirror`, `pattern_circular`; the sizes that matter as
      `param`s so the person can edit them in the app;
-   - anything the harness's helpers draw better (pcad gears, pulleys, timing belts, cycloid discs, hubs, helmet
-     shells, `boards.board(...)`), and every bought part (pcad / catalogue: motors, bearings, screws, boards), as a
-     body with `d.shape(name, shape)`: the same models, sizes and colours as plain Prometheus;
+   - every pcad helper as a `Design` method with pcad's arguments (`docs/solidcraft.md`, "The modelling
+     helpers"): `spur_gear` / `ring_gear` / `rack` / `worm`, `pulley` / `timing_pulley` / `sprocket`, `cycloid_disc`,
+     `enclosure` / `screw_boss` / `snap_hook` / `vent_slots`, `hole` / `counterbore` / `countersink` / `thread`,
+     `text_emboss` / `text_engrave`, `d_shaft` / `hex_hub` / `spline_cut`, `hinge_knuckles`, `compression_spring`,
+     `tapered_link` / `rounded_plate`, `cable`, `blend_join`: SolidCraft features with history, their numbers editable
+     in the app;
+   - what SolidCraft has no feature for (`spoked_ring`, `helmet_shell`, freeform blends, `boards.board(...)`) and
+     every bought part (pcad / catalogue: motors, bearings, screws, boards) as a body with `d.pcad_part(name, fn,
+     ...)` / `d.shape(name, shape)`: the same models, sizes and colours as plain Prometheus;
    - joints as parameters (`ABAD`, `HIP`, `KNEE` deg) driving `move` features, child first, about each joint's axis.
 2. `NAME_sc.py` is a normal harness program: `parts = scraft.parts(SC_DESIGN, **pose)`, dimensions from
    `scraft.values(SC_DESIGN)`, and every declaration (MOTION, ACTUATORS, REQUIRE, CHOICES, ASSEMBLY, COLORS ...);

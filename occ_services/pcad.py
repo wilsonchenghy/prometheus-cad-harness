@@ -37,7 +37,7 @@ __all__ = [
     # structure
     "topopt_plate",
     # power transmission
-    "spur_gear", "ring_gear", "rack", "helical_gear", "pulley", "sprocket",
+    "spur_gear", "ring_gear", "rack", "rack_outline", "helical_gear", "pulley", "sprocket",
     "gear_center_distance", "planet_angle", "gear_bending_stress", "cantilever_snap",
     # fasteners / standard parts
     "METRIC", "clearance_hole_d", "tap_drill_d", "hex_nut", "hex_bolt",
@@ -53,7 +53,7 @@ __all__ = [
     "ROD_END", "extrusion_2020", "print_fit",
     # orientation + mechanisms
     "along", "timing_pulley", "hinge_knuckles", "curved_blades",
-    "sts3215", "STS3215", "sg90", "sg90_horn", "SG90", "sg90_holder", "sg90_u_bracket", "SG90_ARM_T", "SG90_HOLDER_WALL", "SG90_HOLDER_FACE", "SG90_HOLDER_Z0", "SG90_IDLER_Z1", "SG90_HORN_Z", "SG90_MID_Z", "microswitch", "MICROSWITCH", "header_socket", "IMPERIAL_D", "std_servo", "STD_SERVO", "spline_cut", "joint_frame", "nema17", "nema17_shaft", "fin_ray_finger", "cycloid_disc", "tapered_link", "sts3215_fork", "sts3215_holder", "sts3215_seat", "sts3215_holder_cap", "holder_cap_pilots", "AK60_6", "ak60_6", "ak60_holes", "GL30", "gl30", "gl30_holes",
+    "sts3215", "STS3215", "sg90", "sg90_horn", "SG90", "sg90_holder", "sg90_u_bracket", "SG90_ARM_T", "SG90_HOLDER_WALL", "SG90_HOLDER_FACE", "SG90_HOLDER_Z0", "SG90_IDLER_Z1", "SG90_HORN_Z", "SG90_MID_Z", "microswitch", "MICROSWITCH", "header_socket", "IMPERIAL_D", "std_servo", "STD_SERVO", "spline_cut", "joint_frame", "nema17", "nema17_shaft", "fin_ray_finger", "cycloid_disc", "cycloid_outline", "tapered_link", "sts3215_fork", "sts3215_holder", "sts3215_seat", "sts3215_holder_cap", "holder_cap_pilots", "AK60_6", "ak60_6", "ak60_holes", "GL30", "gl30", "gl30_holes",
     "QDD", "qdd_actuator", "qdd_holes", "qdd_mount_face", "AK70_10", "ak70_10", "AK80_9", "ak80_9", "AK10_9", "ak10_9",
     "GO_M8010_6", "go_m8010_6", "RMD_X8", "rmd_x8", "RMD_X6", "rmd_x6", "GIM8108_8", "gim8108_8", "zip_tie", "strap", "MGN", "mgn_rail", "mgn_carriage",
 ]
@@ -1027,15 +1027,8 @@ def ring_gear(module: float, teeth: int, thickness: float, rim_width: float = 0,
     return Cylinder(outer_r, thickness, align=C_MIN) - Pos(0, 0, -1) * cutter
 
 
-def rack(module: float, length: float, width: float, height: float,
-         pressure_angle: float = 20, backlash: float = 0.0) -> Part:
-    """Straight rack along X (teeth on +Z side), bottom on z=0, starts at x=0.
-
-    Tooth tips at z = height, pitch line at height - module, roots at
-    height - 2.25*module (standard addendum m, dedendum 1.25 m). Tooth k is centred
-    at x = (k + 0.5) * pi * module on the pitch line. ``backlash`` thins each tooth by
-    backlash/2 (pair with spur_gear(..., backlash=b)).
-    """
+def rack_outline(module: float, length: float, height: float, pressure_angle: float = 20, backlash: float = 0.0):
+    """The closed (x, z) outline of ``rack``: bottom at z = 0 from x = 0 to ``length``, teeth on top."""
     p = math.pi * module
     ha, hf = module, 1.25 * module
     t = math.tan(math.radians(pressure_angle))
@@ -1056,7 +1049,19 @@ def rack(module: float, length: float, width: float, height: float,
     for q in pts[1:]:
         if math.hypot(q[0] - clean[-1][0], q[1] - clean[-1][1]) > 1e-6:
             clean.append(q)
-    return profile_extrude(clean, width / 2, plane=Plane.XZ, both=True)
+    return clean
+
+
+def rack(module: float, length: float, width: float, height: float,
+         pressure_angle: float = 20, backlash: float = 0.0) -> Part:
+    """Straight rack along X (teeth on +Z side), bottom on z=0, starts at x=0.
+    Tooth tips at z = height, pitch line at height - module, roots at
+    height - 2.25*module (standard addendum m, dedendum 1.25 m). Tooth k is centred
+    at x = (k + 0.5) * pi * module on the pitch line. ``backlash`` thins each tooth by
+    backlash/2 (pair with spur_gear(..., backlash=b)).
+    """
+    return profile_extrude(rack_outline(module, length, height, pressure_angle, backlash), width / 2,
+                           plane=Plane.XZ, both=True)
 
 
 def cantilever_snap(t: float, w: float, L: float, y: float, E: float = 1800.0, lead_deg: float = 30.0,
@@ -1927,15 +1932,9 @@ def fin_ray_finger(length: float = 70.0, base_w: float = 18.0, depth: float = 16
     return safe_fillet(body, tip, min(1.2, T / 2.5))
 
 
-def cycloid_disc(n_pins: int, pin_circle_r: float, pin_r: float, ecc: float, thickness: float,
-                 bore: float = 0.0, holes: Optional[Tuple[int, float, float]] = None,
-                 clearance: float = 0.1, pts_per_lobe: int = 40) -> Part:
-    """Cycloidal reducer disc with n_pins - 1 lobes (ratio n_pins - 1 : 1), centred on the origin, axis Z,
-    bottom on z=0. It meshes with n_pins ring pins of radius ``pin_r`` on a circle of radius ``pin_circle_r``
-    centred at (-ecc, 0) in the disc frame when the eccentric is at angle 0; i.e. place the disc at (+ecc, 0)
-    relative to the ring. ``clearance`` offsets the profile inward (backlash). Built from a dense polyline
-    (robust booleans, exact enough for printing). ``bore``: eccentric bearing seat; ``holes`` = (count,
-    circle radius, diameter) for the output pins (diameter should be output pin d + 2 * ecc)."""
+def cycloid_outline(n_pins: int, pin_circle_r: float, pin_r: float, ecc: float, clearance: float = 0.1,
+                    pts_per_lobe: int = 40) -> List[Tuple[float, float]]:
+    """The closed (x, y) outline of ``cycloid_disc`` (its arguments), a dense polyline centred on the origin."""
     N, R, Rr, E = int(n_pins), float(pin_circle_r), float(pin_r) + clearance, float(ecc)
     pts = []
     n = pts_per_lobe * (N - 1)
@@ -1945,6 +1944,19 @@ def cycloid_disc(n_pins: int, pin_circle_r: float, pin_r: float, ecc: float, thi
         x = R * math.cos(t) - Rr * math.cos(t + psi) - E * math.cos(N * t)
         y = -R * math.sin(t) + Rr * math.sin(t + psi) + E * math.sin(N * t)
         pts.append((x, y))
+    return pts
+
+
+def cycloid_disc(n_pins: int, pin_circle_r: float, pin_r: float, ecc: float, thickness: float,
+                 bore: float = 0.0, holes: Optional[Tuple[int, float, float]] = None,
+                 clearance: float = 0.1, pts_per_lobe: int = 40) -> Part:
+    """Cycloidal reducer disc with n_pins - 1 lobes (ratio n_pins - 1 : 1), centred on the origin, axis Z,
+    bottom on z=0. It meshes with n_pins ring pins of radius ``pin_r`` on a circle of radius ``pin_circle_r``
+    centred at (-ecc, 0) in the disc frame when the eccentric is at angle 0; i.e. place the disc at (+ecc, 0)
+    relative to the ring. ``clearance`` offsets the profile inward (backlash). Built from a dense polyline
+    (robust booleans, exact enough for printing). ``bore``: eccentric bearing seat; ``holes`` = (count,
+    circle radius, diameter) for the output pins (diameter should be output pin d + 2 * ecc)."""
+    pts = cycloid_outline(n_pins, pin_circle_r, pin_r, ecc, clearance, pts_per_lobe)
     disc = extrude(Polygon(*pts, align=None), thickness, dir=(0, 0, 1))
     if bore > 0:
         disc -= Pos(0, 0, -1) * Cylinder(bore / 2, thickness + 2, align=C_MIN)
