@@ -949,7 +949,12 @@ class Builder:
         d = st.vdir(n)
         t = time.time()
         p = self._popen([sys.executable, "-m", "cad_bench.studio_view", "_render", str(d)], job)
-        p.communicate()
+        threading.Thread(target=p.stderr.read, daemon=True).start()
+        for raw in p.stdout:                            # ("LOOK s": the first look is on disk: shown at once)
+            if raw.startswith(b"LOOK ") and not job.get("cancelled") and (d / "look.png").exists():
+                st.emit("renders", v=n, images=[f"versions/{d.name}/{f}" for f in REVIEW_IMAGES if (d / f).exists()],
+                        seconds=round(time.time() - t, 1), first_look=True)
+        p.wait()
         self.procs.remove(p)
         if job.get("cancelled"):
             return
@@ -1042,9 +1047,9 @@ def checks_round(prog: str, out: str, full: bool = False) -> int:
                         continue
                     if rec.get("event") == "check":
                         partial.update(rec.get("result") or {})
-                        try:
-                            with contextlib.redirect_stdout(io.StringIO()):
-                                sp = check_plan.split(dict(partial), plan, studio.check_feedback)
+                        try:                                     # (no redirect from this thread: it swaps the
+                            sp = check_plan.split(dict(partial), plan, studio.check_feedback)   # process's stdout;
+                            #  a stray print here is not an "EV" / "SUMMARY" line: the viewer skips it)
                             fb, adv = sp.get("feedback") or [], sp.get("advisory") or []
                             key = json.dumps([fb, adv], default=str)
                             if key != last[0] or (rec.get("seconds") or 0) >= 0.5 or rec.get("status"):
@@ -1064,8 +1069,7 @@ def checks_round(prog: str, out: str, full: bool = False) -> int:
                     elif rec.get("event") == "previous":  # (the last round's answer for a node that runs again)
                         n_fb = None
                         try:
-                            with contextlib.redirect_stdout(io.StringIO()):
-                                sp = check_plan.split(dict(rec.get("result") or {}), plan, studio.check_feedback)
+                            sp = check_plan.split(dict(rec.get("result") or {}), plan, studio.check_feedback)
                             n_fb = len(sp.get("feedback") or [])
                         except Exception:
                             pass
@@ -1117,6 +1121,19 @@ def render_version(vdir: str) -> int:
         parts = [{"name": p["name"], "glb": p["glb"]} for p in man.get("parts") or [] if p.get("glb")]
         bought = [p["name"] for p in man.get("parts") or [] if p.get("purchased")]
         colors = parse_colors({p["name"]: p["color"] for p in man.get("parts") or [] if p.get("color_declared")})
+        try:                                             # the first look: the look tier's five views of the parts,
+            from cad_bench.agent_build import _glb_colour_items, _look_sheet   # seconds in, before the review sheets
+            from occ_services.printability import load_glb_part
+            t0 = time.time()
+            items = [it for p in man.get("parts") or [] if p.get("glb") and (d / p["glb"]).exists()
+                     for it in _glb_colour_items(load_glb_part(str(d / p["glb"])),      # (as agent_build's first look:
+                                                 p.get("color") if p.get("color_declared") else None)]   # COLORS, else
+            #                                                                   the part's own colours, else grey)
+            if items:
+                _look_sheet(items).save(d / "look.png")
+                print(f"LOOK {time.time() - t0:.1f}", file=sys.__stdout__, flush=True)
+        except Exception as e:                           # noqa: BLE001 - the review sheets follow
+            print(f"first look skipped: {type(e).__name__}: {e}", file=sys.stderr)
         if not (d / "model.stl").exists():               # (render_outputs reads the whole model from model.stl)
             import trimesh
             from occ_services.printability import load_glb_part
@@ -1800,6 +1817,8 @@ class Viewer:
         self.builder.on_request = lambda: self.prober.cancel()
         self.watch = watch and bool(self.store.program)
         self.closed = False
+        self.streams = 0                                 # pages connected now (their event streams)
+        self.last_active = time.time()                   # the last request, page or build (idle_s)
         self._mtime = None
         for k in self.store.version_numbers():          # (a viewer stopped mid-build left these unfinished)
             if self.store.meta(k).get("status") in ("queued", "geometry", "checks", "renders"):
@@ -1953,6 +1972,13 @@ class Viewer:
                 "checks": self.builder.checks, "renders": self.builder.renders, "pid": os.getpid(),
                 "events_pos": st.events.stat().st_size if st.events.exists() else 0}
 
+    def idle_s(self) -> float:
+        """seconds with no page connected, no request and no build running (0 while any of them is)"""
+        if self.streams > 0 or self.builder.busy() or self.chat.busy():
+            self.last_active = time.time()
+            return 0.0
+        return time.time() - self.last_active
+
     def close(self):
         self.closed = True
         self.prober.cancel()
@@ -1992,6 +2018,7 @@ def make_handler(v: Viewer):
         def do_GET(self):
             if not self._host_ok():
                 return self._send(403, b"forbidden", "text/plain")
+            v.last_active = time.time()
             from urllib.parse import parse_qs, unquote, urlsplit
             u = urlsplit(self.path)
             path, q = u.path, parse_qs(u.query)
@@ -2085,6 +2112,7 @@ def make_handler(v: Viewer):
             self.end_headers()
             pos, last = since, time.time()
             self.close_connection = True
+            v.streams += 1
             try:
                 while not v.closed:
                     r = st.read_events(pos, 500)
@@ -2101,10 +2129,14 @@ def make_handler(v: Viewer):
                     time.sleep(0.12)
             except (BrokenPipeError, ConnectionResetError, OSError):
                 pass
+            finally:
+                v.streams -= 1
+                v.last_active = time.time()
 
         def do_POST(self):
             if not self._host_ok() or self.headers.get("X-Studio-Token") != v.token:
                 return self._send(403, b'{"ok": false, "error": "forbidden"}')
+            v.last_active = time.time()
             path = self.path.split("?")[0]
             try:
                 n = int(self.headers.get("Content-Length") or 0)
@@ -2277,15 +2309,49 @@ def serve(program: Optional[str], out: str, port: int = 0, open_browser: bool = 
             signal.signal(signal.SIGTERM, lambda *a: (_ for _ in ()).throw(KeyboardInterrupt()))
         except ValueError:
             pass
+        idle = idle_limit_s()
         try:
             while True:
-                time.sleep(3600)
+                time.sleep(min(30.0, idle / 4) if idle > 0 else 3600)
+                if idle > 0 and v.idle_s() >= idle:      # nobody looking, nothing building: an agent's round left
+                    print(f"studio viewer: idle {idle / 60:g} min (no page open, no build): exiting", file=sys.stderr,
+                          flush=True)
+                    break
         except KeyboardInterrupt:
             pass
         finally:
             v.close()
             srv.shutdown()
+            try:                                        # (the next round starts a fresh one instead of a dead address)
+                if (_read_json(v.store.out / "viewer.json", {}) or {}).get("pid") == os.getpid():
+                    (v.store.out / "viewer.json").unlink()
+            except OSError:
+                pass
     return srv, url, v
+
+
+def idle_limit_s() -> float:
+    """how long a viewer with no page connected and no build running stays up (STUDIO_VIEW_IDLE_MIN, default 20 min;
+    0: for ever). Every agent_build round starts or reuses one, so without it they piled up (about 30 found running
+    for hours on one Mac)."""
+    try:
+        return max(0.0, float(os.getenv("STUDIO_VIEW_IDLE_MIN", "20"))) * 60
+    except ValueError:
+        return 1200.0
+
+
+def unattended() -> bool:
+    """no person at this terminal: PROMETHEUS_NO_VIEW=1, or none of stdin / stdout / stderr is a terminal (an agent's
+    command, a scheduled run, CI). Such a run never opens a browser tab (PROMETHEUS_OPEN_BROWSER=1 forces it); a viewer
+    the person opened (studio_view prog out/) still shows its rounds."""
+    if os.getenv("PROMETHEUS_OPEN_BROWSER") == "1":
+        return False
+    if os.getenv("PROMETHEUS_NO_VIEW"):
+        return True
+    try:
+        return not any(f.isatty() for f in (sys.stdin, sys.stdout, sys.stderr) if f is not None)
+    except (ValueError, AttributeError):
+        return True
 
 
 def harness_stamp() -> float:
@@ -2337,7 +2403,8 @@ def launch(program: str, out: str, open_browser: bool = True, watch: bool = Fals
 
 def round_started(program: str, out: str, tier: str = "quick") -> Optional[str]:
     """agent_build --view, before its round: the viewer up (started or reused) and told a round is running"""
-    url = launch(program, out, open_browser=not os.getenv("STUDIO_VIEW_NO_OPEN"), watch=False, build_first=False)
+    url = launch(program, out, open_browser=not (os.getenv("STUDIO_VIEW_NO_OPEN") or unattended()), watch=False,
+                 build_first=False)
     Store(out, program).emit("stage", v=None, stage="agent", message=f"agent_build round running ({tier} tier)...")
     try:                                                 # (the geometry in the viewer within seconds; publish fills it)
         import urllib.request
@@ -2353,6 +2420,29 @@ def round_started(program: str, out: str, tier: str = "quick") -> Optional[str]:
     except Exception:
         pass
     return url
+
+
+def round_event(out: str, program: str, kind: str, **kw) -> None:
+    """agent_build --view, while its round runs: its news into the version round_started previewed (the first look,
+    each check's findings so far), so the page shows the picture and the findings as they land, not at the end"""
+    try:
+        r = json.loads((Path(out) / "agent_round.json").read_text())
+    except (OSError, ValueError):
+        return
+    n = r.get("v")
+    if n is None:
+        return
+    st = Store(out, program)
+    if kind == "look":
+        d = st.vdir(n)
+        try:
+            shutil.copy2(kw["path"], d / "look.png")
+        except OSError:
+            return
+        st.emit("renders", v=n, images=[f"versions/{d.name}/{f}" for f in REVIEW_IMAGES if (d / f).exists()],
+                seconds=kw.get("seconds"), first_look=True)
+    else:
+        st.emit(kind, v=n, **kw)
 
 
 def _preview_version(st: "Store", out: Path, code: str) -> Optional[int]:

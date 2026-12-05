@@ -14,8 +14,9 @@ design loop) step by step. `occ_services/ai_prompts_v2.py` documents every decla
 ## A round
 
 `python -m cad_bench.agent_build prog.py out/ --log=out/rounds.json 2>/dev/null | head -60` (quick tier; `--look` for
-the look in seconds; `--full` before calling it done). Fix every blocking item, or explain in `CHECKS` why it does not
-apply.
+the look in seconds; `--full` before calling it done). Its first line is `look: out/look.png`, the parts as built,
+seconds in: open it at once. Each check's findings follow as they land, then the verdict JSON. Fix every blocking
+item, or explain in `CHECKS` why it does not apply.
 
 Run every round in the foreground and wait for it: a big assembly's round takes 10-20 min, so give the command a long
 timeout. Never end your turn while a round runs in the background: run unattended, that ends the whole run with the

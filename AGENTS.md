@@ -32,7 +32,10 @@ takes seconds to a minute; add `--full` before you call a design done. Rounds ru
 recomputes only what it touched.
 The round's first line is `look: out/look.png (N s)`: the parts as built, shaded in the look tier's five views,
 written the moment the geometry exists, before the checks and the review sheets. Open it at once: a wrong shape is
-edited now, not after the checks.
+edited now, not after the checks. Then each check's findings stream in as the check lands, the fast ones first
+(`check NODE (N s): BLOCK ...`, at most 12 lines), then `checks: all N done`, then the verdict JSON: a blocking item
+seen early can be fixed while the slow checks finish. An agent's round opens no browser tab (no terminal: it is
+unattended); the viewer's address is in the verdict (`viewer`), and a viewer with no page open exits after 20 min.
 
 Everything a program can declare (joints, motion, loads, bolts, materials, requirements, electronics) is documented in
 [occ_services/ai_prompts_v2.py](occ_services/ai_prompts_v2.py). The examples in `cad_bench/projects/` show each

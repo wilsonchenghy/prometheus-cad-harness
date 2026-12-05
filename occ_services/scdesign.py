@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import math
 import os
+import time
 import re
 import tempfile
 import time
@@ -1293,6 +1294,18 @@ class Design(Library):
     def save(self, path, overwrite: bool = True):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         got = self.s.save(str(Path(path).resolve()), overwrite=overwrite)
+        # SolidCraft leaves its model cache (every feature's result: an open then reads the bodies instead of
+        # evaluating the whole timeline) out of a save made while a background check still runs (an imported bought
+        # part's STEP being checked): the file still opens, but each open - every round's scraft.parts, every MOTION
+        # pose's worker - rebuilds the model (the actuator: 65 s an open, 15 s with the cache). Saved again once the
+        # check ends, as SolidCraft's own message asks.
+        t0 = time.time()
+        wait_s = float(os.environ.get("SCDESIGN_CACHE_WAIT_S", "300"))
+        while isinstance(got, dict) and _cache_pending(got) and time.time() - t0 < wait_s:
+            time.sleep(0.5)
+            got = self.s.save(str(Path(path).resolve()), overwrite=True)
+        if isinstance(got, dict) and got.get("cache_not_saved"):
+            self.notes.append({"save": str(path), "cache_not_saved": got["cache_not_saved"]})
         if self.exact or self.meta or self.own:     # the bought parts OCCT cannot read back from STEP, exact; the
             import json as _json                    # placed ones in their own frame; labels, colours, placements
             import zipfile
@@ -1327,6 +1340,12 @@ class Design(Library):
 
     def __exit__(self, *a):
         self.close()
+
+
+def _cache_pending(reply: dict) -> bool:
+    """a save whose model cache was left out only because a background check had not ended yet"""
+    why = str(reply.get("cache_not_saved") or "")
+    return "still being checked" in why or "was still running" in why
 
 
 def _loops(rows) -> list:
