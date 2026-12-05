@@ -2792,7 +2792,7 @@ def _step_feature_audit(c):
 
 
 FLEX_WORDS = {"cable", "cables", "wire", "wires", "belt", "strap", "straps", "tie", "ziptie", "zip", "webbing", "cord",
-              "hose", "velcro", "lead", "leads", "harness"}
+              "hose", "velcro", "lead", "leads", "harness", "bus"}
 FLEX_MATERIALS = ("hook-and-loop", "hook and loop", "velcro", "webbing", "elastic", "silicone wire", "pvc wire")
 
 
@@ -2802,6 +2802,14 @@ def _flexible_name(name, ns) -> bool:
     so the assembly check leaves it out"""
     words = set(str(name).lower().replace("-", "_").split("_"))
     if words & FLEX_WORDS:
+        return True
+    for key in ("ROUTES", "WIRE_ROUTES"):            # a routed lead (the dog's bus_fl_1: pcad.cable along a route)
+        if isinstance(ns.get(key), dict) and name in ns[key]:
+            return True
+    if name in set(ns.get("FLEX") or []):            # declared flexible (rebuilt per pose)
+        return True
+    el = ns.get("ELECTRICAL") if isinstance(ns.get("ELECTRICAL"), dict) else {}
+    if any(isinstance(w, dict) and w.get("cable") == name for w in el.get("wires") or []):
         return True
     mats = ns.get("MATERIALS") if isinstance(ns.get("MATERIALS"), dict) else {}
     m = str(mats.get(name, "")).lower()
