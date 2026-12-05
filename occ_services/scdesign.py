@@ -1536,9 +1536,6 @@ class Design(Library):
         self.close()
 
 
-        return note
-
-
 def _cache_pending(reply: dict) -> bool:
     """a save whose model cache was left out only because a background check had not ended yet"""
     why = str(reply.get("cache_not_saved") or "")
