@@ -250,3 +250,21 @@ def test_a_second_identical_build_through_studio_replays_every_check(tmp_path):
     assert set(r2["check_graph"]["ran"]) <= {"pcbs"}, (r2["check_graph"]["ran"], r2["check_graph"].get("not_stored"))
     for k in ("motion", "joints", "interference", "floating_parts"):
         assert json.dumps(r2.get(k), sort_keys=True, default=str) == json.dumps(r1.get(k), sort_keys=True, default=str)
+
+
+def test_the_program_gets_its_file_in_every_run(tmp_path):
+    """a job that names the program's file ("program_file", as agent_build and the viewer send it) runs the program
+    with that ``__file__`` in the main run and in each MOTION pose: a SolidCraft program finds its design beside it
+    (os.path.dirname(__file__)); without the key, as the benches send it, the name stays undefined"""
+    prog = tmp_path / "pt.py"
+    code = PROG.replace("parts = {", "import os\nHERE = os.path.dirname(__file__)\nOUTPUTS = {'here_len': float(len(HERE))}\n"
+                        "REQUIRE = [{'output': 'here_len', 'min': 1, 'why': 'the program knows its folder'}]\nparts = {")
+    prog.write_text(code)
+    r = occ_runner.run_job(_job(tmp_path, code, program_file=str(prog)))
+    assert r.get("ok"), r.get("traceback")
+    rows = [row for row in r["require"] if row["output"] == "here_len"]
+    assert rows and not rows[0].get("problems")
+    assert len(rows[0]["values"]) >= 3                            # the modelled pose and MOTION's poses
+    assert all(v == float(len(str(tmp_path))) for _, v in rows[0]["values"]), rows[0]["values"]
+    r2 = occ_runner.run_job(_job(tmp_path, code))
+    assert not r2.get("ok") and "__file__" in (r2.get("traceback") or r2.get("error") or "")

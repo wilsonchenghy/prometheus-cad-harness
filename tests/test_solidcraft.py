@@ -629,3 +629,37 @@ def test_a_stale_cache_folder_without_its_index_is_rebuilt(tmp_path):
     d.mkdir(parents=True)
     (d / "000.step.brep").write_text("left by an interrupted export")
     assert "base" in scraft.parts(sc)
+
+
+def test_a_design_is_whole_without_its_sidecar(tmp_path):
+    """the exact shapes of bought parts OCCT cannot read back from STEP (a ball bearing) and meta.json travel inside
+    the .sc (scdesign.save: prometheus/parts/); the sidecar folder is a cache, refilled from the design on first use,
+    and a placed board's own-frame shape is derived from its recorded placement: a fresh clone (the .sc alone) builds
+    the same parts, the bearing valid and exact, the board still placed as Pos(...) * board(...) for its checks"""
+    import shutil
+    from build123d import Pos, Rot
+    from pcad import ball_bearing
+    from boards import board
+    import scdesign
+    import scraft
+    brg = Pos(0, 0, 5) * ball_bearing("608")
+    cam = Pos(30, 10, 2) * Rot(0, 0, 90) * board("picam_v2")
+    path = tmp_path / "whole.sc"
+    with scdesign.Design() as d:
+        d.param("A", 0.0, "deg")
+        d.shape("bearing_x", brg)
+        d.shape("camera", cam)
+        d.move(["bearing_x", "camera"], axis=(0, 0, 1), origin=(0, 0, 0), angle="A")
+        d.save(path)
+    side = scraft.sidecar(path)
+    assert (side / "bearing_x.brep").exists() and (side / "camera.own.brep").exists() and (side / "meta.json").exists()
+    shutil.rmtree(side)                                       # a fresh clone: the design alone
+    for a in (0.0, 90.0):
+        got = scraft.parts(path, A=f"{a} deg")
+        b, c = got["bearing_x"], got["camera"]
+        assert b.is_valid and abs(b.volume - brg.volume) < 1e-6 * brg.volume   # exact, not OCCT's STEP read-back
+        assert str(getattr(c, "label", "")).startswith("board:picam_v2")
+        want = (Rot(0, 0, a) * cam).location.position
+        assert (c.location.position - want).length < 1e-6, (c.location.position, want)
+        assert abs(c.volume - cam.volume) < 1e-6 * cam.volume
+    assert (side / "bearing_x.brep").exists() and (side / "camera.own.brep").exists()   # the cache, refilled
