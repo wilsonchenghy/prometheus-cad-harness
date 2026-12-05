@@ -92,6 +92,13 @@ def report(decl: Dict) -> Dict:
     children: Dict[str, List[Dict]] = {}
     for w in power:
         children.setdefault(str(w["from"]).split(".")[0], []).append(w)
+
+    def targets(n) -> List[str]:
+        """the components n feeds, each once: a connection's conductors (a + / - pair, a motor's three phase leads)
+        are several wire entries between the same two components, each with its own gauge, route and modelled cable;
+        the connection's current is counted once in the tree and every conductor is checked against it (a pair's two
+        wires each carry the whole current; a phase lead PHASE_FACTOR of the motor's)"""
+        return list(dict.fromkeys(str(w["to"]).split(".")[0] for w in children.get(n, [])))
     # supply voltage of every component (regulators set their own rail) and the current each draws, at peak and avg
     supply: Dict[str, Tuple[float, float]] = {bat: (vlo, vhi)}
     frac = float((decl.get("flight") or {}).get("avg_fraction", 0.0) or 0.0)
@@ -105,8 +112,7 @@ def report(decl: Dict) -> Dict:
         order.append(n)
         c = comps[n]
         out_rng = (float(c["v_out"]), float(c["v_out"])) if c.get("kind") == "regulator" and c.get("v_out") else rng
-        for w in children.get(n, []):
-            t = str(w["to"]).split(".")[0]
+        for t in targets(n):
             if t in comps:
                 supply[t] = out_rng
                 walk(t, out_rng)
@@ -143,8 +149,8 @@ def report(decl: Dict) -> Dict:
         pk, av = own(n)
         c = comps[n]
         if c.get("kind") == "regulator":                # downstream power at v_out -> input current at the input
-            dpk = sum(total(str(w["to"]).split(".")[0])[0] for w in children.get(n, []))
-            dav = sum(total(str(w["to"]).split(".")[0])[1] for w in children.get(n, []))
+            dpk = sum(total(t)[0] for t in targets(n) if t in comps)
+            dav = sum(total(t)[1] for t in targets(n) if t in comps)
             if c.get("max_A") is not None and dpk > float(c["max_A"]) + 1e-9:
                 probs.append(f"regulator '{n}' ({c.get('v_out')} V) must supply {dpk:.2f} A at peak but is rated "
                              f"{float(c['max_A']):g} A: a bigger regulator, or move a load to another rail")
@@ -154,8 +160,10 @@ def report(decl: Dict) -> Dict:
             pk += dpk * vout / (eff * vin)
             av += dav * vout / (eff * vin)
         else:
-            for w in children.get(n, []):
-                t = total(str(w["to"]).split(".")[0])
+            for tn in targets(n):
+                if tn not in comps:
+                    continue
+                t = total(tn)
                 pk += t[0]
                 av += t[1]
         cur[n] = (pk, av)
@@ -195,11 +203,10 @@ def report(decl: Dict) -> Dict:
                 probs.append(f"'{n}' accepts {lo:g}-{hi:g} V but its supply runs {s[0]:.1f}-{s[1]:.1f} V: "
                              f"{'a regulator in front of it' if s[1] > hi else 'a higher supply'}")
         if cc.get("kind") == "esc":
-            outs = [w for w in children.get(n, []) if comps.get(str(w["to"]).split(".")[0], {}).get("kind") == "motor"]
+            outs = [t for t in targets(n) if comps.get(t, {}).get("kind") == "motor"]
             if cc.get("channels") is not None and len(outs) > int(cc["channels"]):
                 probs.append(f"ESC '{n}' has {cc['channels']} channels but drives {len(outs)} motors")
-            for w in outs:
-                m = str(w["to"]).split(".")[0]
+            for m in outs:
                 pk, av = total(m)
                 if cc.get("burst_A") is not None and pk > float(cc["burst_A"]) + 1e-9:
                     probs.append(f"ESC '{n}' channel to '{m}': motor peak {pk:.0f} A over the ESC's {cc['burst_A']} A burst rating")

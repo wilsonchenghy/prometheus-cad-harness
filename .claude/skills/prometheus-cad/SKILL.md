@@ -42,7 +42,7 @@ for the idiom, never copy their numbers):
 1. `NAME_build.py` writes `NAME.sc` with `scdesign.Design` (`occ_services/scdesign.py`; `Design(connect=True)` builds
    in the app in front of the person, opening it if closed; plain `Design()` is headless and faster):
    - designed parts as SolidCraft features with history: `profile` / `revolve` / `loft` / `sweep`, `fuse` / `cut`,
-     `fillet`, `edge_break` (the harness's rule), `shell`, `mirror`, `pattern_circular`; the sizes that matter as
+     `fillet` / `safe_fillet`, `edge_break` (the harness's rule), `shell`, `mirror`, `pattern_circular`; the sizes that matter as
      `param`s so the person can edit them in the app;
    - every pcad helper as a `Design` method with pcad's arguments (`docs/solidcraft.md`, "The modelling
      helpers"): `spur_gear` / `ring_gear` / `rack` / `worm`, `pulley` / `timing_pulley` / `sprocket`, `cycloid_disc`,

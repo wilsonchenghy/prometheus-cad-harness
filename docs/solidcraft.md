@@ -31,7 +31,10 @@ parts = scraft.parts(SC_DESIGN, NOTCH=NOTCH)    # every body, posed by the same 
 ```
 
 or writes the design inline with `scdesign` (`box`, `cylinder`, `revolve`, `profile`, `fuse` / `cut`, `fillet`,
-`edge_break`, ...): `scdesign.build_once(design)` returns the `.sc` path, which the build hands back to open in the app.
+`safe_fillet` (pcad's rule: the radius the faces allow, edge by edge, the shortfall in the notes), `edge_break`, ...):
+`scdesign.build_once(design)` returns the `.sc` path, which the build hands back to open in the app. `shape(name,
+pcad_shape)` inserts a bought part once: the same geometry again, anywhere (a screw at every hole, a prop turned on
+its motor), is a SolidCraft copy of the first body (milliseconds), not another STEP import, and comes back exact.
 
 ### The modelling helpers
 
