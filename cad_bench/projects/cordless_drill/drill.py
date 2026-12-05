@@ -406,14 +406,13 @@ for i, (x, y_seat, z, yw) in enumerate(SEATS):
 
 # terminal block (two 6.3 mm blades pointing forward into the pack's tongue) and the LED
 # a moulded two-pole block (glass-filled nylon): the body rounded R1, a divider rib between the poles, the two
-# brass 6.3 x 0.8 blades out of its front, their solder tails out of its back
+# brass 6.3 x 0.8 blades out of its front (the leads solder inside its pocket)
 term_block = Pos(TERM[0], 0, sh.FOOT_Z0 + 0.5) * Box(TERM[1] - TERM[0], 24.0, 12.0, align=(Align.MIN, Align.CENTER, Align.MIN))
 term_block -= Pos(TERM[1] - 2.0, 0, sh.FOOT_Z0 + 0.5 + 7.0) * Box(2.5, 13.0, 4.0, align=(Align.MIN, Align.CENTER, Align.CENTER))   # the gap round the blades
 term_block = edge_break(term_block, 1.0)
 term_block += Pos(TERM[1] - 2.0, 0, sh.FOOT_Z0 + 0.5 + 7.0) * Box(2.0, 1.6, 4.0, align=(Align.MIN, Align.CENTER, Align.CENTER))    # the divider rib
 for yy in (7.0, -7.0):
     term_block += Pos(TERM[1] - 2.0, yy, 69.0) * Box(11.4, 0.8, 6.3, align=(Align.MIN, Align.CENTER, Align.CENTER))
-    term_block += Pos(TERM[0] - 3.0, yy, 69.0) * Box(3.5, 0.8, 3.0, align=(Align.MIN, Align.CENTER, Align.CENTER))        # solder tails
 led = Plane(origin=LED_AT, z_dir=LED_DIR) * (Pos(0, 0, -5.0) * Cylinder(2.5, 7.6, align=C) + Pos(0, 0, 2.6) * Sphere(2.5)
                                              + Pos(0, 0, -5.0) * Cylinder(2.9, 1.0, align=C))
 led_lens = Plane(origin=LED_AT, z_dir=LED_DIR) * Pos(0, 0, 5.2) * Cylinder(3.15, 2.0, align=C)

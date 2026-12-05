@@ -191,10 +191,8 @@ for i, (x, y) in enumerate(LID_SCREWS):
 
 parts["battery"] = Pos(BAT_X0, BAT_Y - 17.0, Z_FLOOR) * board("lipo_3s_2200")
 BAT_XC = BAT_X0 + 53.0
-strap = Pos(BAT_XC, BAT_Y, BELLY_Z - 1.6) * Box(20.0, 36.4 + 3.2, 24.0 + WALL + 1.6 + 1.6, align=C)
-strap -= Pos(BAT_XC, BAT_Y, BELLY_Z - 2.0) * Box(22.0, 36.4, 24.0 + WALL + 1.6 + 2.0, align=C)   # band round pack + floor
-strap -= Pos(BAT_XC, BAT_Y, BELLY_Z) * Box(22.0, 40.0, WALL, align=C)                            # (through the slots)
-parts["strap_battery"] = strap
+# a 20 mm hook-and-loop band: over the pack, down through the floor's slots and back under the belly
+parts["strap_battery"] = Pos(BAT_XC, BAT_Y, BELLY_Z + (24.0 + WALL) / 2) * strap(35.4, 24.0 + WALL, 20.0, 1.6, r=2.0)
 # the main board: my PCB outline, populated with real parts from the KiCad 3D library (placed in their footprint
 # frames on the top face): buck converter (SOT-23-6 IC + Bourns SRN6045 inductor + 8 x 10 bulk capacitor), the power
 # MOSFET (TDSON-8), the bus transceiver (SOIC-14, a 74HC126 half-duplex buffer), the IMU (LGA-14), and four JST-XH
