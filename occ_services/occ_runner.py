@@ -2593,6 +2593,12 @@ def _step_form(c):
             try:                                     # bought parts poking out through an opening in a designed part
                 from form_check import pass_through
                 allowed = [tuple(x[:2]) for x in (ns.get("PASS_THROUGH") or []) if isinstance(x, (list, tuple)) and len(x) >= 2]
+                # a wire's cable passing out of a part its ELECTRICAL entry says it runs "through" (a bus cable out of
+                # a link's window, a lead through a grommet) is declared, not an exposed lump: a flat wall showed it
+                # where a lofted one hid it (the desk arm, Dec 5)
+                _el = ns.get("ELECTRICAL") if isinstance(ns.get("ELECTRICAL"), dict) else {}
+                allowed += [(str(w["cable"]), str(t)) for w in (_el.get("wires") or []) if isinstance(w, dict)
+                            and w.get("cable") for t in (w.get("through") or [])]
                 pt = pass_through(parts, bought=[str(x) for x in (ns.get("PURCHASED") or [])], allowed=allowed)
                 if pt:
                     result["pass_through"] = pt
@@ -3018,6 +3024,23 @@ def _flexible_name(name, ns) -> bool:
     return any(w in m for w in FLEX_MATERIALS)
 
 
+def _bench_groups(order) -> list:
+    """every nested list in ASSEMBLY (a sub-assembly built on the bench), flattened, first part first"""
+    out = []
+
+    def flat(g):
+        return [y for x in g for y in (flat(x) if isinstance(x, (list, tuple)) else [str(x)])]
+
+    def walk(g):
+        for x in g:
+            if isinstance(x, (list, tuple)):
+                out.append(flat(x))
+                walk(x)
+    if isinstance(order, (list, tuple)):
+        walk(order)
+    return out
+
+
 def _step_assembly_seq(c):
     """assembly_seq"""
     job, result = c.job, c.result
@@ -3025,10 +3048,14 @@ def _step_assembly_seq(c):
         try:                                             # can it be put together by straight moves? (the build order)
             from assembly_seq import sequence
             give = [j[:2] for j in (c.ns.get("JOINS") or []) if isinstance(j, (list, tuple)) and len(j) > 2
-                    and any(w in str(j[2]).lower() for w in ("snap", "press", "clip"))]   # (they deform going in)
+                    and any(w in str(j[2]).lower() for w in ("snap", "press", "clip", "nut"))]   # (they deform going in; a panel
+            #  part's nut comes off first, as a screw does: a barrel jack's nut modelled with it trapped it in its wall)
             flex = {n for n, _ in c.parts if _flexible_name(n, c.ns)}   # belts, leads and straps go on bent, threaded
             #  round what they wrap: not straight moves (a FLEX switch lever still must go in straight)
-            result["assembly_seq"] = sequence({n: s for n, s in c.parts if n not in flex}, budget_s=float(job.get("assembly_budget_s", 20)), give=give)
+            flex |= {n for n, s in c.parts if str(getattr(s, "label", "") or "").startswith("curve:")}   # (pcad.cable)
+            result["assembly_seq"] = sequence({n: s for n, s in c.parts if n not in flex}, budget_s=float(job.get("assembly_budget_s", 20)), give=give,
+                                               root=c.ns.get("ROOT") if isinstance(c.ns.get("ROOT"), str) else None,
+                                               groups=_bench_groups(c.ns.get("ASSEMBLY")))
         except Exception as e:
             c.check_error('assembly_seq', e)
 

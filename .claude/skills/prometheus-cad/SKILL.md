@@ -58,6 +58,12 @@ for the idiom, never copy their numbers):
    - joints as parameters (`ABAD`, `HIP`, `KNEE` deg) driving `move` features, child first, about each joint's axis,
      and these pose moves LAST in the timeline, after every bought part and finished body: a parameter change
      recomputes every feature from the first it touches, so each MOTION pose costs the moves alone, not the design.
+   - rounding that SolidCraft's kernel takes: a pcad piece you
+     join into a designed part comes in already rounded, `d.shape(name, piece, probe=False, edge_break=1.0)`; break
+     each designed piece's edges on its own before you join it (`d.edge_break(beam, 1.0)`, then `d.fuse(...)`), so the
+     joined part's `edge_break` has only the seams left; prefer flat-faced features (a side outline extruded with
+     `profile(..., plane=...)`) to two-section lofts where the shape allows: SolidCraft rounds flat faces at once and
+     refuses many edges on lofted ones. The build's notes list every edge left sharp.
 2. `NAME_sc.py` is a normal harness program: `SC_DESIGN = scdesign.from_script(".../NAME_build.py")` (the round
    rebuilds NAME.sc itself whenever the build script changed, on its warm server, only the steps after the edit: one
    command per iteration, never a stale design; `scdesign.build_script` is the plain rebuild),
