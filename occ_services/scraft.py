@@ -711,9 +711,9 @@ def build_notes(design) -> list:
     edge_break that left edges sharp ({"body", "asked", "edges", "applied", "left_sharp"}), a boolean fallback, a part
     SolidCraft could not import. The build reads the edge-break rows into its fillet_report (the "rounding" check), as
     pcad.edge_break's fallbacks are read for a build123d program."""
-    f = sidecar(design) / "notes.json"
+    f = sidecar_file(design, "notes.json")         # (beside the design, else inside it: a clone)
     try:
-        out = json.loads(f.read_text()) if f.exists() else []
+        out = json.loads(f.read_text()) if f is not None and f.exists() else []
     except Exception:
         return []
     return out if isinstance(out, list) else []
@@ -856,6 +856,37 @@ def _blob_shape(data: bytes):
     return shape
 
 
+def carry_exact(design, shapes: dict) -> list:
+    """write ``shapes`` ({bought part: its exact build123d shape, as inserted}) into ``design`` (IN_DESIGN, as
+    scdesign.save does for a new design), for a design saved before the design carried them: the parts whose Import
+    STEP OCCT reads back unsound (pcad's ball bearings), so a clone checks them exact and fast. Each must sit where the
+    design inserted it (bounding box within 0.05 mm) and measure as SolidCraft measures it. Returns the entries."""
+    import zipfile
+    from build123d import export_brep
+    design = Path(design).resolve()
+    vols = _volumes(design, {})
+    with zipfile.ZipFile(design) as z:
+        have = set(z.namelist())
+    out = []
+    for name, shp in shapes.items():
+        entry = f"{IN_DESIGN}/{name}.brep"
+        if entry in have:
+            continue
+        st = stored_shape(design, name)
+        if st is not None and not _bbox_close(shp, st, 0.05):
+            raise SolidCraftError(f"{name}: the shape given is not where the design inserted it")
+        want = vols.get(name)
+        if want and abs(shp.volume - want) > 1e-3 * want:
+            raise SolidCraftError(f"{name}: {shp.volume:.3f} mm3, SolidCraft measures {want:.3f}")
+        tmp = Path(tempfile.mkdtemp(prefix="scraft_carry_")) / f"{name}.brep"
+        export_brep(_detached(shp), str(tmp))
+        with zipfile.ZipFile(design, "a", compression=zipfile.ZIP_DEFLATED) as z:
+            z.write(str(tmp), entry)
+        out.append(entry)
+    _BLOBS.clear()
+    return out
+
+
 def stored_shape(design: Path, name: str):
     """the exact shape a bought part was inserted as: <design>.parts/<name>.brep when scdesign kept one (a shape
     OCCT cannot read back from STEP), else its Import feature's STEP, kept inside the .sc"""
@@ -923,9 +954,21 @@ def _derive_own(src, L0, own_brep) -> None:
         A[:3, :] = np.array(L0, dtype=float)
         t = gp_Trsf()
         t.SetValues(*[float(A[i][j]) for i in range(3) for j in range(4)])
-        baked = BRepBuilderAPI_Transform(src.wrapped, t.Inverted(), True).Shape()
-        sol = Compound(baked).solids()
-        own = Solid(sol[0].wrapped) if len(sol) == 1 else Compound(children=[Solid(x.wrapped) for x in sol])
+        from OCP.TopAbs import TopAbs_SOLID
+        from OCP.TopExp import TopExp_Explorer
+        from OCP.TopLoc import TopLoc_Location
+        from OCP.TopoDS import TopoDS
+        inv, sol = t.Inverted(), []
+        ex = TopExp_Explorer(src.wrapped, TopAbs_SOLID)
+        while ex.More():                       # solid by solid: its own location (STEP keeps a placed part's solid
+            sub = ex.Current()                 # located) baked into the geometry with L0 taken out, so the own-frame
+            T = inv.Multiplied(sub.Location().Transformation())   # shape carries no location: one left on it was
+            w = BRepBuilderAPI_Transform(sub.Located(TopLoc_Location()), T, True).Shape()   # composed into the
+            sol.append(Solid(TopoDS.Solid(w)))  # placement again (the robot dog's battery: at twice its position, so
+            ex.Next()                          # its board check read it as moved after board())
+        if not sol:
+            raise ValueError("no solid in the stored shape")
+        own = sol[0] if len(sol) == 1 else Compound(children=sol)
         own_brep.parent.mkdir(parents=True, exist_ok=True)
         tmp = own_brep.with_name(f".{own_brep.name}.{os.getpid()}")
         export_brep(own, str(tmp))

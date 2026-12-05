@@ -145,33 +145,34 @@ def test_the_viewer_builds_a_sc_design_with_its_checks(tmp_path):
 
 
 def test_a_fresh_clone_without_the_sidecar_still_checks_bought_parts(tmp_path):
-    """the gallery ports' <design>.sc.parts/*.brep are not committed. Without them the bridge reads a bought part
-    from the Import feature's STEP kept in the .sc: a ball bearing OCCT cannot read back soundly is loaded from
-    SolidCraft's mesh instead of being handed over invalid (the cycloidal actuator's four bearings), and a placed board
-    gets its own-frame shape back from the stored one, so its placement (what the board checks read) is kept (the
-    dog's ESP32 and battery)."""
+    """the sidecar (<design>.sc.parts/) is a cache a clone does not have. The exact bought parts travel inside the
+    design (scdesign.save), and a placed board's own-frame shape is derived from the stored one, solid by solid, so
+    its placement is kept (the dog's battery: a located solid sat at twice its position and read as moved after
+    board()). A design saved before it carried its parts gets them with scraft.carry_exact; one with neither loads
+    an unsound Import STEP through SolidCraft's export, checked, never handed over invalid."""
     from boards import board, find_boards
     from build123d import Pos, Rot
     from pcad import ball_bearing
     from scdesign import Design
     path = tmp_path / "fresh.sc"
-    brg, esp = ball_bearing("623"), Pos(30, -10, 5) * Rot(0, 0, 30) * board("esp32_devkit")
+    brg = ball_bearing("623")
+    esp, bat = Pos(30, -10, 5) * Rot(0, 0, 30) * board("esp32_devkit"), Pos(-45, 20, 10) * board("lipo_3s_2200")
     with Design() as d:
         d.param("A", "0 deg")
         d.shape("brg", Pos(0, 0, 2) * brg)
         d.shape("esp32", esp)
-        d.move(["brg", "esp32"], axis=(0, 0, 1), angle="A", origin=(0, 0, 0))
+        d.shape("battery", bat)
+        d.move(["brg", "esp32", "battery"], axis=(0, 0, 1), angle="A", origin=(0, 0, 0))
         d.save(str(path))
-    side = scraft.sidecar(path)
-    assert (side / "brg.brep").exists() and (side / "esp32.own.brep").exists()
-    for f in side.glob("*.brep"):                      # as a clone has it
-        f.unlink()
+    import shutil
+    shutil.rmtree(scraft.sidecar(path))                # as a clone has it
+    scraft._BLOBS.clear()
     scraft.WARNINGS.clear()
     got = scraft.parts(str(path), A="20 deg")
-    assert got["brg"].is_valid and abs(got["brg"].volume - brg.volume) < 0.05 * brg.volume
-    assert [w["body"] for w in scraft.WARNINGS if w.get("loaded") == "mesh"] == ["brg"]
-    f = find_boards(list(got.items()))["esp32"]
-    assert f["placed_ok"] and got["esp32"].is_valid
-    want = Rot(0, 0, 20) * esp
-    assert (want - got["esp32"]).volume < 1e-6 and (got["esp32"] - want).volume < 1e-6
-    assert (side / "esp32.own.brep").exists()          # recovered beside the design for the next load
+    assert got["brg"].is_valid and abs(got["brg"].volume - brg.volume) < 1e-6 * brg.volume     # exact, from the design
+    assert not [w for w in scraft.WARNINGS if w.get("loaded") == "mesh"]
+    f = find_boards(list(got.items()))
+    for n, shp in (("esp32", esp), ("battery", bat)):
+        assert f[n]["placed_ok"] and got[n].is_valid, n
+        want = Rot(0, 0, 20) * shp
+        assert (want - got[n]).volume < 1e-6 and (got[n] - want).volume < 1e-6, n

@@ -242,17 +242,17 @@ Notes:
   fails with the same message on both backends. The row proves the path, not the check.
 - `seams`: `scraft` merges the faces SolidCraft's STEP writer splits along one surface (`_unify`), so a `.sc` design has
   no seam lines a build123d one would not have; the check ran clean on both.
-- `rounding`: an `edge_break` SolidCraft could not finish is written beside the design (`<design>.sc.parts/notes.json`)
+- `rounding`: an `edge_break` SolidCraft could not finish is written as `notes.json` beside and inside the design
   by `scdesign.Design.save`, and the build reads it into `fillet_report` (`scraft.fillet_rows`), as it reads pcad's
   `FILLET_LOG` for a build123d program: what stayed sharp is a looks item, never a blocking failure, on both.
 - A body the bridge had to load from SolidCraft's tessellation (its STEP read back unsound: planar faces only, so the
-  hole-reading checks see no holes on it) is listed in the build's `solidcraft` row as `mesh_loaded`. A bought part is
-  exact wherever its BREP sits beside the design (`<design>.sc.parts/<name>.brep`, written by `scdesign`, not
-  committed); in a fresh clone the bridge reads it from the Import feature's STEP inside the `.sc`, and a shape OCCT
-  reads back unsound there (the cycloidal actuator's four ball bearings) is loaded from the mesh instead of being
-  handed over invalid. A placed board (`Pos(...) * board(...)`) gets its own-frame shape back from the stored one, so
-  the board checks read its placement as they do for a build123d program (the dog's ESP32 and battery were judged
-  moved after `board()` without it).
+  hole-reading checks see no holes on it) is listed in the build's `solidcraft` row as `mesh_loaded`. A bought part
+  OCCT cannot read back from STEP (a ball bearing) travels inside the `.sc` (`prometheus/parts/`); a design saved
+  before that gets its parts with `scraft.carry_exact` (done for the cycloidal actuator's four bearings: in a clone
+  they came back invalid, or from the mesh in an 877 s round; now exact in 55 s). A placed board
+  (`Pos(...) * board(...)`) gets its own-frame shape derived solid by solid, so the board checks read its placement
+  as for a build123d program (the dog's battery had read as moved after `board()`). The edge-break notes travel in
+  the design too.
 - `off_library` exists for SolidCraft designs alone (a servo drawn as a box in the app): no twin.
 
 Every declaration `occ_services/ai_prompts_v2.py` documents, the check or tool that reads it, and the design here (or

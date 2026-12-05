@@ -1333,6 +1333,8 @@ class Design(Library):
                         z.write(str(side / f"{n}.brep"), f"{scraft.IN_DESIGN}/{n}.brep")
                     if self.meta:
                         z.write(str(side / "meta.json"), f"{scraft.IN_DESIGN}/meta.json")
+                    if self.notes:                  # (the build's rounding check reads them in a clone too)
+                        z.writestr(f"{scraft.IN_DESIGN}/notes.json", _json.dumps(self.notes, indent=1, default=str))
             except Exception as e:                  # noqa: BLE001  (the sidecar still holds them)
                 self.notes.append(f"exact parts not written into the design: {e}")
         return got
