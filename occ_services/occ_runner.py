@@ -1246,6 +1246,32 @@ def _export_step(shape, path_out) -> bool:
 _EMPTY_GLB_BYTES = 400
 
 
+def _largest_curve_radius(shape, max_faces: int = 4000) -> float:
+    """the largest radius a facet of ``shape``'s mesh must follow: a cylinder's, cone's or sphere's radius, a torus's
+    major radius, half the extent of a freeform face (B-spline, revolved, swept); 0 for a part of flat faces"""
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.GeomAbs import GeomAbs_Cone, GeomAbs_Cylinder, GeomAbs_Plane, GeomAbs_Sphere, GeomAbs_Torus
+    R = 0.0
+    for f in shape.faces()[:max_faces]:
+        a = BRepAdaptor_Surface(f.wrapped)
+        t = a.GetType()
+        if t == GeomAbs_Plane:
+            continue
+        if t == GeomAbs_Cylinder:
+            r = a.Cylinder().Radius()
+        elif t == GeomAbs_Sphere:
+            r = a.Sphere().Radius()
+        elif t == GeomAbs_Torus:
+            r = a.Torus().MajorRadius()
+        elif t == GeomAbs_Cone:
+            b = f.bounding_box()
+            r = max(b.size.X, b.size.Y, b.size.Z) / 2.0
+        else:
+            r = f.bounding_box().diagonal / 2.0
+        R = max(R, r)
+    return R
+
+
 def _export_glb(shape, path_out, deflection: float) -> bool:
     """Export a GLB preview mesh.
 
@@ -1295,10 +1321,13 @@ def _export_glb(shape, path_out, deflection: float) -> bool:
     # R56 base drum: 0.1 rad, 63 facets round; a screw head: the 0.3 rad cap). build123d's linear deflection is
     # relative to the part, so on a big smooth body only this angle limits the facets: at a flat 0.3 rad a SolidCraft
     # drum rendered as a 21-sided prism while the build123d twin, with one B-spline fillet, drew smooth (Dec 5).
+    #   The radius is the largest radius of the part's curved faces, not half its bounding box: the box made a
+    #   swept cable, a long plate's M3 holes and a whole assembly's model.glb one big drum, every small circle in
+    #   them meshed at 0.06 rad (~105 facets), and a 5 inch quad's full round went from 36 s to 137 s (Dec 5).
     ang = 0.3
     try:
         import math as _math
-        R = max(1.0, shape.bounding_box().diagonal / 2.0)
+        R = max(1.0, _largest_curve_radius(shape))
         ang = min(0.3, max(0.06, 2.0 * _math.acos(max(-1.0, 1.0 - 0.08 / R))))
     except Exception:
         pass

@@ -631,6 +631,21 @@ def test_a_stale_cache_folder_without_its_index_is_rebuilt(tmp_path):
     assert "base" in scraft.parts(sc)
 
 
+def test_profile_mixing_numbers_and_expressions_is_held():
+    """a corner given as (number, "PARAM") is driven by both coordinates, so the profile follows the parameter and
+    nothing else moves (Dec 5: such corners were left loose and the sketch kept free degrees of freedom)"""
+    d = Design()
+    try:
+        d.param("H", 30.0)
+        d.profile("p", [(0.0, 0.0), (20.0, 0.0), (20.0, "H"), (5.0, "H"), (0.0, 10.0)], [0, 0, 2.0, 0, 0], 5.0)
+        assert d.measure("p")["p"]["bbox"]["max"][1] == pytest.approx(30.0, abs=1e-6)
+        d.set("H", "45 mm")
+        bb = d.measure("p")["p"]["bbox"]
+        assert bb["max"][1] == pytest.approx(45.0, abs=1e-6) and bb["max"][0] == pytest.approx(20.0, abs=1e-6)
+    finally:
+        d.close()
+
+
 def test_a_repeated_bought_part_is_a_copy_in_solidcraft_and_comes_back_exact(tmp_path):
     """shape() of the same geometry again, anywhere (a screw at every hole, a prop turned on its motor): SolidCraft
     copies the first body instead of importing another STEP (a 5 inch prop's STEP took its reader 3 s), the copy
@@ -715,3 +730,24 @@ def test_a_design_is_whole_without_its_sidecar(tmp_path):
         assert (c.location.position - want).length < 1e-6, (c.location.position, want)
         assert abs(c.volume - cam.volume) < 1e-6 * cam.volume
     assert (side / "bearing_x.brep").exists()   # the cache, refilled (a placed part needs no own-frame file: taken back in memory)
+
+
+def test_build_script_rebuilds_only_when_the_script_changes(tmp_path):
+    """the recipe's NAME_build.py run by the harness program itself (scdesign.build_script): built once, reused while the
+    script is unchanged, rebuilt when it is edited, the design beside it named after it"""
+    import scdesign
+    script = tmp_path / "plate_build.py"
+    src = ('import sys\nsys.path.insert(0, {occ!r})\nfrom scdesign import Design\n\n\ndef build(out_path):\n'
+           '    with Design() as d:\n        d.param("T", {t})\n        d.box("plate", (40.0, 30.0, "T"), (0, 0, 0))\n'
+           '        d.save(out_path)\n        return list(d.notes)\n')
+    occ = os.path.join(BACKEND, "occ_services")
+    script.write_text(src.format(occ=occ, t=6.0))
+    sc = scdesign.build_script(script)
+    assert sc == str(tmp_path / "plate.sc") and os.path.exists(sc)
+    m0 = os.stat(sc).st_mtime_ns
+    assert scdesign.build_script(script) == sc and os.stat(sc).st_mtime_ns == m0      # unchanged: not rebuilt
+    assert abs(scraft.values(sc)["T"] - 6.0) < 1e-9
+    script.write_text(src.format(occ=occ, t=9.0))
+    scdesign.build_script(script)
+    assert os.stat(sc).st_mtime_ns != m0 and abs(scraft.values(sc)["T"] - 9.0) < 1e-9
+    assert abs(scraft.parts(sc)["plate"].volume - 40 * 30 * 9) < 1.0

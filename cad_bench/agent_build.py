@@ -357,7 +357,7 @@ def run_round(prog: str, out: str, drawings: bool = False, render: bool = True, 
         try:
             with contextlib.redirect_stdout(sys.stderr):
                 renders = studio.render_outputs(out_p, Path(prog).stem, res.get("parts"), res.get("purchased"), res.get("colors"),
-                                               explode=res.get("explode"))
+                                               explode=res.get("explode"), drawings=drawings or not quick)
             summary["render"] = str(out_p / "render.png") if (out_p / "render.png").exists() else renders
             # look at EVERY view each round: overlaps, stacked plates, ears and gaps hide from a single iso render
             studio.schematic_png(res, out_p, Path(prog).stem)

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The GLB mesh angle follows a part's largest curve radius, not its size: from a part's bounding box a swept cable, a
+  long plate's holes and the whole model.glb were meshed as one big drum (~105 facets on every small circle). The 5
+  inch quad's full round with renders 137 s -> 54 s, a fresh clone's SolidCraft round 180 s -> 27 s.
 - Bought parts look like the product: the QDD actuators (and the AK60-6's drawn fallback), the NEMA 17, the FPV
   motors, the GL30, the RC wheel and the N20 carry the features that make each recognisable (machined grooves, cooling
   fins, flats between ears, chamfered flange steps, centre boss, rear cover screws, label, XT30 / JST / screw-terminal
