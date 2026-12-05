@@ -170,14 +170,14 @@ python -m cad_bench.sc_checks write arm out/        # one design's program, to b
 Each design's full-tier round on the `.sc` side ran in: arm 3.1 s, bracket 16.2 s, enclosure 7.6 s, looks 2.7 s, walker 6.1 s, finger 2.8 s, cube 3.7 s, rocket 2.4 s, limits 4.5 s (SolidCraft 0.55, 4 cores). The MOTION poses of a
 `.sc` design cost one CLI export each (the walker: 6 s against 3 s for its twin); the rest is the harness.
 
-The gallery ports against their build123d twins (`python -m cad_bench.check_matrix twins`, quick tier, a fresh clone):
+The gallery ports against their build123d twins (`python -m cad_bench.check_matrix twins`, quick tier, a fresh clone, cold caches):
 
 | port | judged as its twin | round, .sc / build123d |
 |---|---|---|
-| `phone_stand_sc` | same (0 blocking) | 44 s / 16 s |
-| `glass_bottle_sc` | same (0 blocking) | 15 s / 5 s |
-| `cycloidal_actuator_sc` | same (0 blocking) | 55 s / 104 s |
-| `robot_dog_sc` | same (0 blocking) | 131 s / 122 s |
+| `phone_stand_sc` | same (0 blocking) | 39 s / 7 s |
+| `glass_bottle_sc` | same (0 blocking) | 15 s / 4 s |
+| `cycloidal_actuator_sc` | same (0 blocking) | 114 s / 131 s |
+| `robot_dog_sc` | same (0 blocking) | 180 s / 115 s |
 
 | check | what | design | on the .sc build | same items as the twin |
 |---|---|---|---|---|
@@ -249,7 +249,7 @@ Notes:
   hole-reading checks see no holes on it) is listed in the build's `solidcraft` row as `mesh_loaded`. A bought part
   OCCT cannot read back from STEP (a ball bearing) travels inside the `.sc` (`prometheus/parts/`); a design saved
   before that gets its parts with `scraft.carry_exact` (done for the cycloidal actuator's four bearings: in a clone
-  they came back invalid, or from the mesh in an 877 s round; now exact in 55 s). A placed board
+  they came back invalid, or from the mesh in an 877 s round; now exact, 114 s cold and 55 s warm). A placed board
   (`Pos(...) * board(...)`) gets its own-frame shape derived solid by solid, so the board checks read its placement
   as for a build123d program (the dog's battery had read as moved after `board()`). The edge-break notes travel in
   the design too.
