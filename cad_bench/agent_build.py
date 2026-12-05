@@ -19,6 +19,10 @@ quick tier (and --full before done). Exit code 4: looked at, nothing checked.
 A round's first picture: as soon as the runner has exported the geometry (before the checks), out_dir/look.png (the
 look tier's five views of the parts as built) is written and its path printed as the round's first line, so a wrong
 shape is spotted and edited without waiting for the checks and the review sheets (summary timings.look: seconds to it).
+Then each check's verdict as it lands ("check NODE (N s): BLOCK item" / "advise item", at most STREAM_ITEMS lines;
+"checks: all N done" after the last; timings.first_check), then the verdict JSON (the first "{" on stdout: no streamed
+line has a brace). --no-render prints the verdict alone. With --view the page shows the look and the findings as they
+land; an unattended run (no terminal, PROMETHEUS_NO_VIEW) opens no browser tab.
 
 Two tiers. By default a round runs the QUICK tier: build, mass, interference, MOTION, joints (capped sweep), stance,
 bolts, CNC/print, form checks, renders; it skips the slow whole-model audits (feature audit, screw access, STRUCTURE
@@ -198,16 +202,22 @@ def main(prog: str, out: str, drawings: bool = False, render: bool = True, log: 
         prog = _sc_program(prog)
     if view:                                            # --view: the browser viewer on out/ (one per folder, reused)
         from cad_bench import studio_view
-        print(f"viewer: {studio_view.round_started(prog, out, 'quick' if quick else 'full')}", file=sys.stderr, flush=True)
+        viewer_url = studio_view.round_started(prog, out, 'quick' if quick else 'full')
+        print(f"viewer: {viewer_url}", file=sys.stderr, flush=True)
     t_wall = time.time()
     if view:
         _watch_stop(out, t_wall)
     got = {}
-    summary, rc = run_round(prog, out, drawings, render, quick, on_built=lambda res, _s: got.update(colors=res.get("colors"), materials=res.get("materials"), process=res.get("process"),
+    on_event = None
+    if view:                                            # the first look and each check's findings on the page too
+        from cad_bench import studio_view
+        on_event = lambda kind, **kw: studio_view.round_event(out, prog, kind, **kw)
+    summary, rc = run_round(prog, out, drawings, render, quick, stream=render, on_event=on_event, on_built=lambda res, _s: got.update(colors=res.get("colors"), materials=res.get("materials"), process=res.get("process"),
                                                                                      placeholders=res.get("placeholders"), references=res.get("references")))
     if view:                                            # --view: the round as a version in the browser viewer
         from cad_bench import studio_view
-        try:
+        summary["viewer"] = viewer_url                  # (no browser tab opened for an unattended run: give the
+        try:                                            #  person this address)
             summary["viewer_version"] = studio_view.publish(out, prog, summary, since=t_wall,
                                                             **({} if rc == 1 else {"colors": got.get("colors"), "materials": got.get("materials"),
                                                                                        "process": got.get("process"),
@@ -288,7 +298,7 @@ def copied_from(prog: str):
 
 
 def run_round(prog: str, out: str, drawings: bool = False, render: bool = True, quick: bool = False,
-              job_extra: dict = None, on_built=None):
+              job_extra: dict = None, on_built=None, stream: bool = False, on_event=None):
     """one build round: (summary, exit code) as main prints and returns them. job_extra: more runner job keys
     (the watch mode's events_path); on_built(res, summary): called when the checks are done, before the renders."""
     _quiet_package()
@@ -299,17 +309,25 @@ def run_round(prog: str, out: str, drawings: bool = False, render: bool = True, 
     plan = check_plan.plan_for(code)                    # INTENT / CHECKS: which checks block, advise or do not run
     job_extra = dict(job_extra or {})
     look_th, look_stop, look_got = None, None, {}
-    if render:                                          # the first look, as soon as the geometry exists (_first_look)
-        import threading
+    if render or on_event is not None:                  # the first look as soon as the geometry exists, then each
+        import threading                                # check's verdict as it lands (_round_stream)
         ev_path = Path(job_extra.get("events_path") or out_p / ".runner_events.jsonl")
         if "events_path" not in job_extra:
             job_extra["events_path"] = str(ev_path)
             with contextlib.suppress(OSError):
                 ev_path.unlink()
-        with contextlib.suppress(OSError):
-            (out_p / "look.png").unlink()               # (never last round's picture for this round's program)
+        if render:
+            with contextlib.suppress(OSError):
+                (out_p / "look.png").unlink()           # (never last round's picture for this round's program)
         look_stop = threading.Event()
-        look_th = threading.Thread(target=_first_look, args=(out_p, ev_path, look_stop, look_got, time.time()), daemon=True)
+        real_out = sys.stdout
+        router = sys.stdout = _ThreadStdout(real_out)
+        want = stream or on_event is not None
+        look_th = threading.Thread(target=_round_stream, args=(out_p, ev_path, look_stop, look_got, time.time()),
+                                   kwargs={"plan": plan if want else None, "look": render, "on_event": on_event,
+                                           "say": stream, "out": real_out, "router": router,
+                                           "fb_fn": studio.check_feedback if want else None},   # (imported here)
+                                   daemon=True)
         look_th.start()
     try:
         # the program's own path: its __file__ in the runner (a SolidCraft program finds its .sc beside it; the
@@ -320,10 +338,14 @@ def run_round(prog: str, out: str, drawings: bool = False, render: bool = True, 
         if look_th is not None:
             look_stop.set()
             look_th.join(60)                            # (a look still shading: its picture is part of the round)
+            if sys.stdout is router:
+                sys.stdout = real_out
     summary = {"ok": bool(res.get("ok")), "tier": "quick" if quick else "full", "error": res.get("error"),
                "timings": res.get("timings")}
-    if look_got.get("look_s") is not None and summary["timings"] is not None:
-        summary["timings"]["look"] = look_got["look_s"]
+    if summary["timings"] is not None:
+        for k in ("look_s", "first_check_s"):
+            if look_got.get(k) is not None:
+                summary["timings"][k[:-2]] = look_got[k]
     if not res.get("ok"):
         summary["traceback"] = (res.get("traceback") or "")[-2500:]
         return summary, 1
@@ -335,7 +357,7 @@ def run_round(prog: str, out: str, drawings: bool = False, render: bool = True, 
         try:
             with contextlib.redirect_stdout(sys.stderr):
                 renders = studio.render_outputs(out_p, Path(prog).stem, res.get("parts"), res.get("purchased"), res.get("colors"),
-                                               explode=res.get("explode"))
+                                               explode=res.get("explode"), drawings=drawings or not quick)
             summary["render"] = str(out_p / "render.png") if (out_p / "render.png").exists() else renders
             # look at EVERY view each round: overlaps, stacked plates, ears and gaps hide from a single iso render
             studio.schematic_png(res, out_p, Path(prog).stem)
@@ -425,19 +447,25 @@ def look(prog: str, out: str, ref: str = None, size: int = 420, views=("iso", "f
         pass
     import subd
     t_mesh = time.time()
-    _look_prefetch([s_ for n, s_ in parts.items() if s_ is not None and n not in hide])
-    named = [(n, _look_mesh(s_), hexrgb(colors.get(n))) for n, s_ in parts.items()
-             if s_ is not None and n not in hide]                                   # --hide: a shell, a cover
-    items = [(m, c) for _, m, c in named if m is not None]
-    if len(items) < len(named):
-        print(f"look: {len(named) - len(items)} part(s) could not be meshed, left out", file=sys.stderr)
+    shown = [(n, s_) for n, s_ in parts.items() if s_ is not None and n not in hide]   # --hide: a shell, a cover
+    groups = {n: _own_colour_groups(s_) if n not in colors else None for n, s_ in shown}
+    _look_prefetch([g for n, s_ in shown for g, _ in (groups[n] or [(s_, None)])])
+    named = []                                          # (part, [(mesh, rgb), ...]): a bought part drawn in colours
+    for n, s_ in shown:                                 # (a QDD actuator's black can, silver flange, yellow XT30)
+        segs = groups[n] or [(s_, None)]                # shows each solid in its own colour; COLORS still wins
+        named.append((n, [(_look_mesh(g), hexrgb(colors.get(n)) if c is None else c) for g, c in segs]))
+    items = [(m, c) for _, segs in named for m, c in segs if m is not None]
+    if any(m is None for _, segs in named for m, _ in segs):
+        print(f"look: {sum(m is None for _, segs in named for m, _ in segs)} piece(s) could not be meshed, left out",
+              file=sys.stderr)
     t_mesh = time.time() - t_mesh
     _look_glb(named, out_p / "look.glb")                # the same meshes for a browser viewer (watch mode)
     if os.environ.get("STUDIO_LOOK_EVENTS"):            # (watch mode: the model can be shown before the shading)
         try:
             with open(os.environ["STUDIO_LOOK_EVENTS"], "a") as f:
                 f.write(json.dumps({"event": "geometry", "glb": str(out_p / "look.glb"), "n_parts": len(items),
-                                    "parts": [n for n, m, _ in named if m is not None]}) + "\n")
+                                    "parts": [n for n, segs in named if any(m is not None for m, _ in segs)]})
+                        + "\n")
         except OSError:
             pass
     _look_sheet(items, views, size, ref).save(out_p / "look.png")
@@ -453,6 +481,7 @@ def look(prog: str, out: str, ref: str = None, size: int = 420, views=("iso", "f
 
 
 _REACTIVE_LAST: dict = {}
+_T_WALL = [0.0]                                         # when this command started (a dead worker's round is logged too)
 
 
 def hexrgb(h):
@@ -463,16 +492,17 @@ def hexrgb(h):
     return (0.62, 0.64, 0.68)
 
 
-def _look_sheet(items, views=("iso", "front", "right", "back", "left"), size: int = 420, ref: str = None):
+def _look_sheet(items, views=("iso", "front", "right", "back", "left"), size: int = 420, ref: str = None,
+                quiet: bool = True):
     """the look tier's sheet: ``items`` [(mesh or shape, rgb)] shaded by subd.look in each view (LOOK_DIRS names or
     "x,y,z"), one square tile a view, the reference photo (ref) first at the same height"""
     import numpy as np
     from PIL import Image
     import subd
     dirs = [LOOK_DIRS[v] if v in LOOK_DIRS else tuple(float(x) for x in v.split(",")) for v in views]
-    with contextlib.redirect_stdout(sys.stderr):
+    with (contextlib.redirect_stdout(sys.stderr) if quiet else contextlib.nullcontext()):   # (quiet=False: a thread,
         ims = [Image.fromarray((np.clip(subd.look(items, direction=d, size=size), 0, 1) * 255).astype(np.uint8))
-               for d in dirs]
+               for d in dirs]                                                    #  its prints routed: _ThreadStdout)
     if ref:
         r = Image.open(ref).convert("RGB")
         ims.insert(0, r.resize((max(1, int(r.width * size / r.height)), size)))
@@ -484,13 +514,132 @@ def _look_sheet(items, views=("iso", "front", "right", "back", "left"), size: in
     return sheet
 
 
-def _first_look(out_p: Path, ev_path: Path, stop, got: dict, t0: float) -> None:
-    """(a thread beside the runner) tail the runner's event file; at its "geometry" event (every part's GLB written,
-    the checks still to run) shade the parts in the look tier's views and write out/look.png: the round's first
-    picture, seconds in, so a wrong shape is seen and edited without waiting for the checks and the review sheets.
-    got["look_s"]: seconds from the round's start to the file on disk."""
-    pos = 0
-    while not stop.is_set():
+def _glb_colour_items(mesh, colour):
+    """[(mesh, rgb)] of a part's GLB mesh for the look: in ``colour`` (its COLORS entry), else in the colours its own
+    solids carry (a drawn bought part's black can, silver flange, yellow XT30: the GLB keeps them per face), one mesh
+    per colour, else the neutral grey"""
+    import numpy as np
+    fc = getattr(getattr(mesh, "visual", None), "face_colors", None) if colour is None else None
+    if fc is None or getattr(mesh.visual, "kind", None) != "face" or len(fc) != len(mesh.faces):
+        return [(mesh, hexrgb(colour))]
+    cols, inv = np.unique(np.asarray(fc)[:, :3], axis=0, return_inverse=True)
+    if len(cols) < 2:
+        return [(mesh, hexrgb(colour))]
+    return [(mesh.submesh([np.flatnonzero(inv.ravel() == i)], append=True), tuple(c / 255.0 for c in col))
+            for i, col in enumerate(cols)]
+
+
+class _ThreadStdout:
+    """sys.stdout while a round's stream thread runs: that thread's stray prints (a formatter's, the look's) go to
+    stderr, every other thread's where they went. (contextlib.redirect_stdout swaps the process-wide sys.stdout: two
+    threads' redirects that overlap restore it in the wrong order and leave stdout on stderr for good: a round then
+    printed its verdict to stderr.)"""
+
+    def __init__(self, base):
+        import threading
+        self.base, self.quiet, self._ident = base, set(), threading.get_ident
+
+    def write(self, s):
+        return (sys.stderr if self._ident() in self.quiet else self.base).write(s)
+
+    def flush(self):
+        for f in (self.base, sys.stderr):
+            try:
+                f.flush()
+            except (OSError, ValueError):
+                pass
+
+    def __getattr__(self, k):
+        return getattr(self.base, k)
+
+
+STREAM_ITEMS = 12                # a round streams at most this many findings as lines (the verdict lists them all)
+
+
+def _say(line: str, out=None) -> None:
+    """one streamed line of a round: plain text, no brace (the verdict that follows is the first "{" on stdout), and
+    a reader that stopped reading (``| head``) never stops the round"""
+    try:
+        print(line.replace("{", "(").replace("}", ")"), file=out or sys.stdout, flush=True)
+    except (BrokenPipeError, ValueError, OSError):
+        pass
+
+
+def _round_stream(out_p: Path, ev_path: Path, stop, got: dict, t0: float, plan=None, look: bool = True,
+                  on_event=None, say: bool = True, out=None, fb_fn=None, router=None) -> None:
+    """(a thread beside the runner) tail the runner's event file and say what lands as it lands:
+
+    - at its "geometry" event (every part's GLB written, the checks still to run) the parts shaded in the look tier's
+      views: out/look.png, the round's first picture, seconds in, its path the round's first line ("look: ...");
+    - then each check's verdict as the check graph lands it (the fast checks first: they finish first):
+      "check NODE (N s): BLOCK <item>" for each blocking item it raised, "advise" for advisory ones (at most
+      STREAM_ITEMS lines in all; the verdict lists every one), and "checks: all N done (N s)" at the end.
+    got["look_s"]: seconds from the round's start to look.png on disk; got["first_check_s"]: to the first check.
+    ``on_event(kind, **kw)``: the same news for a viewer ("look", "check_step", "check_graph")."""
+    import threading
+    if router is not None:                               # (this thread's stray prints: stderr, see _ThreadStdout)
+        router.quiet.add(threading.get_ident())
+    pos, partial, seen, said = 0, {}, set(), [0]
+    n_nodes, n_done = [0], [0]
+    if plan is None:
+        fb_fn = None
+    _out = out
+
+    def handle(r) -> None:
+        ev = r.get("event")
+        if ev == "start" and n_done[0]:                  # the build run again (cold, after a crash): its own count
+            partial.clear()                              # (findings already said are not said twice)
+            n_done[0] = 0
+        if ev == "geometry" and look and "look_s" not in got:
+            try:
+                from occ_services.printability import load_glb_part
+                d = Path(r.get("out_dir") or out_p)
+                colors = dict(r.get("colors") or {})
+                items = [it for p in r.get("parts") or [] if p.get("glb") and (d / p["glb"]).exists()
+                         for it in _glb_colour_items(load_glb_part(str(d / p["glb"])), colors.get(p["name"]))]
+                if items:
+                    _look_sheet(items, quiet=False).save(out_p / "look.png")
+                    got["look_s"] = round(time.time() - t0, 1)
+                    _say(f"look: {out_p / 'look.png'}  ({got['look_s']} s: the parts as built, every look-tier view; "
+                         f"the checks are still running)", _out)
+                    if on_event is not None:
+                        on_event("look", path=str(out_p / "look.png"), seconds=got["look_s"])
+            except Exception as e:                       # noqa: BLE001 - the review sheets follow after the checks
+                got["look_s"] = None
+                print(f"[agent_build] first look skipped: {type(e).__name__}: {e}", file=sys.stderr)
+        elif ev == "graph":
+            n_nodes[0] = len(r.get("nodes") or [])
+            if on_event is not None:
+                on_event("check_graph", n=n_nodes[0], cached=sum(1 for x in r.get("nodes") or [] if x.get("cached")))
+        elif ev == "check" and fb_fn is not None:
+            n_done[0] += 1
+            got.setdefault("first_check_s", round(time.time() - t0, 1))
+            partial.update(r.get("result") or {})
+            try:
+                from occ_services import check_plan
+                sp = check_plan.split(dict(partial), plan, fb_fn)     # (its prints: stderr, by the router)
+            except Exception:                                # noqa: BLE001 - a partial result a formatter cannot read
+                return
+            new = [("BLOCK", x) for x in sp.get("feedback") or [] if ("b", x) not in seen] + \
+                  [("advise", x) for x in sp.get("advisory") or [] if ("a", x) not in seen]
+            seen.update(("b" if k == "BLOCK" else "a", x) for k, x in new)
+            ts = round(time.time() - t0, 1)
+            for k, x in new if say else ():
+                if said[0] < STREAM_ITEMS:
+                    _say(f"check {r.get('step')} ({ts} s): {k} {' '.join(str(x).split())[:300]}", _out)
+                elif said[0] == STREAM_ITEMS:
+                    _say(f"check ... ({ts} s): more findings: the verdict below lists them all", _out)
+                said[0] += 1
+            if on_event is not None:
+                on_event("check_step", step=r.get("step"), seconds=r.get("seconds"), status=r.get("status"),
+                         feedback=sp.get("feedback") or [], advisory=sp.get("advisory") or [])
+        elif ev == "graph_done" and fb_fn is not None and say:
+            n_blk = sum(1 for k, _ in seen if k == "b")
+            _say(f"checks: all {n_done[0]} done ({round(time.time() - t0, 1)} s): {n_blk} blocking, "
+                 f"{len(seen) - n_blk} advisory; the review sheets and the verdict follow", _out)
+
+    while True:
+        last = stop.is_set()                             # (once stopped: one more pass reads what is left)
         try:
             with open(ev_path) as f:
                 f.seek(pos)
@@ -504,21 +653,11 @@ def _first_look(out_p: Path, ev_path: Path, stop, got: dict, t0: float) -> None:
                 r = json.loads(ln)
             except ValueError:
                 continue
-            if r.get("event") != "geometry":
-                continue
             try:
-                from occ_services.printability import load_glb_part
-                d = Path(r.get("out_dir") or out_p)
-                colors = dict(r.get("colors") or {})
-                items = [(load_glb_part(str(d / p["glb"])), hexrgb(colors.get(p["name"])))
-                         for p in r.get("parts") or [] if p.get("glb") and (d / p["glb"]).exists()]
-                if items:
-                    _look_sheet(items).save(out_p / "look.png")
-                    got["look_s"] = round(time.time() - t0, 1)
-                    print(f"look: {out_p / 'look.png'}  ({got['look_s']} s: the parts as built, every look-tier view; "
-                          f"the checks are still running)", flush=True)
-            except Exception as e:                       # noqa: BLE001 - the review sheets follow after the checks
-                print(f"[agent_build] first look skipped: {type(e).__name__}: {e}", file=sys.stderr)
+                handle(r)
+            except Exception as e:                       # noqa: BLE001 - news only: the verdict is the record
+                print(f"[agent_build] stream: {type(e).__name__}: {e}", file=sys.stderr)
+        if last:
             return
         stop.wait(0.05)
 
@@ -640,19 +779,43 @@ def _look_mesh(shape):
     return m
 
 
+def _own_colour_groups(shape):
+    """[(shape, rgb 0..1), ...] of a part whose solids carry their own colours (pcad's drawn bought parts, a coloured
+    board model), one Compound per colour, solids with no colour of their own as None (the part's look colour); None
+    when the part has no colours of its own"""
+    try:
+        import pcad
+        sc = pcad.solid_colors(shape)
+    except Exception:                                    # noqa: BLE001
+        return None
+    if not sc:
+        return None
+    from build123d import Compound
+    by = {}
+    for s_, c in sc:
+        by.setdefault(c, []).append(s_)
+    return [(ss[0] if len(ss) == 1 else Compound(children=list(ss)), c) for c, ss in by.items()]
+
+
 def _look_glb(named, path) -> None:
-    """one GLB of the look's meshes, a node per part (its name), coloured as the look"""
+    """one GLB of the look's meshes, a node per part (its name), coloured as the look (a part in several colours: its
+    pieces in one mesh, each face in its piece's colour)"""
     try:
         import numpy as np
         import trimesh
         sc = trimesh.Scene()
-        for n, m, c in named:
-            if m is None:
-                continue
-            mm = trimesh.Trimesh(m.vertices, m.faces, vertex_normals=m.vertex_normals, process=False)
-            mm.visual = trimesh.visual.ColorVisuals(mm, face_colors=np.tile((np.array(c) * 255).astype(np.uint8).tolist()
-                                                                            + [255], (len(mm.faces), 1)))
-            sc.add_geometry(mm, node_name=str(n), geom_name=str(n))
+        for n, segs in named:
+            ms = []
+            for m, c in segs:
+                if m is None:
+                    continue
+                mm = trimesh.Trimesh(m.vertices, m.faces, vertex_normals=m.vertex_normals, process=False)
+                mm.visual = trimesh.visual.ColorVisuals(mm, face_colors=np.tile(
+                    np.round(np.array(c) * 255).astype(np.uint8).tolist() + [255], (len(mm.faces), 1)))
+                ms.append(mm)
+            if ms:
+                mm = ms[0] if len(ms) == 1 else trimesh.util.concatenate(ms)
+                sc.add_geometry(mm, node_name=str(n), geom_name=str(n))
         tmp = Path(str(path) + ".tmp")
         tmp.write_bytes(sc.export(file_type="glb"))
         tmp.replace(path)
@@ -694,6 +857,21 @@ def _warm_cli() -> int:
     except KeyboardInterrupt:
         p.kill()
         return 130
+    if p.returncode is not None and p.returncode < 0:    # the worker died (a kernel segfault, the memory guard): say
+        import signal as _signal                          # so as a verdict, and log the round, instead of silence
+        try:
+            name = _signal.Signals(-p.returncode).name
+        except ValueError:
+            name = str(-p.returncode)
+        summary = {"ok": False, "tier": "look" if "--look" in sys.argv else ("full" if "--full" in sys.argv else "quick"),
+                   "error": f"the build worker died ({name}) before it could report: a crash in the CAD kernel on one of "
+                            f"the parts (a sweep or blend it cannot mesh or cut), or the memory guard. Run the round with "
+                            f"STUDIO_WARM=0 to see which step, and simplify that part's geometry.",
+                   "feedback": [f"NOT CHECKED: the build worker died ({name}); no check ran to the end."]}
+        print(json.dumps(summary, indent=1))
+        logs = [a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--log=")]
+        if logs:
+            _log(logs[0], summary, _T_WALL[0], failed=True)
     return p.returncode
 
 
@@ -707,6 +885,7 @@ if __name__ == "__main__":
         _tier = "look" if "--look" in sys.argv else ("full" if "--full" in sys.argv else "quick")
         _os.environ.setdefault("STUDIO_WARM_SESSION", f"{_tier}:{Path(_a[0]).resolve()}")   # the next round of
         # this program (an agent's design loop) re-runs only the statements its edit touched (warm_runner sessions)
+    _T_WALL[0] = time.time()
     _rc = _warm_cli()                                   # the whole command in a warm worker (STUDIO_WARM=0: here)
     if _rc is not None:
         sys.exit(_rc)

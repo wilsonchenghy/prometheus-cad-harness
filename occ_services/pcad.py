@@ -21,7 +21,7 @@ from build123d import (
     Align, Axis, Box, BuildLine, BuildPart, BuildSketch, Circle, Compound,
     Cylinder, Edge, Face, Helix, Location, Locations, Mode, Part, Plane,
     PolarLocations, Polygon, Polyline, Pos, Rectangle, RegularPolygon, Rot, Sketch, Solid, Spline,
-    Vector, Wire, chamfer, extrude, fillet, make_face, revolve, sweep, FilletPolyline, Transition,
+    Torus, Vector, Wire, chamfer, extrude, fillet, make_face, revolve, sweep, FilletPolyline, Transition,
 )
 
 # harness utilities, deliberately not exported (tests/test_cad_pipeline.py: every other public name is)
@@ -45,7 +45,7 @@ __all__ = [
     "offset_route", "bundle_routes",
     "counterbore_cut", "countersink_cut", "hole_cut",
     # misc
-    "compression_spring", "check_spec", "measure", "polar_points", "grid_points",
+    "compression_spring", "extension_spring", "check_spec", "measure", "polar_points", "grid_points",
     "C_MIN", "C_CEN", "safe_loft", "fix_orientation",
     # prototyping / 3D printing
     "screw_boss", "heat_set_insert_hole", "INSERTS", "snap_hook", "enclosure", "vent_slots",
@@ -54,7 +54,8 @@ __all__ = [
     # orientation + mechanisms
     "along", "timing_pulley", "hinge_knuckles", "curved_blades",
     "sts3215", "STS3215", "sg90", "sg90_horn", "SG90", "sg90_holder", "sg90_u_bracket", "SG90_ARM_T", "SG90_HOLDER_WALL", "SG90_HOLDER_FACE", "SG90_HOLDER_Z0", "SG90_IDLER_Z1", "SG90_HORN_Z", "SG90_MID_Z", "microswitch", "MICROSWITCH", "header_socket", "IMPERIAL_D", "std_servo", "STD_SERVO", "spline_cut", "joint_frame", "nema17", "nema17_shaft", "fin_ray_finger", "cycloid_disc", "cycloid_outline", "tapered_link", "sts3215_fork", "sts3215_holder", "sts3215_seat", "sts3215_holder_cap", "holder_cap_pilots", "AK60_6", "ak60_6", "ak60_holes", "GL30", "gl30", "gl30_holes",
-    "QDD", "qdd_actuator", "qdd_holes", "qdd_mount_face", "AK70_10", "ak70_10", "AK80_9", "ak80_9", "AK10_9", "ak10_9",
+    "QDD", "QDD_LOOK", "solid_colors", "C_STEEL", "C_ALU", "C_BLACK", "C_BRASS", "C_COPPER", "C_XT30", "C_JST", "C_LABEL", "C_TERMINAL",
+    "qdd_actuator", "qdd_holes", "qdd_mount_face", "AK70_10", "ak70_10", "AK80_9", "ak80_9", "AK10_9", "ak10_9",
     "GO_M8010_6", "go_m8010_6", "RMD_X8", "rmd_x8", "RMD_X6", "rmd_x6", "GIM8108_8", "gim8108_8", "zip_tie", "strap", "MGN", "mgn_rail", "mgn_carriage",
 ]
 
@@ -1167,29 +1168,50 @@ N20 = {
 }
 
 
-def n20_gearmotor(clearance: float = 0.0, shaft: bool = True) -> Part:
-    """N20 micro metal gearmotor in its frame (see N20): gearbox, can with its two flats, end cap with solder tabs,
-    the bushing boss and a D-shaft along +Z. ``clearance`` > 0 grows the body for cutting a clamp's pocket (the
-    shaft is then left off)."""
-    d, c = N20, clearance
-    w, h = d["w"] + 2 * c, d["h"] + 2 * c
-    body = Pos(0, 0, -d["gearbox_l"] / 2) * Box(h, w, d["gearbox_l"] + 2 * c)
-    can = Pos(0, 0, -d["gearbox_l"] - d["can_l"]) * Cylinder(w / 2, d["can_l"] + 0.01, align=C_MIN) & \
-        Pos(0, 0, -d["gearbox_l"] - d["can_l"] / 2) * Box(h, w + 1, d["can_l"] + 1)
-    cap = Pos(0, 0, -d["gearbox_l"] - d["can_l"] - d["endcap_l"]) * Box(h - 1.0, w - 1.0, d["endcap_l"] + 0.01,
-                                                                          align=(Align.CENTER, Align.CENTER, Align.MIN))
-    part = body + can + cap
-    if c > 0:
-        return part
-    part += Cylinder(d["boss_d"] / 2, d["boss_l"], align=C_MIN)
-    z0 = -d["gearbox_l"] - d["can_l"] - d["endcap_l"]
-    for sy in (-3.0, 3.0):                                            # solder tabs
-        part += Pos(0, sy, z0 - 1.5) * Box(0.4, 2.0, 3.0)
+def _n20_pieces(shaft: bool):
+    """[(shape, colour)] of an N20: the gearbox's two steel plates with the brass gear train between them on four
+    posts, the steel can with its flats, the black brush end cap, the brass solder tabs, the brass bushing, the shaft"""
+    d = N20
+    w, h, gl = d["w"], d["h"], d["gearbox_l"]
+    cz = (Align.CENTER, Align.CENTER, Align.MIN)
+    plates = Pos(0, 0, -1.0) * Box(h, w, 1.0, align=cz) + Pos(0, 0, -gl) * Box(h, w, 1.0, align=cz)
+    plates += [Pos(sx * (h / 2 - 0.7), sy * (w / 2 - 0.7), -gl + 1.0) * Cylinder(0.55, gl - 2.0, align=C_MIN)
+               for sx in (-1, 1) for sy in (-1, 1)]
+    gears = Pos(0, 0, -gl + 1.0) * Box(h - 1.4, w - 3.2, gl - 2.0, align=cz)
+    gears -= [Pos(0, 0, -gl + 1.0 + (gl - 2.0) * f) * Box(h + 1, w + 1, 0.35) - Box(h - 2.2, w - 4.0, 9.0)
+              for f in (0.33, 0.66)]                                       # the gear layers' gaps
+    can = Pos(0, 0, -gl - d["can_l"]) * Cylinder(w / 2, d["can_l"] + 0.01, align=C_MIN) & \
+        Pos(0, 0, -gl - d["can_l"] / 2) * Box(h, w + 1, d["can_l"] + 1)
+    z0 = -gl - d["can_l"] - d["endcap_l"]
+    cap = Pos(0, 0, z0) * Box(h - 1.0, w - 1.0, d["endcap_l"] + 0.01, align=cz)
+    cap = safe_fillet(cap, cap.edges().filter_by(Axis.Z), 0.8)
+    tabs = [Pos(0, sy, z0 - 1.5) * Box(0.4, 2.0, 3.0) - Pos(0, sy, z0 - 2.0) * Rot(0, 90, 0) * Cylinder(0.4, 1.0)
+            for sy in (-3.0, 3.0)]
+    boss = Cylinder(d["boss_d"] / 2, d["boss_l"], align=C_MIN) - Cylinder(d["shaft_d"] / 2, 3.0, align=C_CEN)
+    out = [(plates, C_STEEL), (gears, C_BRASS), (can, C_STEEL), (cap, "#1c1d1f"), (Compound(children=tabs), C_BRASS),
+           (boss, C_BRASS)]
     if shaft:
-        s = Cylinder(d["shaft_d"] / 2, d["shaft_l"], align=C_MIN)
-        s -= Pos(d["shaft_d"] - d["shaft_flat"], 0, d["shaft_l"] / 2) * Box(d["shaft_d"], d["shaft_d"] * 2, d["shaft_l"] * 2)
-        part += s
-    return part
+        s_ = Cylinder(d["shaft_d"] / 2, d["shaft_l"], align=C_MIN)
+        s_ -= Pos(d["shaft_d"] - d["shaft_flat"], 0, d["shaft_l"] / 2) * Box(d["shaft_d"], d["shaft_d"] * 2, d["shaft_l"] * 2)
+        out.append((s_, C_STEEL))
+    return out
+
+
+def n20_gearmotor(clearance: float = 0.0, shaft: bool = True):
+    """N20 micro metal gearmotor in its frame (see N20): gearbox (steel plates, the brass gear train between them),
+    can with its two flats, black end cap with brass solder tabs, the bushing boss and a D-shaft along +Z; a Compound
+    of coloured solids. ``clearance`` > 0 grows the body for cutting a clamp's pocket (one plain solid, the shaft
+    left off)."""
+    d, c = N20, clearance
+    if c > 0:
+        w, h = d["w"] + 2 * c, d["h"] + 2 * c
+        body = Pos(0, 0, -d["gearbox_l"] / 2) * Box(h, w, d["gearbox_l"] + 2 * c)
+        can = Pos(0, 0, -d["gearbox_l"] - d["can_l"]) * Cylinder(w / 2, d["can_l"] + 0.01, align=C_MIN) & \
+            Pos(0, 0, -d["gearbox_l"] - d["can_l"] / 2) * Box(h, w + 1, d["can_l"] + 1)
+        cap = Pos(0, 0, -d["gearbox_l"] - d["can_l"] - d["endcap_l"]) * Box(
+            h - 1.0, w - 1.0, d["endcap_l"] + 0.01, align=(Align.CENTER, Align.CENTER, Align.MIN))
+        return body + can + cap
+    return _assembled(_bought_pieces(("n20", bool(shaft), repr(N20)), lambda: _n20_pieces(shaft)))
 
 
 def pulley(pitch_d: float, width: float, bore: float = 0, groove_angle: float = 38,
@@ -1466,6 +1488,33 @@ def ball_bearing(name: str = "608", detailed: bool = True) -> Part:
 # ---------------------------------------------------------------------------
 # Springs
 # ---------------------------------------------------------------------------
+
+def extension_spring(wire_d: float, od: float, length: float, hooks: bool = True, free_length: float = 0.0) -> Part:
+    """An extension spring (a bought part: give its rate, initial tension and free length in DRAWING_NOTES) drawn at
+    ``length`` hook-tip to hook-tip along +Z from z = 0: a close-wound coil whose turns open out as it stretches, a
+    full hook loop at each end. Each turn is a torus (one revolve surface), not a swept helix: the same silhouette
+    and the same fit in a bore, meshed at ~4 % of a helical sweep's triangles and exact to OCCT's booleans and
+    distances; a 40-turn helical sweep meshed to 1.3 million triangles and ran the motion check out of time.
+    ``free_length``: the spring's free length hook to hook (its catalogue value), which fixes the number of turns."""
+    mean_d = od - wire_d
+    hook_r = mean_d / 2
+    hook_len = (2 * hook_r + wire_d) if hooks else 0.0          # a loop standing on the coil's end, in the XZ plane
+    coil_len = max(length - 2 * hook_len, 2 * wire_d)
+    rest = max((free_length or length) - 2 * hook_len, 2 * wire_d)   # the coil at rest, close-wound: its turns touch.
+    turns = max(2, int(round(rest / (wire_d * 1.02))))            # Stretched, the same turns open out (free_length:
+    #                                                                the spring's own; without it, drawn at rest)
+    pitch = coil_len / turns
+    turn = Torus(mean_d / 2, wire_d / 2)
+    coil = Compound(children=[turn.moved(Location((0, 0, hook_len + wire_d / 2 + pitch * k))) for k in range(turns)])
+    coil = Part(coil.wrapped) if not isinstance(coil, Part) else coil
+    pieces = [coil]
+    if hooks:
+        loop = Rot(90, 0, 0) * Torus(hook_r, wire_d / 2)          # a loop in the XZ plane
+        pieces.append(Pos(0, 0, hook_len - hook_r - wire_d / 2 + 0.2) * loop)
+        pieces.append(Pos(0, 0, length - hook_len + hook_r + wire_d / 2 - 0.2) * loop)
+    out = Compound(children=[s for pc in pieces for s in pc.solids()])
+    return Part(out.wrapped)
+
 
 def compression_spring(wire_d: float, mean_d: float, free_length: float, turns: float = 0) -> Part:
     """Helical compression spring, axis Z from z=0 to free_length."""
@@ -1796,26 +1845,38 @@ FPV_MOTORS = {
 }
 
 
-def fpv_motor(size: str = "1404") -> Part:
-    """an outrunner brushless motor, axis Z, its mount face on z = 0 (the arm's top): base flange with the square bolt
-    pattern tapped from below, the bell with ventilation windows in its top, the shaft above it (the prop's hub sits
-    on the bell). Sizes in FPV_MOTORS (ASSUMED, typical outlines: check the maker's drawing). Pair it with propeller()."""
-    from build123d import PolarLocations
+def _fpv_pieces(size: str):
     m = FPV_MOTORS[size]
     h, rb, rf = m["h"], m["bell_d"] / 2, m["base_d"] / 2
     base_t = max(1.5, 0.15 * h)
-    out = Cylinder(rf, base_t, align=C_MIN) + Pos(0, 0, base_t + 0.3) * Cylinder(rb, h - base_t - 0.3, align=C_MIN)
-    out += Cylinder(rf * 0.7, base_t + 0.4, align=C_MIN)                       # the stator boss between base and bell
-    win = Pos(0, 0, h - 0.6) * Cylinder(rb * 0.62, 1.0, align=C_MIN) - Pos(0, 0, h - 0.6) * Cylinder(rb * 0.32, 1.0, align=C_MIN)
-    for k in range(3):                                                        # three windows in the bell's top, spokes
-        win -= Pos(0, 0, h) * Rot(0, 0, 120 * k) * Pos(rb * 0.45, 0, 0) * Box(rb * 0.9, 1.6, 3)   # between them
-    out -= win
-    out += Pos(0, 0, h) * Cylinder(m["shaft_d"] / 2, m["shaft_l"], align=C_MIN)
+    e = 0.3
+    base = revolve_profile([(0, 0), (rf - e, 0), (rf, e), (rf, base_t - e), (rf - e, base_t), (0, base_t)])
     tap = {"M2": 1.6, "M2.5": 2.05, "M3": 2.5}[m["screw"]]
     a = m["mount"] / 2
-    for x, y in ((a, a), (a, -a), (-a, a), (-a, -a)):
-        out -= Pos(x, y, 0) * Cylinder(tap / 2, 2 * base_t, align=C_CEN)
-    return out
+    base -= [Pos(x, y, 0) * Cylinder(tap / 2, 2 * base_t, align=C_CEN) for x, y in ((a, a), (a, -a), (-a, a), (-a, -a))]
+    zb, wall, top_t = base_t + 0.3, (0.8 if rb < 10 else 1.0), 1.0             # the bell: a can on the stator
+    zm = (zb + h) / 2
+    bell = revolve_profile([(rb - wall, zb), (rb - 0.3, zb), (rb, zb + 0.3), (rb, zm - 0.3), (rb - 0.25, zm - 0.3),
+                            (rb - 0.25, zm + 0.3), (rb, zm + 0.3), (rb, h - 0.7), (rb - 0.7, h), (0, h),
+                            (0, h - top_t), (rb - wall, h - top_t)])
+    win = Pos(0, 0, h - top_t - 0.1) * (Cylinder(rb * 0.62, top_t + 0.2, align=C_MIN) -
+                                        Cylinder(rb * 0.32, top_t + 0.2, align=C_MIN))
+    win -= [Pos(0, 0, h) * Rot(0, 0, 120 * k) * Pos(rb * 0.45, 0, 0) * Box(rb * 0.9, 1.6, 3) for k in range(3)]
+    bell -= win                                                            # three windows: the windings show
+    rs = rb - wall - 0.4
+    stator = Pos(0, 0, base_t) * Cylinder(rs, h - top_t - 0.4 - base_t, align=C_MIN)
+    zt = h - top_t - 0.4
+    stator -= [Rot(0, 0, 360.0 * k / 12) * Pos(rs * 0.62, 0, zt) * Box(rs * 0.8, 0.5, 1.0) for k in range(12)]
+    shaft = Pos(0, 0, h) * Cylinder(m["shaft_d"] / 2, m["shaft_l"], align=C_MIN)
+    return [(bell, C_BLACK), (base, C_ALU), (stator, C_COPPER), (shaft, C_STEEL)]
+
+
+def fpv_motor(size: str = "1404") -> Compound:
+    """an outrunner brushless motor, axis Z, its mount face on z = 0 (the arm's top): the aluminium base with the square
+    bolt pattern tapped from below, the black bell (its top's three windows show the copper windings), the steel
+    shaft above it (the prop's hub sits on the bell); a Compound of coloured solids. Sizes in FPV_MOTORS (ASSUMED,
+    typical outlines: check the maker's drawing). Pair it with propeller()."""
+    return _assembled(_bought_pieces(("fpv", size, repr(FPV_MOTORS[size])), lambda: _fpv_pieces(size)))
 
 
 def propeller(diameter_in: float = 3.0, pitch_in: float = 3.0, blades: int = 3, spin: int = 1, hub_d: float = 7.0,
@@ -1854,13 +1915,9 @@ def propeller(diameter_in: float = 3.0, pitch_in: float = 3.0, blades: int = 3, 
     return out - Cylinder(bore / 2, 3 * hub_h, align=C_CEN)
 
 
-def rc_wheel(od: float = 65.0, width: float = 26.0, rim_d: float = 52.0, drive: str = "hex", hex_af: float = 12.0,
-             hex_depth: float = 6.0, axle_d: float = 6.0, bearing: str = "686", spokes: int = 6,
-             tread_n: int = 24, groove_w: float = 2.5, groove_d: float = 1.5, shoulder_r: float = 3.0) -> Dict:
-    """an RC wheel as two parts, axis Z, inner face (the car side) at z=0: {"rim", "tire"}.
-    rim: barrel, outer dish with spoke windows, hub boss; drive="hex": a hex socket (hex_depth) from the inner face for a
-    hex_hub and an axle clearance bore; drive="bearing": a bearing pocket at each end (BEARINGS[bearing]) for a free
-    wheel on a stub axle. tire: rubber band on the rim, rounded shoulders, tread_n transverse grooves."""
+def _rc_wheel_pieces(od, width, rim_d, drive, hex_af, hex_depth, axle_d, bearing, spokes, tread_n, groove_w, groove_d,
+                     shoulder_r):
+    """[(rim, colour), (tire, colour)] of rc_wheel (its arguments, in order)"""
     from build123d import PolarLocations, RegularPolygon, extrude
     bd_, bod, bw = BEARINGS[bearing]
     r_rim, t_barrel, t_dish = rim_d / 2, 2.5, 3.0
@@ -1891,7 +1948,31 @@ def rc_wheel(od: float = 65.0, width: float = 26.0, rim_d: float = 52.0, drive: 
     if tread_n > 0:                                      # (every groove in one cut)
         tire -= [Rot(0, 0, 360.0 * k / tread_n) * Pos(R - groove_d / 2 + 0.5, 0, width / 2) *
                  Box(groove_d + 1.0, groove_w, width + 2) for k in range(tread_n)]
-    return {"rim": rim, "tire": tire}
+    if win_r - win / 2 > hub_d / 2 + 2.4:                # a ring line round the hub on the outer face
+        rim -= Pos(0, 0, width - 0.5) * (Cylinder(hub_d / 2 + 1.7, 0.6, align=C_MIN) -
+                                         Cylinder(hub_d / 2 + 1.0, 0.6, align=C_MIN))
+    rim = safe_chamfer(rim, [e for e in rim.edges().filter_by(GeomType.CIRCLE)
+                             if abs(e.radius - r_rim) < 1e-6 and abs(e.center().Z - width) < 1e-6], 0.6)
+    rm, sw = (r_rim + R - shoulder_r) / 2, 0.8                   # a ring line on each sidewall
+    if R - shoulder_r - r_rim > 3.0:
+        ring = Cylinder(rm + sw / 2, 0.41, align=C_MIN) - Cylinder(rm - sw / 2, 0.41, align=C_MIN)
+        tire -= [Pos(0, 0, -0.01) * ring, Pos(0, 0, width - 0.4) * ring]
+    return [(rim, "#d9dadc"), (tire, "#1d1e21")]
+
+
+def rc_wheel(od: float = 65.0, width: float = 26.0, rim_d: float = 52.0, drive: str = "hex", hex_af: float = 12.0,
+             hex_depth: float = 6.0, axle_d: float = 6.0, bearing: str = "686", spokes: int = 6,
+             tread_n: int = 24, groove_w: float = 2.5, groove_d: float = 1.5, shoulder_r: float = 3.0) -> Dict:
+    """an RC wheel as two parts, axis Z, inner face (the car side) at z=0: {"rim", "tire"}, each in its colour (a light
+    grey rim, a black tyre).
+    rim: barrel, outer dish with spoke windows, hub boss with a ring line round it, the outer lip chamfered;
+    drive="hex": a hex socket (hex_depth) from the inner face for a hex_hub and an axle clearance bore;
+    drive="bearing": a bearing pocket at each end (BEARINGS[bearing]) for a free wheel on a stub axle. tire: rubber
+    band on the rim, rounded shoulders, tread_n transverse grooves, a ring line on each sidewall. Cached (memory and
+    disk)."""
+    args = (od, width, rim_d, drive, hex_af, hex_depth, axle_d, bearing, spokes, tread_n, groove_w, groove_d, shoulder_r)
+    rim, tire = _bought_pieces(("rc_wheel",) + tuple(args), lambda: _rc_wheel_pieces(*args))
+    return {"rim": _fresh(rim), "tire": _fresh(tire)}
 
 
 def nema17_pattern() -> Tuple[List[Tuple[float, float]], float, float]:
@@ -1974,34 +2055,59 @@ def cycloid_disc(n_pins: int, pin_circle_r: float, pin_r: float, ecc: float, thi
 
 
 def nema17_shaft(shaft_len: float = 24.0, shaft_d: float = 5.0) -> Part:
-    """The NEMA 17 D-flat shaft alone (z 2 .. shaft_len): a separate part so it can turn with what it drives
-    (nema17(shaft=False) for the body)."""
+    """The NEMA 17 D-flat shaft alone (z 2 .. shaft_len), steel, its end chamfered: a separate part so it can turn with
+    what it drives (nema17(shaft=False) for the body)."""
+    from build123d import GeomType
     shaft = Pos(0, 0, 2.0) * Cylinder(shaft_d / 2, shaft_len - 2.0, align=C_MIN)
-    return shaft - Pos(shaft_d / 2 - 0.5, 0, 2.0 + (shaft_len - 2.0) - 15.0) * Box(
+    shaft = safe_chamfer(shaft, shaft.edges().filter_by(GeomType.CIRCLE).group_by(Axis.Z)[-1], 0.3)
+    shaft -= Pos(shaft_d / 2 - 0.5, 0, 2.0 + (shaft_len - 2.0) - 15.0) * Box(
         2.0, shaft_d + 1, 15.0 + 0.01, align=(Align.MIN, Align.CENTER, Align.MIN))
+    shaft.color = _bd_color(C_STEEL)
+    return shaft
 
 
-def nema17(length: float = 40.0, shaft_len: float = 24.0, shaft_d: float = 5.0, pitch: float = 31.0,
-           shaft: bool = True) -> Part:
-    """NEMA 17 stepper body (a purchased part): mounting face at z=0, body toward -Z, shaft along +Z on the
-    origin. 42.3 mm square with chamfered corners, 22 mm x 2 mm pilot boss, D-flat shaft, 4 x M3 holes
-    (4.5 deep) on a ``pitch`` square. Bolt the bracket to z=0 and cut nema17_pattern() holes in it.
-    ``shaft=False`` leaves the shaft off: add nema17_shaft() as its own part when it must turn (MOTION)."""
+def _nema17_pieces(length: float, pitch: float):
+    """[(shape, colour)] of a NEMA 17 body: the black front cap with its pilot boss and M3 holes, the laminated stack
+    (its lamination lines, a little inside the caps) with the maker's label, the black rear cap and its white 6-pin
+    JST-PH socket in the side"""
     w, cap = 42.3, min(8.0, length / 4)
     slab = lambda z0, h, ww, c: chamfer((Pos(0, 0, z0) * Box(ww, ww, h, align=C_MIN)).edges().filter_by(Axis.Z), c)
     fc, rc = slab(-cap, cap, w, 4.0), slab(-length, cap, w, 4.0)
-    front = safe_fillet(fc, fc.faces().sort_by(Axis.Z)[-1].edges(), 0.6)     # (the two aluminium end caps, their
-    rear = safe_fillet(rc, rc.faces().sort_by(Axis.Z)[0].edges(), 0.6)      #  outer edges rounded; the laminated stack
-    body = front + rear + slab(-length + cap, length - 2 * cap, w - 0.8, 4.3)   #  between them, a little inside)
-    body -= Pos(0, -w / 2 + 2.6, -length + 1.0) * Box(16.0, 5.2, 7.0, align=C_MIN)   # (the 6-pin socket's recess,
-    body += Pos(0, -w / 2 + 3.0, -length + 1.0) * Box(15.0, 4.0, 6.0, align=C_MIN)  #  its housing flush: no bigger)
-    body += Cylinder(11.0, 2.0, align=C_MIN)
+    front = safe_fillet(fc, fc.faces().sort_by(Axis.Z)[-1].edges(), 0.6)
+    front += revolve_profile([(0, 0), (11.0, 0), (11.0, 1.6), (10.6, 2.0), (0, 2.0)])    # the 22 x 2 pilot boss
+    front -= [Pos(sx * pitch / 2, sy * pitch / 2, -4.5) * Cylinder(1.25, 4.51, align=C_MIN)
+              for sx in (-1, 1) for sy in (-1, 1)]
+    rear = safe_fillet(rc, rc.faces().sort_by(Axis.Z)[0].edges(), 0.6)
+    hs = min(6.0, cap - 1.5)                                                   # the socket in the rear cap's -Y side
+    rear -= Pos(-8.0, -w / 2 - 0.1, -length + 1.0) * Box(16.0, 5.3, hs + 0.6, align=C_MIN)
+    plug = Pos(-7.5, -w / 2 + 0.3, -length + 1.3) * Box(15.0, 4.0, hs, align=C_MIN)
+    plug -= [Pos(-5.0 + 2.0 * i, -w / 2 + 0.3, -length + 1.3 + hs / 2) * Box(1.1, 3.0, 1.6) for i in range(6)]
+    sz0, sh = -length + cap, length - 2 * cap
+    stack = slab(sz0, sh, w - 0.8, 4.3)
+    n = max(1, int(sh // 1.6))
+    frame = Box(w + 2, w + 2, 0.5) - Box(w - 1.3, w - 1.3, 0.6)
+    stack -= [Pos(0, 0, sz0 + (i + 0.5) * sh / n) * frame for i in range(n)]
+    out = [(front, C_BLACK), (stack, "#6f7378"), (rear, C_BLACK), (plug, C_JST)]
+    if sh > 6.0:                                                               # the label on the +X side
+        out.append((Pos((w - 0.8) / 2, 0, sz0 + 1.2) * Box(0.3, 26.0, sh - 2.4, align=(Align.MIN, Align.CENTER, Align.MIN)),
+                    C_LABEL))
+    return out
+
+
+def nema17(length: float = 40.0, shaft_len: float = 24.0, shaft_d: float = 5.0, pitch: float = 31.0,
+           shaft: bool = True) -> Compound:
+    """NEMA 17 stepper (a purchased part): mounting face at z=0, body toward -Z, shaft along +Z on the origin.
+    42.3 mm square with chamfered corners, 22 mm x 2 mm pilot boss, D-flat shaft, 4 x M3 holes (4.5 deep) on a
+    ``pitch`` square; a Compound of coloured solids (black caps, the laminated stack and its label, the white 6-pin
+    socket, the steel shaft). Bolt the bracket to z=0 and cut nema17_pattern() holes in it.
+    ``shaft=False`` leaves the shaft off: add nema17_shaft() as its own part when it must turn (MOTION)."""
+    kids = _bought_pieces(("nema17", float(length), float(pitch)), lambda: _nema17_pieces(length, pitch))
+    out = _assembled(kids)
     if shaft:
-        body += nema17_shaft(shaft_len, shaft_d)
-    for sx in (-1, 1):
-        for sy in (-1, 1):
-            body -= Pos(sx * pitch / 2, sy * pitch / 2, -4.5) * Cylinder(1.25, 4.51, align=C_MIN)
-    return body
+        out = Compound(children=list(out.children) + [nema17_shaft(shaft_len, shaft_d)])
+    return out
+
+
 
 
 def extrusion_2020(length: float) -> Part:
@@ -2751,39 +2857,42 @@ AK60_6 = {
 }
 
 
-def ak60_6(lead: bool = True) -> Part:
-    """CubeMars AK60-6 V1.1 in its joint frame (see AK60_6): the vendor STEP (one solid: housing and output boss),
-    plus (``lead``) the ASSUMED cable gland, radial out of the driver section toward +X, where the power (XT30) and
-    CAN leads leave."""
+def _ak60_drawn() -> dict:
+    """the AK60-6 in QDD-spec form (the same numbers as AK60_6), for the drawing when the vendor STEP is absent"""
+    a = AK60_6
+    z, d, r0, r1 = a["lead"]
+    return {"code": "AK60-6", "od": 2 * a["can_r"], "length": -a["rear"],
+            "steps": [(a["rotor_ring_r"], -1.0 - a["front_face"]), (a["boss_r"], 1.0)],
+            "rear_r": a["driver_r"], "rear_len": a["can_rear"] - a["rear"], "bore": a["bore"],
+            "out_n": a["out_n"], "out_pcd": a["out_pcd"], "out_ang0": a["out_ang0"], "out_d": a["out_d"],
+            "out_depth": a["out_depth"], "out_into_housing": True,
+            "housing_n": a["housing_n"], "housing_pcd": a["housing_pcd"], "housing_ang0": a["housing_ang0"],
+            "housing_d": a["housing_d"], "housing_faces": a["housing_faces"], "housing_depth": a["housing_depth"],
+            "lead": ("radial", z, d, 0.0, r0, r1),
+            "colors": {"housing": "#2b2d30", "flange": "#b9bec5", "lead": "#1d1e21"}}
+
+
+def ak60_6(lead: bool = True):
+    """CubeMars AK60-6 V1.1 in its joint frame (see AK60_6): the vendor STEP (one solid: housing and output boss)
+    where the clone has it, else drawn from the same numbers as the other QDD actuators (a Compound of coloured
+    solids: the finned black can, the silver output boss, cover screws, label); plus (``lead``) the ASSUMED cable
+    gland, radial out of the driver section toward +X, where the power (XT30) and CAN leads leave."""
+    import os
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "cad_bench", "briefs", "wato_lower_arm",
+                        "kit", "HUM-ARM-FOREARM_AK60.step")
+    if not os.path.exists(path):
+        kids = _bought_pieces(("ak60", bool(lead)), lambda: _qdd_pieces(_ak60_drawn(), lead, QDD_LOOK["AK60-6"]))
+        return _assembled(kids, "qdd:AK60-6")
     if "ak60" not in _OFFICIAL_CACHE:
-        import os
         from build123d import import_step
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "cad_bench", "briefs", "wato_lower_arm",
-                            "kit", "HUM-ARM-FOREARM_AK60.step")
-        if os.path.exists(path):
-            shape = import_step(path)
-            solid = shape.solids()[0] if hasattr(shape, "solids") and shape.solids() else shape
-            _OFFICIAL_CACHE["ak60"] = Pos(0, 0, -14.5) * solid           # boss face at STEP z = 14.5
-        else:                                    # (the vendor STEP is not in every clone: drawn from the same numbers)
-            a = AK60_6
-            body = revolve_profile([(0, a["rear"]), (a["driver_r"], a["rear"]), (a["driver_r"], a["can_rear"]),
-                                    (a["can_r"] - 1, a["can_rear"]), (a["can_r"], a["can_rear"] + 1),
-                                    (a["can_r"], a["front_face"] - 1), (a["can_r"] - 1, a["front_face"]),
-                                    (a["rotor_ring_r"], a["front_face"]), (a["rotor_ring_r"], -1.0),
-                                    (a["boss_r"], -1.0), (a["boss_r"], 0), (0, 0)])
-            for x, y in ak60_holes("output"):
-                body -= Pos(x, y, -a["out_depth"]) * Cylinder(1.25, a["out_depth"], align=C_MIN)
-            body -= Pos(0, 0, -a["bore"][1]) * Cylinder(a["bore"][0] / 2, a["bore"][1] + 0.1, align=C_MIN)
-            front_depth, rear_depth = a["housing_depth"]
-            for x, y in ak60_holes("housing"):
-                body -= Pos(x, y, a["front_face"] - front_depth) * Cylinder(1.25, front_depth, align=C_MIN)
-                body -= Pos(x, y, a["can_rear"] - 0.1) * Cylinder(1.25, rear_depth + 0.1, align=C_MIN)   # (the can's
-                                                                        # rear face: PCD 68 lies outside the driver)
-            _OFFICIAL_CACHE["ak60"] = body
+        shape = import_step(path)
+        solid = shape.solids()[0] if hasattr(shape, "solids") and shape.solids() else shape
+        _OFFICIAL_CACHE["ak60"] = Pos(0, 0, -14.5) * solid           # boss face at STEP z = 14.5
     body = Pos(0, 0, 0) * _OFFICIAL_CACHE["ak60"]
     if lead:
         z, d, r0, r1 = AK60_6["lead"]
         body = body + Pos((r0 + r1) / 2, 0, z) * Rot(0, 90, 0) * Cylinder(d / 2, r1 - r0)
+    body.color = _bd_color("#2b2d30")
     return body
 
 
@@ -2814,36 +2923,43 @@ GL30 = {
 }
 
 
-def gl30(part: str = "stator", lead: bool = True) -> Part:
-    """CubeMars GL30 with encoder in its joint frame (see GL30). ``part``: "stator" (base, encoder and the fixed
-    core: bolt it down by the 3 base holes) or "rotor" (the turning can with its 4 tapped holes and the 6 mm bore:
-    what it drives bolts to the rotor face at z = 0). The two never touch (0.3 mm air gap at the split)."""
-    from build123d import Axis, Box, Cylinder, GeomType, SortBy
+def _gl30_pieces(part: str, lead: bool):
     g = GL30
-    r = g["od"] / 2
+    r, br = g["od"] / 2, g["bore"] / 2
     if part == "rotor":
-        L = g["rotor_len"]
-        body = Pos(0, 0, -L) * Cylinder(r, L, align=C_MIN)
-        body = body - Pos(0, 0, -L - 0.1) * Cylinder(g["bore"] / 2, L + 0.2, align=C_MIN)
-        for k in range(g["rotor_n"]):
-            a = math.radians(g["rotor_ang0"] + 360.0 * k / g["rotor_n"])
-            body = body - Pos(g["rotor_pcd"] / 2 * math.cos(a), g["rotor_pcd"] / 2 * math.sin(a), -g["rotor_depth"]) * \
-                Cylinder(1.25, g["rotor_depth"] + 0.1, align=C_MIN)     # M3 tap drill 2.5
-        top = body.edges().filter_by(GeomType.CIRCLE).group_by(Axis.Z)[-1].sort_by(SortBy.RADIUS)[-1:]
-        return safe_chamfer(body, top, g["chamfer"])
+        L, ch = g["rotor_len"], g["chamfer"]
+        zm = -L / 2
+        body = revolve_profile([(br, -L), (r - 0.5, -L), (r, -L + 0.5), (r, zm - 0.3), (r - 0.25, zm - 0.3),
+                                (r - 0.25, zm + 0.3), (r, zm + 0.3), (r, -ch), (r - ch, 0), (13.2, 0), (13.2, -0.3),
+                                (12.5, -0.3), (12.5, 0), (br + 0.4, 0), (br, -0.4)])
+        body -= [Pos(g["rotor_pcd"] / 2 * math.cos(a), g["rotor_pcd"] / 2 * math.sin(a), -g["rotor_depth"]) *
+                 Cylinder(1.25, g["rotor_depth"] + 0.1, align=C_MIN)                   # M3 tap drill 2.5
+                 for a in (math.radians(g["rotor_ang0"] + 360.0 * k / g["rotor_n"]) for k in range(g["rotor_n"]))]
+        return [(body, C_BLACK)]
     L = g["length"] - g["rotor_len"] - 0.3
-    body = Pos(0, 0, -g["length"]) * Cylinder(r - 0.3, L, align=C_MIN)
-    body = body - Pos(0, 0, -g["length"] - 0.1) * Cylinder(g["bore"] / 2, L + 0.2, align=C_MIN)
-    for k in range(g["base_n"]):
-        a = math.radians(g["base_ang0"] + 360.0 * k / g["base_n"])
-        body = body - Pos(g["base_pcd"] / 2 * math.cos(a), g["base_pcd"] / 2 * math.sin(a), -g["length"] - 0.1) * \
-            Cylinder(1.25, g["base_depth"] + 0.1, align=C_MIN)
-    base = body.edges().filter_by(GeomType.CIRCLE).group_by(Axis.Z)[0].sort_by(SortBy.RADIUS)[-1:]
-    body = safe_chamfer(body, base, g["chamfer"])             # the base's chamfer, as on the can (the real part's edge)
-    if lead:
+    rs, zb, zt, ch = r - 0.3, -g["length"], -g["length"] + L, g["chamfer"]   # (the base's chamfer as the can's)
+    zm = (zb + zt) / 2
+    body = revolve_profile([(br, zb), (5.5, zb), (5.5, zb + 0.3), (6.1, zb + 0.3), (6.1, zb), (rs - ch, zb),
+                            (rs, zb + ch), (rs, zm - 0.3), (rs - 0.25, zm - 0.3), (rs - 0.25, zm + 0.3), (rs, zm + 0.3),
+                            (rs, zt - 0.3), (rs - 0.3, zt), (br, zt)])
+    body -= [Pos(g["base_pcd"] / 2 * math.cos(a), g["base_pcd"] / 2 * math.sin(a), zb - 0.1) *
+             Cylinder(1.25, g["base_depth"] + 0.1, align=C_MIN)
+             for a in (math.radians(g["base_ang0"] + 360.0 * k / g["base_n"]) for k in range(g["base_n"]))]
+    out = [(body, C_ALU)]
+    if lead:                                                                   # the encoder's JST-SH lead socket
         x, y, lx, ly = g["lead"]
-        body = body + Pos(x, y + ly / 2 - 0.5, -g["length"] - 4.0) * Box(lx, ly, 4.2, align=C_MIN)
-    return body
+        plug = Pos(x, y + ly / 2 - 0.5, zb - 4.0) * Box(lx, ly, 4.2, align=C_MIN)
+        plug -= [Pos(x + lx * f, y + ly / 2 + 1.0, zb - 4.1) * Box(1.0, 1.2, 2.0, align=C_MIN) for f in (0.2, 0.45, 0.7)]
+        out.append((plug, C_JST))
+    return out
+
+
+def gl30(part: str = "stator", lead: bool = True) -> Compound:
+    """CubeMars GL30 with encoder in its joint frame (see GL30). ``part``: "stator" (base, encoder and the fixed
+    core: bolt it down by the 3 base holes; aluminium, the encoder's white lead socket) or "rotor" (the black turning
+    can with its 4 tapped holes and the 6 mm bore: what it drives bolts to the rotor face at z = 0). The two never
+    touch (0.3 mm air gap at the split). A Compound of coloured solids."""
+    return _assembled(_bought_pieces(("gl30", part, bool(lead) and part != "rotor"), lambda: _gl30_pieces(part, lead)))
 
 
 def gl30_holes(which: str = "base"):
@@ -2993,69 +3109,318 @@ GIM8108_8 = {   # Steadywin GIM8108-8 with the GDS68 48 V driver. Spec table htt
 QDD = {s["code"]: s for s in (AK60_6, AK70_10, AK80_9, AK10_9, GO_M8010_6, RMD_X8, RMD_X6, GIM8108_8)}
 
 
+# ---- drawn bought parts as the product ------------------------------------------------------------------------------
+# A bought part in a professional render reads as the maker's product: the can's machined grooves or cooling fins, the
+# output flange's chamfers and centre boss, the driver section's rear cap with its cover screws, the connector housings
+# (XT30, JST, screw terminals), the label, every edge broken, and each solid in its real colour (black anodised can,
+# silver flange, yellow XT30, copper windings). The catalogue numbers (envelope, holes, frames) stay the drawing's:
+# these features all lie inside that envelope. The colours and cosmetic features come from the makers' product photos
+# and are ASSUMED where no drawing gives them. A part's coloured solids are drawn once per process and kept on disk
+# (incr_cache "bought", keyed on pcad.py's source), so a part costs milliseconds after its first build.
+
+_LOOK_V = 1
+C_STEEL, C_ALU, C_BLACK, C_BRASS, C_COPPER = "#c9ccd0", "#b9bec5", "#232427", "#b8913f", "#b87333"
+C_XT30, C_JST, C_LABEL, C_TERMINAL = "#e3ad1e", "#efede4", "#d7d8d4", "#2f8a52"
+
+
+def _paint(shape, colour):
+    """one child of a coloured bought part: the shape's solids as a Solid (or a Compound of them) in ``colour``"""
+    sol = shape.solids()
+    out = Solid(sol[0].wrapped) if len(sol) == 1 else Compound(children=[Solid(q.wrapped) for q in sol])
+    out.color = _bd_color(colour)
+    return out
+
+
+def _bought_pieces(key, build):
+    """the coloured children of a drawn bought part: ``build()`` -> [(shape, "#rrggbb"), ...], drawn once per process
+    (pcad's _OFFICIAL_CACHE) and kept in the incremental disk cache, so a fresh process reads them in milliseconds"""
+    k = ("bought", _LOOK_V) + tuple(key)
+    got = _OFFICIAL_CACHE.get(k)
+    if got is not None:
+        return got
+    ic, dk = None, None
+    try:
+        import incr_cache as ic
+        if ic.enabled():
+            dk = ic.digest("bought", repr(k))
+            cols = ic.get_json("bought", dk)
+            if cols:
+                from OCP.TopAbs import TopAbs_SOLID
+                kids = []
+                for i, col in enumerate(cols):
+                    w = ic.get_shape("bought", f"{dk}{i:02d}")
+                    if w is None:
+                        kids = None
+                        break
+                    s_ = Solid(w) if w.ShapeType() == TopAbs_SOLID else Compound(w)
+                    s_.color = _bd_color(col)
+                    kids.append(s_)
+                if kids:
+                    _OFFICIAL_CACHE[k] = kids
+                    return kids
+    except Exception:                                    # noqa: BLE001  (no disk cache: drawn here)
+        dk = None
+    kids = [_paint(s_, c) for s_, c in build() if s_ is not None]
+    _OFFICIAL_CACHE[k] = kids
+    if dk is not None:
+        try:
+            for i, kid in enumerate(kids):
+                ic.put_shape("bought", f"{dk}{i:02d}", kid.wrapped, type(kid).__name__)
+            ic.put_json("bought", dk, ["#%02x%02x%02x" % tuple(int(round(255 * v)) for v in tuple(kid.color)[:3])
+                                       for kid in kids])
+        except Exception:                                # noqa: BLE001
+            pass
+    return kids
+
+
+def _assembled(kids, label=None) -> Compound:
+    """a coloured bought part handed out: fresh wrappers round the cached children (colours kept)"""
+    out = Compound(children=[_fresh(k) for k in kids])
+    if label:
+        out.label = label
+    return out
+
+
+def solid_colors(shape):
+    """[(placed solid, (r, g, b) 0..1 or None), ...] of a part, in ``shape.solids()`` order, when the part carries its
+    own colours (a drawn bought part: pcad's QDD actuators, NEMA 17, FPV motors ...; a catalogue board's model), else
+    None. Each solid takes the colour of the innermost coloured node above it (a child's colour wins over its
+    parent's). A Compound's solids come in its children's depth-first order, which a placement (a deep copy) keeps:
+    they are paired by that order, else matched by geometry (TShape)."""
+    leaves = []                                          # [(leaf shape, rgb or None)], depth first
+
+    def walk(node, inherited, depth=0):
+        c = getattr(node, "color", None)
+        rgb = tuple(float(v) for v in tuple(c)[:3]) if c is not None else inherited
+        kids = list(getattr(node, "children", ()) or ())
+        if kids and depth < 8:
+            for ch in kids:
+                walk(ch, rgb, depth + 1)
+        else:
+            leaves.append((node, rgb))
+
+    try:
+        walk(shape, None)
+        if not any(c is not None for _, c in leaves):
+            return None
+        solids = shape.solids()
+        per = [(so, c) for leaf, c in leaves for so in leaf.solids()]
+        if len(per) == len(solids):
+            out = [(so, c) for so, (_, c) in zip(solids, per)]
+        else:
+            out = [(so, next((c for w, c in per if c is not None and w.wrapped.IsPartner(so.wrapped)), None))
+                   for so in solids]
+    except Exception:                                    # noqa: BLE001
+        return None
+    return out if any(c is not None for _, c in out) else None
+
+
+def _sector(r0, r1, z0, z1, at_deg, span_deg) -> Part:
+    """an annular sector (r0..r1, z0..z1) centred on the angle ``at_deg``: a label's recess on a round can"""
+    return Rot(0, 0, at_deg - span_deg / 2) * revolve_profile([(r0, z0), (r1, z0), (r1, z1), (r0, z1)], span_deg)
+
+
+def _socket_screws(spots, z_face, d_head=3.4, h_head=1.15):
+    """socket-head cover screws sunk flush in counterbores of a face at z_face that looks toward -Z (a rear cap):
+    one Compound, the heads 0.15 inside the face, a hex socket in each"""
+    if not spots:
+        return None
+    head = Cylinder(d_head / 2, h_head, align=C_MIN) - Pos(0, 0, -0.05) * extrude(RegularPolygon(d_head * 0.26, 6),
+                                                                                 h_head * 0.7)
+    return Compound(children=[Pos(x, y, z_face + 0.15) * head for x, y in spots])
+
+
+QDD_LOOK = {   # per model, from the makers' product photos (ASSUMED: no drawing dimensions these): the can's side
+    # grooves ("groove", at) and cooling fins ("fins", from, to, pitch, depth, width) as fractions of the can's side
+    # from the rear, the label's band (from, to) on the +Y side, the rear connector ("xt30_jst": an XT30 2+2 for power
+    # and CAN with a JST-GH beside it; "xt30"; "terminal": a screw-terminal block), flats between the ears (AF, n, deg)
+    "AK60-6": {"side": [("fins", 0.0, 0.55, 2.0, 1.0, 1.0)], "label": (0.64, 0.92)},
+    "AK70-10": {"side": [("groove", 0.12), ("groove", 0.88)], "label": (0.25, 0.75), "plug": "xt30_jst"},
+    "AK80-9": {"side": [("groove", 0.14), ("groove", 0.86)], "label": (0.28, 0.72), "plug": "xt30_jst"},
+    "AK10-9": {"side": [("fins", 0.0, 0.5, 2.0, 1.0, 1.0), ("groove", 0.9)], "label": (0.56, 0.82)},
+    "GO-M8010-6": {"side": [("groove", 0.2), ("groove", 0.8)], "plug": "xt30", "flats": (92.5, 8, 22.5)},
+    "RMD-X8": {"side": [("fins", 0.06, 0.6, 2.2, 0.9, 1.1), ("groove", 0.9)], "label": (0.65, 0.85),
+               "plug": "xt30_jst"},
+    "RMD-X6": {"side": [("fins", 0.06, 0.55, 2.2, 0.8, 1.1), ("groove", 0.9)], "label": (0.62, 0.86),
+               "plug": "terminal"},
+    "GIM8108-8": {"side": [("groove", 0.14), ("groove", 0.86)], "label": (0.28, 0.72)},
+}
+
+
+def _qdd_pieces(s: dict, lead: bool, look: dict):
+    """[(shape, colour)] of a QDD actuator from its spec (see QDD): the housing (black anodised can, side grooves or
+    fins, a label recess, the front face's ring line, the rear cap's cover ring and screws), the output flange
+    (chamfered steps, centre boss or bore, bolt circle), the label, the cover screws and the connector(s)"""
+    r, L = s["od"] / 2, s["length"]
+    top = -sum(h for _, h in s["steps"])                                   # the housing's front face
+    front_r, front_len = s.get("front_r", 0.0), s.get("front_len", 0.0)
+    rear_r, rear_len = s.get("rear_r", 0.0), s.get("rear_len", 0.0)
+    can_front, can_rear = top - front_len, -L + rear_len
+    ch = 0.8                                                               # the can's edge chamfer
+    rc = 0.32 * (rear_r or r)                                              # the rear cap's cover ring line
+    prof = [(0, -L), (rc, -L), (rc, -L + 0.4), (rc + 0.7, -L + 0.4), (rc + 0.7, -L)]
+    if rear_r:
+        e = min(0.6, rear_len * 0.4)
+        prof += [(rear_r - e, -L), (rear_r, -L + e), (rear_r, can_rear), (r - ch, can_rear), (r, can_rear + ch)]
+    else:
+        prof += [(r - ch, -L), (r, -L + ch)]
+    z0, z1 = can_rear + ch + 0.3, can_front - ch - 0.3                     # the can's side between its chamfers
+    cuts = []
+    for it in look.get("side", ()):
+        if it[0] == "groove":
+            zc = z0 + (z1 - z0) * it[1]
+            cuts.append((zc - 0.35, zc + 0.35, 0.4))
+        else:
+            _, f0, f1, pitch, depth, width = it
+            a, b = z0 + (z1 - z0) * f0, z0 + (z1 - z0) * f1
+            n = int((b - a) // pitch)
+            off = a + ((b - a) - n * pitch) / 2
+            cuts += [(off + (i + 0.5) * pitch - width / 2, off + (i + 0.5) * pitch + width / 2, depth) for i in range(n)]
+    for a, b, d in sorted(cuts):
+        prof += [(r, a), (r - d, a), (r - d, b), (r, b)]
+    prof += [(r, can_front - ch), (r - ch, can_front)]
+    if front_r:
+        e = min(0.5, front_len * 0.4)
+        prof += [(front_r, can_front), (front_r, top - e), (front_r - e, top)]
+        face_out = front_r - e
+    else:
+        face_out = r - ch
+    hr, hd = s["housing_pcd"] / 2, s["housing_d"] / 2                      # a ring line on the front face, between
+    lo = s["steps"][0][0] + 0.6                                            # the flange and the bolt circle
+    hi = (hr - hd - 0.6) if hr < face_out else face_out - 0.6
+    if hi - lo >= 1.4:
+        g = (lo + hi) / 2
+        prof += [(g + 0.35, top), (g + 0.35, top - 0.35), (g - 0.35, top - 0.35), (g - 0.35, top)]
+    prof += [(0, top)]
+    housing = revolve_profile(prof)
+    cut = []
+    if look.get("flats"):                                                  # flats between the mounting ears
+        af, n, a0 = look["flats"]
+        cut += [Rot(0, 0, a0 + 360.0 * k / n) * Pos(af / 2 + 10.0, 0, -L / 2) * Box(20.0, 4 * r, 3 * L)
+                for k in range(n)]
+    bd_, bdep = s.get("bore") or (0.0, 0.0)
+    if bd_ and bdep > -top:
+        cut.append(Pos(0, 0, -bdep) * Cylinder(bd_ / 2, bdep + top + 0.1, align=C_MIN))
+    if s.get("out_into_housing") and s["out_depth"] > -top:
+        cut += [Pos(x, y, -s["out_depth"]) * Cylinder(s["out_d"] / 2, s["out_depth"] + top, align=C_MIN)
+                for x, y in qdd_holes(s, "output")]
+    depths = s["housing_depth"] if isinstance(s["housing_depth"], (tuple, list)) else (s["housing_depth"],) * 2
+    rear_holes = []
+    for face, depth in zip(("front", "rear"), depths):
+        if face not in s.get("housing_faces", ("front",)):
+            continue
+        d = s["housing_d"]
+        if face == "rear" and s.get("housing_rear"):
+            d, depth = s["housing_rear"][3:]
+        z_ = (qdd_mount_face(s, "front") - depth) if face == "front" else (qdd_mount_face(s, "rear") - 0.1)
+        for x, y in qdd_holes(s, face):
+            cut.append(Pos(x, y, z_) * Cylinder(d / 2, depth + 0.1, align=C_MIN))
+            if face == "rear":
+                rear_holes.append((x, y))
+    ld = s.get("lead")                                                     # the rear cap's cover screws, clear of
+    rs, spots = (0.72 * rear_r if rear_r else 0.6 * r), []                 # the connector and the mounting holes
+    for k in range(4):
+        x, y = rs * math.cos(math.radians(45 + 90 * k)), rs * math.sin(math.radians(45 + 90 * k))
+        if ld and ld[0] == "rear" and abs(x - ld[1]) < ld[3] / 2 + 3 and abs(y - ld[2]) < ld[3] / 4 + 3:
+            continue
+        if any(math.hypot(x - hx, y - hy) < 4.5 for hx, hy in rear_holes):
+            continue
+        spots.append((x, y))
+    cut += [Pos(x, y, -L - 0.1) * Cylinder(2.0, 1.4, align=C_MIN) for x, y in spots]
+    label = None
+    if look.get("label"):                                                  # the label, in a 0.4 recess on +Y
+        f0, f1 = look["label"]
+        za, zb = z0 + (z1 - z0) * f0, z0 + (z1 - z0) * f1
+        span = min(40.0, math.degrees(26.0 / r))
+        cut.append(_sector(r - 0.4, r + 1.0, za, zb, 90.0, span))
+        label = _sector(r - 0.4, r - 0.1, za + 0.3, zb - 0.3, 90.0, span - math.degrees(0.6 / r))
+    housing -= cut
+    fprof, z = [], top                                                     # the output flange: chamfered steps
+    for sr, sh in s["steps"]:
+        c = min(0.5, sh * 0.35)
+        fprof += [(sr, z), (sr, z + sh - c), (sr - c, z + sh)]
+        z += sh
+    last = s["steps"][-1][0]
+    if bd_ and bdep >= -top - 1e-9:                                        # bored through the flange: an annulus
+        ri = bd_ / 2
+        fprof = [(ri, top)] + fprof + [(ri + 0.4, 0.0), (ri, -0.4)]
+    elif bd_:                                                              # a bore recess, its edge chamfered
+        fprof = [(0, top)] + fprof + [(bd_ / 2 + 0.4, 0.0), (bd_ / 2, -0.4), (bd_ / 2, -bdep), (0, -bdep)]
+    else:                                                                  # a centre boss: a ring line round it
+        rb = s["out_pcd"] / 2 - s["out_d"] / 2 - 2.0
+        fprof = [(0, top)] + fprof
+        if rb >= 4.0 and rb + 0.6 < last - 0.6:
+            fprof += [(rb + 0.6, 0.0), (rb + 0.6, -0.5), (rb, -0.5), (rb, 0.0)]
+        fprof += [(0, 0.0)]
+    flange = revolve_profile(fprof)
+    flange -= [Pos(x, y, -s["out_depth"]) * Cylinder(s["out_d"] / 2, s["out_depth"] + 0.1, align=C_MIN)
+               for x, y in qdd_holes(s, "output")]
+    col = s["colors"]
+    pieces = [(housing, col["housing"]), (flange, col["flange"]), (_socket_screws(spots, -L), C_STEEL)]
+    if label is not None:
+        pieces.append((label, C_LABEL))
+    if lead and ld:
+        pieces += _qdd_lead(ld, r, rear_r, can_rear, L, col.get("lead", "#1d1e21"), look)
+    return pieces
+
+
+def _qdd_lead(ld, r, rear_r, can_rear, L, colour, look):
+    """[(shape, colour)] of a QDD actuator's connector: ("radial", z, dia, deg[, r0, r1]) a cable gland out of the side
+    (hex nut, then the rounded strain relief), ("rear", x, y, w, h) the connector(s) in a w x w/2 x h block on the rear
+    face, by QDD_LOOK's "plug": an XT30 2+2 (D-shaped nylon, two power sockets, two signal pins) with a JST-GH beside
+    it, or a screw-terminal block (three screws, the wire entries)"""
+    if ld[0] == "radial":
+        lz, d, ang = ld[1], ld[2], ld[3]
+        if len(ld) > 4:
+            r0, r1 = ld[4], ld[5]
+        else:
+            r_at = rear_r if (rear_r and lz < can_rear) else r
+            r0, r1 = r_at - 1.0, r_at - 1.0 + 0.75 * d + 1.0
+        n = (r1 - r0) * 0.45
+        nut = Rot(0, 90, 0) * extrude(RegularPolygon(d / math.sqrt(3), 6), n)
+        rr = 0.36 * d
+        tail = Pos(0, 0, n) * revolve_profile([(0, 0), (rr, 0), (rr, r1 - r0 - n - 0.6), (rr - 0.6, r1 - r0 - n),
+                                               (0, r1 - r0 - n)])
+        gland = nut + Rot(0, 90, 0) * tail
+        return [(Rot(0, 0, ang) * Pos(r0, 0, lz) * gland, colour)]
+    _, x, y, w, h = ld
+    kind, zt, dy = look.get("plug", "xt30_jst"), -L, w / 2
+    if kind == "terminal":
+        blk = Pos(x, y, zt - h / 2) * Box(w, dy, h)
+        p = w / 3
+        blk -= [Pos(x - w / 2 + p * (i + 0.5), y, zt - h - 0.1) * Cylinder(min(p, dy) * 0.3, h * 0.6 + 0.1, align=C_MIN)
+                for i in range(3)]
+        blk -= [Pos(x - w / 2 + p * (i + 0.5), y + dy / 2, zt - h * 0.45) * Box(p * 0.5, dy * 0.5, h * 0.35)
+                for i in range(3)]
+        return [(blk, C_TERMINAL)]
+    wx = w * (0.66 if kind == "xt30_jst" else 1.0)
+    x0, c = x - w / 2, dy * 0.3
+    xt = Pos(x0, y - dy / 2, zt - h) * extrude(Polygon((0, 0), (wx, 0), (wx, dy - c), (wx - c, dy), (c, dy),
+                                                       (0, dy - c), align=None), h)
+    pr = min(dy * 0.17, wx * 0.1)
+    xt -= [Pos(x0 + wx * f, y - dy * 0.05, zt - h - 0.1) * Cylinder(pr, h * 0.6 + 0.1, align=C_MIN) for f in (0.22, 0.48)]
+    xt -= [Pos(x0 + wx * f, y - dy * 0.05, zt - h - 0.1) * Box(dy * 0.16, dy * 0.16, h * 0.5 + 0.1, align=C_MIN)
+           for f in (0.7, 0.85)]
+    out = [(xt, look.get("xt30", C_XT30))]
+    if kind == "xt30_jst":
+        jx0 = x0 + wx + w * 0.04
+        jw = x + w / 2 - jx0
+        jst = Pos(jx0 + jw / 2, y, zt - h / 2) * Box(jw, dy * 0.7, h)
+        jst -= Pos(jx0 + jw / 2, y, zt - h * 0.75 - 0.05) * Box(jw * 0.7, dy * 0.42, h * 0.5 + 0.1)
+        out.append((jst, C_JST))
+    return out
+
+
 def qdd_actuator(spec: dict, lead: bool = True) -> Compound:
     """A QDD actuator from its spec dict (one of QDD, by the maker's code) in its joint frame: a Compound of coloured
-    solids (housing, output flange, the cable gland / connectors). Drawn once per spec and cached."""
+    solids, housing and output flange first, then the cover screws, the label and the connector(s) (QDD_LOOK holds
+    each model's grooves, fins, label and connector kind). Drawn once per spec and cached (memory and disk)."""
     if spec is AK60_6:                                                         # (its own drawing, from the vendor STEP)
         return ak60_6(lead)
-    key = ("qdd", spec["code"], bool(lead))
-    if key not in _OFFICIAL_CACHE:
-        s = spec
-        r, L = s["od"] / 2, s["length"]
-        top = -sum(h for _, h in s["steps"])                                   # the housing's front face
-        front_r, front_len = s.get("front_r", 0.0), s.get("front_len", 0.0)
-        rear_r, rear_len = s.get("rear_r", 0.0), s.get("rear_len", 0.0)
-        can_front, can_rear = top - front_len, -L + rear_len
-        ch = 0.8                                                               # the can's edge chamfer
-        prof = [(0, -L)]
-        prof += [(rear_r, -L), (rear_r, can_rear), (r - ch, can_rear)] if rear_r else [(r - ch, -L)]
-        prof += [(r, can_rear + ch), (r, can_front - ch), (r - ch, can_front)]
-        prof += [(front_r, can_front), (front_r, top)] if front_r else []
-        prof += [(0, top)]
-        housing = revolve_profile(prof)
-        z, flange = top, None
-        for sr, sh in s["steps"]:
-            step = Pos(0, 0, z) * Cylinder(sr, sh, align=C_MIN)
-            flange = step if flange is None else flange + step
-            z += sh
-        bd_, bdep = s.get("bore") or (0.0, 0.0)
-        if bd_:
-            flange -= Pos(0, 0, -bdep) * Cylinder(bd_ / 2, bdep + 0.1, align=C_MIN)
-            if bdep > -top:
-                housing -= Pos(0, 0, -bdep) * Cylinder(bd_ / 2, bdep + top + 0.1, align=C_MIN)
-        for x, y in qdd_holes(s, "output"):
-            flange -= Pos(x, y, -s["out_depth"]) * Cylinder(s["out_d"] / 2, s["out_depth"] + 0.1, align=C_MIN)
-        depths = s["housing_depth"] if isinstance(s["housing_depth"], (tuple, list)) else (s["housing_depth"],) * 2
-        for face, depth in zip(("front", "rear"), depths):
-            if face not in s.get("housing_faces", ("front",)):
-                continue
-            d = s["housing_d"]
-            if face == "rear" and s.get("housing_rear"):
-                d, depth = s["housing_rear"][3:]
-            z0 = (qdd_mount_face(s, "front") - depth) if face == "front" else (qdd_mount_face(s, "rear") - 0.1)
-            for x, y in qdd_holes(s, face):
-                housing -= Pos(x, y, z0) * Cylinder(d / 2, depth + 0.1, align=C_MIN)
-        pieces = [(housing, s["colors"]["housing"]), (flange, s["colors"]["flange"])]
-        if lead and s.get("lead"):
-            ld = s["lead"]
-            if ld[0] == "radial":                                              # a gland / connector stub out of the side
-                _, lz, d, ang = ld
-                r_at = rear_r if (rear_r and lz < can_rear) else r
-                stub = Pos(r_at - 1.0 + (0.75 * d + 1.0) / 2, 0, lz) * Rot(0, 90, 0) * Cylinder(d / 2, 0.75 * d + 1.0)
-                pieces.append((Rot(0, 0, ang) * stub, s["colors"].get("lead", "#1d1e21")))
-            else:                                                              # a connector block on the rear face
-                _, x, y, w, h = ld
-                pieces.append((Pos(x, y, -L - h / 2) * Box(w, w / 2, h), s["colors"].get("lead", "#1d1e21")))
-        kids = []
-        for shp, col in pieces:
-            sol = shp.solids()
-            sol = Solid(sol[0].wrapped) if len(sol) == 1 else Compound(children=[Solid(q.wrapped) for q in sol])
-            sol.color = _bd_color(col)
-            kids.append(sol)
-        _OFFICIAL_CACHE[key] = kids
-    out = Compound(children=[_fresh(k) for k in _OFFICIAL_CACHE[key]])
-    out.label = f"qdd:{spec['code']}"
-    return out
+    look = QDD_LOOK.get(spec["code"], {})
+    kids = _bought_pieces(("qdd", spec["code"], bool(lead), repr(sorted(spec.items())), repr(look)),
+                          lambda: _qdd_pieces(spec, lead, look))
+    return _assembled(kids, f"qdd:{spec['code']}")
 
 
 def _bd_color(c):
@@ -3896,8 +4261,9 @@ def _cached(fn):
 
 
 for _n in ("rc_wheel", "spur_gear", "helical_gear", "socket_head_screw", "button_head_screw", "heat_set_insert", "hex_nut", "hex_bolt", "washer", "ball_bearing",
-           "compression_spring", "rod_end", "ball_stud", "turnbuckle", "hex_hub", "d_shaft", "d_bore_cut", "std_servo",
-           "spline_cut", "timing_pulley", "nema17", "gl30"):
+           "compression_spring", "extension_spring", "rod_end", "ball_stud", "turnbuckle", "hex_hub", "d_shaft", "d_bore_cut",
+           "std_servo", "spline_cut", "timing_pulley"):   # (nema17, gl30 and the other drawn bought parts cache their
+    #                                                   coloured solids themselves: _bought_pieces)
     if _n in globals():
         globals()[_n] = _cached(globals()[_n])
 

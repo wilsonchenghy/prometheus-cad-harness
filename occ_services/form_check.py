@@ -176,10 +176,35 @@ def seam_lines(shape, min_len: float = 1.0) -> List[Dict]:
         elif t == GeomAbs_Cylinder:
             c1, c2 = a1.Cylinder(), a2.Cylinder()
             same = abs(c1.Radius() - c2.Radius()) < 1e-5 and c1.Axis().IsCoaxial(c2.Axis(), 1e-6, 1e-4)
+            if same and _on_periodic_seam(e, f1, f2):
+                same = False                     # the cylinder's own parametric seam (u = 0 / 2 pi on both faces):
+                #   every cylinder has that edge (inside one face in OCCT's own solids); a STEP writer that labels its
+                #   two sides as two faces (SolidCraft's export of one logical face) puts no line on the part
         if same:
             c = e.center()
             out.append({"length": round(e.length, 1), "at": [round(c.X, 1), round(c.Y, 1), round(c.Z, 1)]})
     return out
+
+
+def _on_periodic_seam(e, f1, f2, tol: float = 1e-6) -> bool:
+    """the edge lies on the u-seam (u = 0 = 2 pi) of both faces' periodic surfaces"""
+    import math
+    try:
+        from OCP.BRep import BRep_Tool
+        from OCP.ShapeAnalysis import ShapeAnalysis_Surface
+        p = e.position_at(0.5)
+        from OCP.gp import gp_Pnt
+        q = gp_Pnt(p.X, p.Y, p.Z)
+        for f in (f1, f2):
+            srf = BRep_Tool.Surface_s(f.wrapped)
+            if not srf.IsUPeriodic():
+                return False
+            u = ShapeAnalysis_Surface(srf).ValueOfUV(q, 1e-6).X() % (2 * math.pi)
+            if min(u, 2 * math.pi - u) > tol * 100:
+                return False
+        return True
+    except Exception:                                    # noqa: BLE001
+        return False
 
 
 ROUND_MAX = 6.0              # edge rounds on printed parts; larger arcs are the outline (windows, link ends)

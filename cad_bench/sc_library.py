@@ -62,8 +62,8 @@ def catalogue() -> dict:
     cat["rpi5_active_cooler"] = ("Raspberry Pi 5 Active Cooler", lambda: drawn_parts.rpi5_active_cooler(), ALU)
     cat["rpi5_heatsink"] = ("Raspberry Pi 5 SoC heatsink", lambda: drawn_parts.rpi5_heatsink(), ALU)
     for od, w in ((65, 26), (85, 32)):
-        cat[f"rc_wheel_{od}"] = (f"RC wheel {od} mm", lambda od=od, w=w: [
-            (s, c) for s, c in zip(pcad.rc_wheel(od, w, rim_d=od * 0.8).values(), ("#d9dadc", BLACK))], BLACK)
+        cat[f"rc_wheel_{od}"] = (f"RC wheel {od} mm", lambda od=od, w=w: [   # (rim and tyre in their own colours)
+            g for s in pcad.rc_wheel(od, w, rim_d=od * 0.8).values() for g in _groups(s, BLACK)], BLACK)
     for t in (16, 20, 36):
         cat[f"gt2_pulley_{t}t"] = (f"GT2 timing pulley {t}T, 5 mm bore",
                                    lambda t=t: pcad.timing_pulley(t, flange_d=t * 0.64 + 4, hub_d=t * 0.64, hub_l=7,
@@ -107,13 +107,21 @@ def _board(key):
 
 
 def _groups(shape, colour):
-    """(solid shape, '#rrggbb') pieces: a part's coloured children, or the part in its family colour"""
+    """(solid shape, '#rrggbb') pieces: a part's solids in their own colours (pcad's drawn bought parts: a QDD
+    actuator's black can and silver flange, a NEMA 17's black caps and white socket), one piece per colour, or the
+    part in its family colour"""
     if isinstance(shape, list):
         return shape
-    kids = [k for k in getattr(shape, "children", ()) if getattr(k, "color", None) is not None]
-    if kids:
-        return [(k, "#%02x%02x%02x" % tuple(int(round(255 * v)) for v in tuple(k.color)[:3])) for k in kids]
-    return [(shape, colour)]
+    import pcad
+    from build123d import Compound
+    sc = pcad.solid_colors(shape)
+    if not sc:
+        return [(shape, colour)]
+    hexc = lambda c: colour if c is None else "#%02x%02x%02x" % tuple(int(round(255 * v)) for v in c)
+    by: dict = {}
+    for s_, c in sc:
+        by.setdefault(hexc(c), []).append(s_)
+    return [(ss[0] if len(ss) == 1 else Compound(children=ss), col) for col, ss in by.items()]
 
 
 def build(key: str, out: Path, cat: dict) -> Path:

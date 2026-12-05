@@ -47,6 +47,11 @@ import io
 import os
 import re
 import sys
+try:                                             # kill -USR1 <pid>: every thread's Python stack on stderr (a stuck
+    import faulthandler as _fh, signal as _sig      # build shows where it is, no root needed)
+    _fh.register(_sig.SIGUSR1, all_threads=True)
+except Exception:
+    pass
 import json
 import time
 from typing import Optional
@@ -880,6 +885,11 @@ def _part_key(shape, deflection, check_valid, bought, film):
                 import hashlib
                 from pathlib import Path as _P
                 shown += hashlib.sha1(_P(__file__).with_name("drawn_parts.py").read_bytes()).hexdigest()[:10]
+        try:                                         # (a drawn bought part's own colours, per solid: a colour
+            from pcad import solid_colors            #  changed in pcad re-exports its GLB)
+            shown += repr([c for _, c in solid_colors(shape) or []])
+        except Exception:                            # noqa: BLE001
+            pass
         return ic.digest("part", ic.strong_key(shape), lab, shown,
                          repr(tuple(col) if col is not None and hasattr(col, "__iter__") else col),
                          float(deflection), bool(check_valid), bool(bought), bool(film))
@@ -1082,7 +1092,8 @@ def _apply_resource_limits(mem_bytes: int, cpu_seconds: int) -> None:
     try:
         import resource
         if cpu_seconds > 0:
-            resource.setrlimit(resource.RLIMIT_CPU, (cpu_seconds, cpu_seconds + 2))
+            hard = int(cpu_seconds * _max_scale()) + 2      # (room to raise it for a big design: _scale_cpu_limit)
+            resource.setrlimit(resource.RLIMIT_CPU, (cpu_seconds, hard))
         if mem_bytes > 0:
             # a warm worker (warm_runner) inherits the libraries its server imported beyond what this runner imports
             # before its first job: they are not the job's, so the cap does not count them (it counts a cold runner's
@@ -1092,6 +1103,42 @@ def _apply_resource_limits(mem_bytes: int, cpu_seconds: int) -> None:
                 resource.setrlimit(resource.RLIMIT_AS, (mem_bytes, mem_bytes))
             except (ValueError, OSError):
                 pass
+    except Exception:
+        pass
+
+
+def _max_scale() -> float:
+    try:
+        from memguard import MAX_SCALE
+        return MAX_SCALE
+    except Exception:
+        return 1.0
+
+
+def _n_poses(ns) -> int:
+    """the poses a round rebuilds the design in: each MOTION parameter's steps + 1, each joint swept"""
+    n = 0
+    mo = ns.get("MOTION")
+    for m in (mo if isinstance(mo, (list, tuple)) else [mo] if isinstance(mo, dict) else []):
+        try:
+            n += int(m.get("steps", 4)) + 1
+        except Exception:
+            n += 5
+    js = ns.get("JOINTS")
+    if isinstance(js, (list, tuple)):
+        n += len(js)
+    return n
+
+
+def _scale_cpu_limit(cpu_seconds: int, scale: float) -> None:
+    """the CPU limit raised for a design bigger than the one STUDIO_BUILD_TIMEOUT was set for (memguard.design_scale:
+    its parts and poses), within the hard limit _apply_resource_limits left room for"""
+    try:
+        import resource
+        soft, hard = resource.getrlimit(resource.RLIMIT_CPU)
+        want = int(cpu_seconds * scale)
+        if cpu_seconds > 0 and soft != resource.RLIM_INFINITY and want > soft:
+            resource.setrlimit(resource.RLIMIT_CPU, (min(want, hard) if hard != resource.RLIM_INFINITY else want, hard))
     except Exception:
         pass
 
@@ -1204,6 +1251,32 @@ def _export_step(shape, path_out) -> bool:
 _EMPTY_GLB_BYTES = 400
 
 
+def _largest_curve_radius(shape, max_faces: int = 4000) -> float:
+    """the largest radius a facet of ``shape``'s mesh must follow: a cylinder's, cone's or sphere's radius, a torus's
+    major radius, half the extent of a freeform face (B-spline, revolved, swept); 0 for a part of flat faces"""
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.GeomAbs import GeomAbs_Cone, GeomAbs_Cylinder, GeomAbs_Plane, GeomAbs_Sphere, GeomAbs_Torus
+    R = 0.0
+    for f in shape.faces()[:max_faces]:
+        a = BRepAdaptor_Surface(f.wrapped)
+        t = a.GetType()
+        if t == GeomAbs_Plane:
+            continue
+        if t == GeomAbs_Cylinder:
+            r = a.Cylinder().Radius()
+        elif t == GeomAbs_Sphere:
+            r = a.Sphere().Radius()
+        elif t == GeomAbs_Torus:
+            r = a.Torus().MajorRadius()
+        elif t == GeomAbs_Cone:
+            b = f.bounding_box()
+            r = max(b.size.X, b.size.Y, b.size.Z) / 2.0
+        else:
+            r = f.bounding_box().diagonal / 2.0
+        R = max(R, r)
+    return R
+
+
 def _export_glb(shape, path_out, deflection: float) -> bool:
     """Export a GLB preview mesh.
 
@@ -1253,10 +1326,13 @@ def _export_glb(shape, path_out, deflection: float) -> bool:
     # R56 base drum: 0.1 rad, 63 facets round; a screw head: the 0.3 rad cap). build123d's linear deflection is
     # relative to the part, so on a big smooth body only this angle limits the facets: at a flat 0.3 rad a SolidCraft
     # drum rendered as a 21-sided prism while the build123d twin, with one B-spline fillet, drew smooth (Dec 5).
+    #   The radius is the largest radius of the part's curved faces, not half its bounding box: the box made a
+    #   swept cable, a long plate's M3 holes and a whole assembly's model.glb one big drum, every small circle in
+    #   them meshed at 0.06 rad (~105 facets), and a 5 inch quad's full round went from 36 s to 137 s (Dec 5).
     ang = 0.3
     try:
         import math as _math
-        R = max(1.0, shape.bounding_box().diagonal / 2.0)
+        R = max(1.0, _largest_curve_radius(shape))
         ang = min(0.3, max(0.06, 2.0 * _math.acos(max(-1.0, 1.0 - 0.08 / R))))
     except Exception:
         pass
@@ -1266,9 +1342,32 @@ def _export_glb(shape, path_out, deflection: float) -> bool:
             ang = min(ang, 0.12)
     except Exception:
         pass
+    def coloured():
+        # a part whose solids carry their own colours (pcad's drawn bought parts: a QDD actuator's black can, silver
+        # flange, yellow XT30): its placed solids, each with its colour, in a fresh compound off any assembly (the
+        # part itself, still in the result Compound, exported empty and the plain compound fell back to no colours)
+        from build123d import Compound, Solid
+        from pcad import solid_colors, _bd_color
+        kids = []
+        for so, c in solid_colors(shape):
+            k = Solid(so.wrapped)
+            if c is not None:
+                k.color = _bd_color(c)
+            kids.append(k)
+        return Compound(children=kids)
+
+    if board_model and _board_glb(shape, path_out, deflection, ang):
+        return True
     makes = (raw_compound, copied, lambda: shape)
-    if any(getattr(c, "color", None) is not None for c in getattr(shape, "children", ())[:1]):
-        makes = (lambda: shape,) + makes                 # (children in their own colours: a fresh compound drops them)
+    try:
+        from pcad import solid_colors
+        own = solid_colors(shape) is not None
+    except Exception:                                    # noqa: BLE001
+        own = False
+    if own:
+        makes = (coloured, lambda: shape) + makes        # (children in their own colours: a fresh compound drops them)
+    elif any(getattr(c, "color", None) is not None for c in getattr(shape, "children", ())[:1]):
+        makes = (lambda: shape,) + makes
     for make in makes:
         try:
             cand = make()
@@ -1282,6 +1381,50 @@ def _export_glb(shape, path_out, deflection: float) -> bool:
             return True
 
     return os.path.exists(path_out) and os.path.getsize(path_out) > 0
+
+
+def _board_glb(shape, path_out: str, deflection: float, ang: float) -> bool:
+    """a catalogue board's real model as a GLB, one mesh per colour, meshed solid by solid: export_gltf held the
+    whole document's triangulation at once (the Pi 5's 425 solids: 2.7 GB peak and 7.5 s for a 7 MB file, which put
+    the QDD quadruped's quick tier over its 4 GB limit); this is 1.5 s and ~0 GB extra. Metres, +Y up, as glTF."""
+    try:
+        import numpy as np
+        import trimesh
+        from pcad import tessellate_np
+        groups: dict = {}
+
+        def leaves(s, col):                       # (the colours sit on the model's children, not on its solids)
+            c = getattr(s, "color", None) or col
+            kids = list(getattr(s, "children", ()) or ())
+            if kids:
+                for k in kids:
+                    yield from leaves(k, c)
+            else:
+                yield s, c
+        for so, c in leaves(shape, None):
+            v, f = tessellate_np(so, deflection, ang)
+            if len(f) == 0:
+                continue
+            rgba = tuple(int(round(255 * x)) for x in tuple(c)[:3]) + (255,) if c is not None else (128, 128, 128, 255)
+            groups.setdefault(rgba, []).append((np.asarray(v, float), np.asarray(f)))
+        if not groups:
+            return False
+        meshes = []
+        for rgba, parts_ in groups.items():
+            off, vs, fs = 0, [], []
+            for v, f in parts_:
+                vs.append(v)
+                fs.append(f + off)
+                off += len(v)
+            v = np.vstack(vs) / 1000.0
+            m = trimesh.Trimesh(np.column_stack([v[:, 0], v[:, 2], -v[:, 1]]), np.vstack(fs), process=False)
+            m.visual = trimesh.visual.TextureVisuals(material=trimesh.visual.material.PBRMaterial(
+                baseColorFactor=list(rgba), metallicFactor=0.0, roughnessFactor=0.6))   # (a material per colour)
+            meshes.append(m)
+        trimesh.Scene(meshes).export(path_out)
+        return os.path.getsize(path_out) > _EMPTY_GLB_BYTES
+    except Exception:
+        return False
 
 
 def _merge_glb(path: str) -> None:
@@ -1574,7 +1717,15 @@ def run_job(job: dict) -> dict:
             pass
     whole, parts = _collect_shapes(ns)
     _mark("program")
-    _emit("program", seconds=result["timings"].get("program"))
+    try:                                         # the work ahead scales with the design: so do the CPU guards
+        from memguard import design_scale
+        _scale = design_scale(len(parts), _n_poses(ns))
+    except Exception:
+        _scale = 1.0
+    if _scale > 1:
+        _scale_cpu_limit(int(job.get("cpu_seconds", 0) or 0), _scale)
+        result["cpu_scale"] = _scale
+    _emit("program", seconds=result["timings"].get("program"), n_parts=len(parts), scale=_scale)
     _sc = sys.modules.get("scraft")                  # the SolidCraft designs the program read (scraft.parts / values):
     if _sc is not None and getattr(_sc, "LOADED", None):   # beside the build's files, so the person can open the very
         try:                                         # design these parts came from in SolidCraft and edit it there
@@ -1602,8 +1753,18 @@ def run_job(job: dict) -> dict:
                             _fh.write(_key)
                     except Exception as _e:          # an uncoloured copy is still the design
                         result.setdefault("check_errors", []).append({"check": "solidcraft_paint", "error": str(_e)[:300]})
-                _rows.append({"design": os.path.basename(_f), "file": f"solidcraft/{os.path.basename(_f)}",
-                              "source": _f})
+                _row = {"design": os.path.basename(_f), "file": f"solidcraft/{os.path.basename(_f)}", "source": _f}
+                _mesh = sorted({str(w.get("body")) for w in getattr(_sc, "WARNINGS", []) or []
+                                if w.get("design") == _f and w.get("loaded") == "mesh"})
+                if _mesh:                            # bodies read from SolidCraft's tessellation (planar faces only)
+                    _row["mesh_loaded"] = _mesh
+                _rows.append(_row)
+                try:                                 # scdesign.edge_break's fallbacks (edges SolidCraft would not round
+                    _fr = _sc.fillet_rows(_f)        #  at the asked size): the rounding check reads them as it reads
+                except Exception:                    #  pcad.edge_break's (FILLET_LOG) for a build123d program
+                    _fr = []
+                if _fr:
+                    result["fillet_report"] = (list(result.get("fillet_report") or []) + _fr)[:200]
                 _off = _sc.off_library(_f)           # SolidCraft + Prometheus: the bought parts are the harness's
                 if _off and isinstance(ns.get("PURCHASED"), (list, tuple, set)):   # the program says what is bought: a
                     _bt = {str(x) for x in ns["PURCHASED"]}                        # designed part named after what it
@@ -1941,7 +2102,8 @@ def _run_steps_in_order(c):
     """the old engine: every step in _CHECK_STEPS order in this process (PROMETHEUS_CHECK_GRAPH=0)"""
     result = c.result
     emit = getattr(c, "emit", None)                     # the runner's event stream, when it has one
-    for _step in _CHECK_STEPS:
+    step_log = os.environ.get("PROMETHEUS_STEP_LOG")   # PROMETHEUS_STEP_LOG=1: each step's seconds and the
+    for _step in _CHECK_STEPS:                           # process's peak memory to stderr (which step blew up)
         _ts = time.time()
         try:
             _step(c)
@@ -1949,6 +2111,15 @@ def _run_steps_in_order(c):
             c.check_error(_step.__name__[len("_step_"):], e)
         _cs = result.setdefault("check_seconds", {})
         _cs[_step.__name__[6:]] = round(_cs.get(_step.__name__[6:], 0.0) + time.time() - _ts, 2)
+        if step_log:
+            try:
+                import resource as _res
+                _peak = _res.getrusage(_res.RUSAGE_SELF).ru_maxrss / 1024.0
+                _kids = _res.getrusage(_res.RUSAGE_CHILDREN).ru_maxrss / 1024.0
+            except Exception:                           # noqa: BLE001
+                _peak = _kids = 0.0
+            print(f"[step] {time.strftime('%H:%M:%S')} {_step.__name__[6:]:18s} {time.time() - _ts:7.1f} s  peak {_peak:6.0f} MB  children {_kids:6.0f} MB",
+                  file=sys.stderr, flush=True)
         if emit is not None:
             emit("check", step=_step.__name__[6:], seconds=_cs[_step.__name__[6:]], delta=True)
 
@@ -2134,6 +2305,10 @@ def _step_interference(c):
                                                    joined=joined)
         except Exception:
             result["interference"] = _interference(parts, budget_s=float(job.get("interference_budget_s", 20)))
+    if result.get("interference"):
+        from kinematics import soldered_leads_ok
+        result["interference"] = soldered_leads_ok(result["interference"], dict(parts), ns.get("JOINS") or [])
+
 
 
 def _step_floating(c):

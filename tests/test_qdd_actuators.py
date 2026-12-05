@@ -81,7 +81,7 @@ def test_qdd_holes_sit_on_the_drawing_bolt_circles(code):
 def test_qdd_table_is_what_the_designer_reads():
     """every actuator the docs table lists is in QDD by the maker's code, with its builder, and the AK60 is the one
     drawn before (same numbers, same function)"""
-    assert pcad.QDD["AK60-6"] is pcad.AK60_6 and pcad.qdd_actuator(pcad.AK60_6).bounding_box().max.Z == 0.0
+    assert pcad.QDD["AK60-6"] is pcad.AK60_6 and abs(pcad.qdd_actuator(pcad.AK60_6).bounding_box().max.Z) < 1e-9
     for code, fn in (("AK70-10", pcad.ak70_10), ("AK80-9", pcad.ak80_9), ("AK10-9", pcad.ak10_9),
                      ("GO-M8010-6", pcad.go_m8010_6), ("RMD-X8", pcad.rmd_x8), ("RMD-X6", pcad.rmd_x6),
                      ("GIM8108-8", pcad.gim8108_8)):

@@ -2,7 +2,8 @@
 Assembly sequence: can the parts be put together by straight moves, one at a time or in small groups?
 
 Found backwards, as a disassembly: repeatedly take out a part that translates free along one of the six axis
-directions without hitting what is left (swept in steps like boards._removal: an overlap over OVERLAP_MM3 is a hit,
+directions, or failing those along its own principal axes (a dowel square to an arm link at 55 deg, the link's tube
+along it: a mechanism's parts are built in their links' frames, not the world's), without hitting what is left (swept in steps like boards._removal: an overlap over OVERLAP_MM3 is a hit,
 parts that only touch are fine); when no single part comes out, a slab of parts (every part on one side of a split
 of the centres along an axis) that slides off the rest together: a group that must go in at once, glued / clamped
 in one go (a chair's side frame sliding off the cross aprons' dowels). Screws, nuts, bolts and washers come out
@@ -122,6 +123,50 @@ def sequence(parts: Dict[str, object], budget_s: float = 20.0, max_tests: int = 
                 raise TimeoutError
         return None
 
+    own_axes: Dict[int, list] = {}
+
+    def own_dirs(i):
+        """the part's own principal axes (both senses) that are not world axes: a pin, a tube, a link built tilted"""
+        if i not in own_axes:
+            vs = []
+            try:
+                pp = shapes[i].principal_properties
+                ms = [float(m) for _, m in pp]
+                for k_, (ax, m) in enumerate(pp):
+                    if any(abs(m - ms[o]) <= 0.05 * max(ms) for o in range(3) if o != k_):
+                        continue                          # (two equal moments: that axis is arbitrary, a square
+                    v = np.array(tuple(ax), float)        #  post's in-plane axes; only a well-defined axis counts)
+                    v /= np.linalg.norm(v)
+                    if R is not None:
+                        v = R @ v
+                    if np.max(np.abs(v)) > math.cos(math.radians(1.0)):
+                        continue                          # (a world axis: DIRS tried it)
+                    vs += [v, -v]
+            except Exception:                             # noqa: BLE001
+                vs = []
+            own_axes[i] = vs
+        return own_axes[i]
+
+    def blocker_v(group, v, rest):
+        """blocker() along any unit vector v: sampled moves to where the boxes are surely apart"""
+        todo = []
+        av = np.abs(v)
+        for i in group:
+            for j in rest:
+                D = float(np.linalg.norm(hi[i] - lo[i]) + np.linalg.norm(hi[j] - lo[j])) + PAD
+                slo, shi = np.minimum(lo[i], lo[i] + v * D), np.maximum(hi[i], hi[i] + v * D)
+                if any(slo[k] + PAD > hi[j][k] or lo[j][k] + PAD > shi[k] for k in range(3)):
+                    continue                              # its sweep's box misses j's
+                thin = max(1.0, 0.8 * min(float(av @ (hi[i] - lo[i])), float(av @ (hi[j] - lo[j]))))
+                ds = sorted({0.5, *np.linspace(0.0, D, int(min(12, max(2, D / thin))) + 1)[1:]})
+                todo += [(r, i, j, d) for r, d in enumerate(ds)]
+        for _, i, j, d in sorted(todo, key=lambda t: t[0]):
+            if hit(i, j, v * d):
+                return j
+            if time.monotonic() > t_end or tests[0] > max_tests:
+                raise TimeoutError
+        return None
+
     left, out, seen = set(range(len(names))), [], {}
     timed_out = False
     try:
@@ -137,6 +182,16 @@ def sequence(parts: Dict[str, object], budget_s: float = 20.0, max_tests: int = 
                         found = [i]
                         break
                     seen[(i, a, s)] = b
+                if not found:                            # its own axes (a pin square to a tilted link)
+                    for k, v in enumerate(own_dirs(i)):
+                        b = seen.get((i, "own", k))
+                        if b is not None and b in left:
+                            continue
+                        b = blocker_v([i], v, [j for j in left if j != i])
+                        if b is None:
+                            found = [i]
+                            break
+                        seen[(i, "own", k)] = b
                 if found:
                     break
             if not found:                                # slabs, smallest first (a slab and its complement are the

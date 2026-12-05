@@ -5,7 +5,14 @@ code; `pcad.qdd_actuator(QDD["AK70-10"])` (or `ak70_10()`) draws it in its joint
 flange face at z = 0, the body toward -Z); `qdd_holes(spec, "output" | "housing" | "rear")` gives the bolt circles
 and `qdd_mount_face(spec, "front" | "rear")` the z of the face a bracket sits on. In SolidCraft each inserts by
 its code (`AK70-10`, `RMD-X8`, ...). Each is drawn from the maker's datasheet and 2D drawing (no vendor STEP in the
-repo), one solid per colour so renders show the black (or natural aluminium) housing and the bare output flange.
+repo), each solid in its own colour: the black anodised (or natural aluminium) can with its machined grooves or
+cooling fins, the silver output flange with its chamfered steps and centre boss or bore, the rear cap's cover screws,
+the label in its recess, and the connector (a yellow XT30 2+2 with a white JST-GH beside it, a green screw-terminal
+block, or a cable gland). `pcad.QDD_LOOK` holds each model's grooves, fins, label band and connector kind (from the
+makers' photos, ASSUMED); they all lie inside the drawing's envelope, so no hole, face or frame moves. The quick
+`--look` render, the PBR render and SolidCraft (`sc_library`, and `scdesign.Design.shape` for a design's own inserts)
+all show those colours unless the program's `COLORS` names the part. Before / after renders of every drawn bought
+part: [docs/renders/parts](renders/parts).
 
 A joint sizes itself with the spec's numbers: `ACTUATORS = {"KNEE": {"output": ..., "model": "AK70-10",
 "stall_Nm": AK70_10["stall_Nm"], "speed_dps": AK70_10["speed_dps"], "load_Nm": ..., "safety": 2}}` (`stall_Nm` is

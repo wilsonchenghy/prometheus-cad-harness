@@ -94,7 +94,8 @@ def _key(design: Path, params: dict, extra: str = "") -> str:
     h.update(json.dumps({k: _expr(v) for k, v in sorted(params.items())}).encode())
     h.update(version().encode())
     h.update(extra.encode())
-    h.update(b"scraft-cache-3")                  # bump when what a cache entry holds changes (2: volumes.json)
+    h.update(b"scraft-cache-4")                  # bump when what a cache entry holds changes (2: volumes.json;
+                                                 #  4: an unsound body is loaded from its mesh, not kept as read)
     return h.hexdigest()[:24]
 
 
@@ -246,7 +247,8 @@ def _check_body(design, params, d: Path, name: str, shape, want):
         if not want:
             return shape
     got = shape.volume
-    if abs(got - want) <= 1e-4 * max(1.0, abs(want)):
+    sound = _sound(shape)
+    if abs(got - want) <= 1e-4 * max(1.0, abs(want)) and sound:
         return shape
     stl = d / (Path(name.replace("/", "_")).name + ".fallback.stl")
     e = _SESS.get(str(Path(design)))
@@ -268,10 +270,20 @@ def _check_body(design, params, d: Path, name: str, shape, want):
                                                                     # finely curved body loses a few %; one such
                                                                     # body stopped a whole quadruped's build at 1.03 %)
         WARNINGS.append({"body": name, "design": str(design), "step_volume": round(got, 3),
-                         "solidcraft_volume": round(want, 3), "loaded": "mesh", "mesh_volume": round(mesh.volume, 3)})
+                         "solidcraft_volume": round(want, 3), "loaded": "mesh", "mesh_volume": round(mesh.volume, 3),
+                         **({} if sound else {"why": "OCCT reads SolidCraft's STEP of it as an invalid solid"})})
         return mesh
+    if not sound:                                  # the right volume, unsound, and no mesh either: the build's
+        return shape                               # validity checks say so (never silently a wrong body)
     raise SolidCraftError(f"{design.name}: body {name!r} reads {got:.3f} mm3 from SolidCraft's STEP and "
                           f"{mesh.volume:.3f} from its mesh; SolidCraft measures {want:.3f}")
+
+
+def _sound(shape) -> bool:
+    try:
+        return bool(shape.is_valid)
+    except Exception:
+        return False
 
 
 UNIFY = os.environ.get("SCRAFT_UNIFY", "1") != "0"
@@ -614,6 +626,22 @@ def parts(design, prefix: str = "", only: Optional[list] = None, rename: Optiona
                 shp.color = Color(*m["color"])
             except Exception:
                 pass
+        kcol = m.get("solid_colors") or []
+        if kcol and not str(m.get("label", "")).startswith("board:") and len(shp.solids()) == len(kcol):
+            try:                                         # each solid in its own colour again (the look, the renders)
+                from build123d import Color, Solid
+                kids = []
+                for so, c in zip(shp.solids(), kcol):
+                    so = Solid(so.wrapped)
+                    if c:
+                        so.color = Color(*_rgb(c))
+                    kids.append(so)
+                lab = getattr(shp, "label", None)
+                shp = Compound(children=kids)
+                if lab:
+                    shp.label = lab
+            except Exception:
+                pass
         out[prefix + rename.get(base, base)] = shp
     return out
 
@@ -634,8 +662,12 @@ def paint(design, colors: Optional[dict] = None, bought=()) -> int:
             if name.endswith("#probe"):
                 continue
             part = name.split("#")[0]
+            kcol = (meta.get(part) or {}).get("solid_colors") or []
+            k_ = int(name.split("#")[1]) if "#" in name and name.split("#")[1].isdigit() else 0
             if part in colors:
                 c = colors[part]
+            elif k_ < len(kcol) and kcol[k_]:           # a bought part's own colour for this solid (its body #k)
+                c = _rgb(kcol[k_])
             elif (meta.get(part) or {}).get("color"):
                 c = meta[part]["color"]
             elif part in bought or any(w in part.lower() for w in ("servo", "motor", "bearing", "screw", "nut")):
@@ -677,6 +709,40 @@ def off_library(design) -> dict:
             if any(w.startswith(BOUGHT_WORDS) for w in ws) and not any(w.startswith(MADE_WORDS) for w in ws):
                 out[n] = f"imported from {src}" if src else f"drawn with a '{f.get('type')}' feature"
     return {n: w for n, w in out.items() if n not in ok}
+
+
+def _rgb(h: str):
+    """'#rrggbb' -> (r, g, b) 0..1"""
+    h = h.lstrip("#")
+    return tuple(int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+
+
+def build_notes(design) -> list:
+    """what scdesign did not get out of SolidCraft as asked when it wrote the design (<design>.parts/notes.json): an
+    edge_break that left edges sharp ({"body", "asked", "edges", "applied", "left_sharp"}), a boolean fallback, a part
+    SolidCraft could not import. The build reads the edge-break rows into its fillet_report (the "rounding" check), as
+    pcad.edge_break's fallbacks are read for a build123d program."""
+    f = sidecar_file(design, "notes.json")         # (beside the design, else inside it: a clone)
+    try:
+        out = json.loads(f.read_text()) if f is not None and f.exists() else []
+    except Exception:
+        return []
+    return out if isinstance(out, list) else []
+
+
+def fillet_rows(design) -> list:
+    """build_notes(design)'s edge-break fallbacks as fillet_report rows (pcad.FILLET_LOG's shape, note "edge_break":
+    measured by the looks check, never a blocking rounding failure, as for pcad.edge_break)"""
+    rows = []
+    for n in build_notes(design):
+        if not isinstance(n, dict) or "left_sharp" not in n:
+            continue
+        edges, applied = int(n.get("edges") or 0), int(n.get("applied") or 0)
+        rows.append({"asked": n.get("asked"), "got": n.get("asked") if applied else 0.0, "edges": edges, "applied": applied,
+                     "done_frac": round(applied / edges, 3) if edges else 0.0,
+                     "note": f"edge_break (SolidCraft body {n.get('body')!r}: {int(n.get('left_sharp') or 0)} edge(s) left sharp)",
+                     "part": n.get("body")})
+    return rows
 
 
 def part_meta(design) -> dict:
@@ -776,6 +842,62 @@ def sidecar_file(design, name: str) -> Optional[Path]:
         return t
 
 
+def _blob_shape(data: bytes):
+    """a bought part's STEP (as kept inside the .sc) as a shape, read once per content: kept as BREP under the cache
+    (parsing the robot dog's 34 STEPs took 5.4 s in every new process: each round's worker, each MOTION pose's)"""
+    from build123d import export_brep, import_brep, import_step
+    f = _mk(CACHE / "stored") / (hashlib.sha256(data).hexdigest()[:24] + ".brep")
+    if f.exists():
+        try:
+            return import_brep(str(f))
+        except Exception:
+            pass
+    with tempfile.NamedTemporaryFile(suffix=".step", delete=False) as t:
+        t.write(data)
+    try:
+        shape = import_step(t.name)
+    finally:
+        os.unlink(t.name)
+    try:                                               # atomic: parallel workers race
+        tmp = f.with_suffix(f".tmp{os.getpid()}.brep")
+        export_brep(shape, str(tmp))
+        os.replace(tmp, f)
+    except Exception:
+        pass
+    return shape
+
+
+def carry_exact(design, shapes: dict) -> list:
+    """write ``shapes`` ({bought part: its exact build123d shape, as inserted}) into ``design`` (IN_DESIGN, as
+    scdesign.save does for a new design), for a design saved before the design carried them: the parts whose Import
+    STEP OCCT reads back unsound (pcad's ball bearings), so a clone checks them exact and fast. Each must sit where the
+    design inserted it (bounding box within 0.05 mm) and measure as SolidCraft measures it. Returns the entries."""
+    import zipfile
+    from build123d import export_brep
+    design = Path(design).resolve()
+    vols = _volumes(design, {})
+    with zipfile.ZipFile(design) as z:
+        have = set(z.namelist())
+    out = []
+    for name, shp in shapes.items():
+        entry = f"{IN_DESIGN}/{name}.brep"
+        if entry in have:
+            continue
+        st = stored_shape(design, name)
+        if st is not None and not _bbox_close(shp, st, 0.05):
+            raise SolidCraftError(f"{name}: the shape given is not where the design inserted it")
+        want = vols.get(name)
+        if want and abs(shp.volume - want) > 1e-3 * want:
+            raise SolidCraftError(f"{name}: {shp.volume:.3f} mm3, SolidCraft measures {want:.3f}")
+        tmp = Path(tempfile.mkdtemp(prefix="scraft_carry_")) / f"{name}.brep"
+        export_brep(_detached(shp), str(tmp))
+        with zipfile.ZipFile(design, "a", compression=zipfile.ZIP_DEFLATED) as z:
+            z.write(str(tmp), entry)
+        out.append(entry)
+    _BLOBS.clear()
+    return out
+
+
 def stored_shape(design: Path, name: str):
     """the exact shape a bought part was inserted as: <design>.parts/<name>.brep when scdesign kept one (a shape
     OCCT cannot read back from STEP), else its Import feature's STEP, kept inside the .sc"""
@@ -794,13 +916,7 @@ def stored_shape(design: Path, name: str):
             f = next((f for f in doc.get("features") or [] if f.get("type") == "import" and f.get("name") == name
                       and f.get("step_blob")), None)
             if f is not None:
-                with tempfile.NamedTemporaryFile(suffix=".step", delete=False) as t:
-                    t.write(z.read(f["step_blob"]))
-                try:
-                    from build123d import import_step
-                    shape = import_step(t.name)
-                finally:
-                    os.unlink(t.name)
+                shape = _blob_shape(z.read(f["step_blob"]))
     if shape is None:                                  # a copy of another inserted part (scdesign.shape's twins: a
         src = (part_meta(design).get(name) or {}).get("copy_of")   # SolidCraft copy, no Import feature of its own)
         if src and src != name:
@@ -849,9 +965,21 @@ def _derive_own(src, L0, own_brep) -> None:
         A[:3, :] = np.array(L0, dtype=float)
         t = gp_Trsf()
         t.SetValues(*[float(A[i][j]) for i in range(3) for j in range(4)])
-        baked = BRepBuilderAPI_Transform(src.wrapped, t.Inverted(), True).Shape()
-        sol = Compound(baked).solids()
-        own = Solid(sol[0].wrapped) if len(sol) == 1 else Compound(children=[Solid(x.wrapped) for x in sol])
+        from OCP.TopAbs import TopAbs_SOLID
+        from OCP.TopExp import TopExp_Explorer
+        from OCP.TopLoc import TopLoc_Location
+        from OCP.TopoDS import TopoDS
+        inv, sol = t.Inverted(), []
+        ex = TopExp_Explorer(src.wrapped, TopAbs_SOLID)
+        while ex.More():                       # solid by solid: its own location (STEP keeps a placed part's solid
+            sub = ex.Current()                 # located) baked into the geometry with L0 taken out, so the own-frame
+            T = inv.Multiplied(sub.Location().Transformation())   # shape carries no location: one left on it was
+            w = BRepBuilderAPI_Transform(sub.Located(TopLoc_Location()), T, True).Shape()   # composed into the
+            sol.append(Solid(TopoDS.Solid(w)))  # placement again (the robot dog's battery: at twice its position, so
+            ex.Next()                          # its board check read it as moved after board())
+        if not sol:
+            raise ValueError("no solid in the stored shape")
+        own = sol[0] if len(sol) == 1 else Compound(children=sol)
         own_brep.parent.mkdir(parents=True, exist_ok=True)
         tmp = own_brep.with_name(f".{own_brep.name}.{os.getpid()}")
         export_brep(own, str(tmp))
@@ -907,12 +1035,9 @@ SESSION = os.environ.get("SCRAFT_SESSION", "1") != "0"
 _SESS: dict = {}
 
 
-def _session_export(design: Path, out_dir: Path, params: dict) -> None:
-    """export_bodies through one long-lived MCP session per design and process: the design is opened once, a pose
-    only sets its parameters and exports (0.4 s for the actuator's 123 bodies, against ~12 s for two CLI runs that
-    reopen and recompute it). Parameters a previous call set and this one does not are put back to the file's
-    expressions. Reopened when the file changes; never shared across a fork (MOTION's workers open their own).
-    No volumes.json here: a body OCCT reads as invalid is measured on its own (_check_body)."""
+def _session(design: Path) -> dict:
+    """the long-lived headless session on ``design`` for this process: opened once, reopened when the file changes,
+    never shared across a fork (MOTION's workers open their own). {s, defaults, current, pid, mtime}."""
     st = design.stat()
     e = _SESS.get(str(design))
     if e is None or e["pid"] != os.getpid() or e["mtime"] != st.st_mtime_ns:
@@ -926,7 +1051,12 @@ def _session_export(design: Path, out_dir: Path, params: dict) -> None:
         defaults = {r["name"]: r.get("expression") for r in rows if r.get("source") == "user"}
         e = _SESS[str(design)] = {"pid": os.getpid(), "mtime": st.st_mtime_ns, "s": sess, "defaults": defaults,
                                   "current": dict(defaults)}
-    sess = e["s"]
+    return e
+
+
+def _session_set(e: dict, design: Path, params: dict) -> None:
+    """``params`` set on the session's design; parameters a previous call set and this one does not go back to the
+    file's expressions"""
     want = dict(e["defaults"])
     unknown = [k for k in params if k not in want]
     if unknown:
@@ -934,10 +1064,20 @@ def _session_export(design: Path, out_dir: Path, params: dict) -> None:
     want.update({k: _expr(v) for k, v in params.items()})
     for k, v in want.items():
         if e["current"].get(k) != v:
-            got = sess.call("set_parameter", name=k, value=v)
+            got = e["s"].call("set_parameter", name=k, value=v)
             if isinstance(got, dict) and got.get("errors"):
                 raise SolidCraftError(f"{design.name}: {k} = {v}: {got['errors']}")
             e["current"][k] = v
+
+
+def _session_export(design: Path, out_dir: Path, params: dict) -> None:
+    """export_bodies through one long-lived MCP session per design and process: the design is opened once, a pose
+    only sets its parameters and exports (0.4 s for the actuator's 123 bodies, against ~12 s for two CLI runs that
+    reopen and recompute it). No volumes.json here: a body OCCT reads as invalid is measured on its own
+    (_check_body)."""
+    e = _session(design)
+    _session_set(e, design, params)
+    sess = e["s"]
     info = sess.call("inspect_design", measure=False, sketches=False)
     names = [b["name"] for b in (info.get("bodies") or []) if b.get("visible", True)]
     files, cmds = {}, []
@@ -979,10 +1119,19 @@ def values(design, user_only: bool = True, **params) -> dict:
     if f.exists():
         rows = json.loads(f.read_text())
     else:
-        with Session(design=design) as s:
-            for k, v in params.items():
-                s.call("set_parameter", name=k, value=_expr(v))
-            got = s.execute("parameters.list")
+        got = None
+        if SESSION:                                # the process's open session (0.05 s a pose, against ~5 s for a
+            try:                                   # fresh CLI that reopens and recomputes the design: a motion
+                e = _session(design)               # animation's every frame, a program's every MOTION pose)
+                _session_set(e, design, params)
+                got = e["s"].execute("parameters.list")
+            except SolidCraftError:
+                _SESS.pop(str(design), None)
+        if got is None:
+            with Session(design=design) as s:
+                for k, v in params.items():
+                    s.call("set_parameter", name=k, value=_expr(v))
+                got = s.execute("parameters.list")
         rows = [{k: r.get(k) for k in ("name", "value", "unit", "source", "expression", "error")}
                 for r in (got.get("parameters") or [])]
         _mk(CACHE)

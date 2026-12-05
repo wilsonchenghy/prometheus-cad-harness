@@ -747,9 +747,10 @@ def _facet_loops(mesh, d) -> list:
     facets, normals = mesh.facets, mesh.facets_normal     # cached properties read once: each access re-hashes the mesh
     rows = mesh.edges_sorted.reshape((-1, 6))
     from trimesh import grouping
-    for fi, n in enumerate(normals):
-        if abs(abs(np.dot(n, d)) - 1) > 1e-3:
-            continue
+    nn = np.asarray(normals, float).reshape((-1, 3))
+    along = np.nonzero(np.abs(np.abs(nn @ np.asarray(d, float)) - 1) <= 1e-3)[0] if len(nn) else []
+    for fi in along:                                      # (only the facets facing along d: a mesh of 1.6 M triangles
+        n = normals[fi]                                   #  has ~750 k facets, and a Python test of each took 12 s)
         # this facet's boundary edges, as trimesh's facets_boundary has them (it builds them for every facet)
         fe = rows[facets[fi]].reshape((-1, 2))
         boundary = fe[grouping.group_rows(fe, require_count=1)]
@@ -818,8 +819,6 @@ def _inside_along(mesh, pts: np.ndarray, d: np.ndarray) -> np.ndarray:
     """Point-in-closed-mesh by ray parity along direction d (compiled; trimesh's generic contains() builds millions
     of rtree candidates on a large mesh). The rays are nudged off exact edges/vertices by a tiny irrational offset."""
     k = _parity_kernel()
-    if k is None:
-        return np.asarray(mesh.contains(pts), dtype=bool)
     d = d / np.linalg.norm(d)
     a = np.cross(d, [1.0, 0, 0] if abs(d[0]) < 0.9 else [0, 1.0, 0])
     a /= np.linalg.norm(a)
@@ -829,7 +828,30 @@ def _inside_along(mesh, pts: np.ndarray, d: np.ndarray) -> np.ndarray:
     uvt = np.stack([V @ a, V @ b, V @ d], axis=1)
     eps = 1e-6 * (float(mesh.extents.max()) or 1.0)
     P = np.stack([pts @ a + eps * 0.7548776662, pts @ b + eps * 0.5698402910, pts @ d], axis=1)
+    if k is None:                    # (no numba: the same parity in numpy, one probe at a time over the faces whose
+        return _parity_numpy(uvt, F, P) % 2 == 1      # box holds it; trimesh's contains() took 8 GB on a robot dog)
     return k(np.ascontiguousarray(uvt), F, np.ascontiguousarray(P)) % 2 == 1
+
+
+def _parity_numpy(uvt, F, P):
+    """the parity kernel's count without numba: faces crossed by the ray +t from each probe"""
+    T = uvt[F]                                           # (faces, 3 corners, u v t)
+    u, v, t = T[..., 0], T[..., 1], T[..., 2]
+    den = (v[:, 1] - v[:, 2]) * (u[:, 0] - u[:, 2]) + (u[:, 2] - u[:, 1]) * (v[:, 0] - v[:, 2])
+    ok = np.abs(den) >= 1e-18
+    umin, umax, vmin, vmax = u.min(1), u.max(1), v.min(1), v.max(1)
+    cnt = np.zeros(len(P), dtype=np.int64)
+    for q, (pu, pv, pt) in enumerate(P):
+        s = np.nonzero(ok & (pu >= umin) & (pu <= umax) & (pv >= vmin) & (pv <= vmax))[0]
+        if not len(s):
+            continue
+        us, vs, ts, dn = u[s], v[s], t[s], den[s]
+        l0 = ((vs[:, 1] - vs[:, 2]) * (pu - us[:, 2]) + (us[:, 2] - us[:, 1]) * (pv - vs[:, 2])) / dn
+        l1 = ((vs[:, 2] - vs[:, 0]) * (pu - us[:, 2]) + (us[:, 0] - us[:, 2]) * (pv - vs[:, 2])) / dn
+        l2 = 1.0 - l0 - l1
+        hit = (l0 >= 0) & (l1 >= 0) & (l2 >= 0) & (l0 * ts[:, 0] + l1 * ts[:, 1] + l2 * ts[:, 2] > pt)
+        cnt[q] = int(hit.sum())
+    return cnt
 
 
 def _parity_kernel():
@@ -924,9 +946,9 @@ def axis_levels(mesh, ax: int, max_levels: int = 6) -> List[float]:
     levels = []
     amax = float(np.max(areas))
     verts, faces, facets = mesh.vertices.view(np.ndarray), mesh.faces.view(np.ndarray), mesh.facets
-    for fi, n in enumerate(normals):
-        if abs(abs(n[ax]) - 1) > 1e-3 or areas[fi] < 0.01 * amax:
-            continue
+    nn = np.asarray(normals, float).reshape((-1, 3))
+    keep = np.nonzero((np.abs(np.abs(nn[:, ax]) - 1) <= 1e-3) & (np.asarray(areas) >= 0.01 * amax))[0]
+    for fi in keep:                                       # (the same test, vectorised: ~750 k facets took 3 s)
         z = float(verts[faces[facets[fi]].ravel()][:, ax].mean())
         if z - b0[ax] < 1e-3 * scale or b1[ax] - z < 1e-3 * scale:
             continue

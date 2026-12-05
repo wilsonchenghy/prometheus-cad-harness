@@ -192,3 +192,88 @@ def fork_env(env: Dict[str, str]) -> Dict[str, str]:
         env = dict(env)
         env.setdefault("OBJC_DISABLE_INITIALIZE_FORK_SAFETY", "YES")
     return env
+
+
+MAX_SCALE = 8.0
+
+
+def design_scale(n_parts: int, n_poses: int) -> float:
+    """how much more work a design is than the one the build budget (STUDIO_BUILD_TIMEOUT) was set for: every check
+    walks the parts, MOTION and the joint sweep rebuild them per pose. 1 up to 80 parts and 24 poses, then in
+    proportion (a 190-part quadruped: 2.4), at most MAX_SCALE."""
+    s = max(1.0, n_parts / 80.0) * max(1.0, n_poses / 24.0)
+    return round(min(MAX_SCALE, s), 2)
+
+
+class Budget:
+    """The build's guard, measured in CPU time: a thread that kills the job (``kill``) when its process tree has used
+    more than ``cpu_s`` x the design's scale of CPU seconds, or (a crawl, not a runaway) the wall clock passes
+    ``wall_factor`` times that. The design's scale is read from the runner's "program" event (``events_path``: its
+    parts and poses) once the program has run. A busy machine slows a round's wall clock, not its CPU seconds: the old
+    wall-clock limit killed big full tiers that were working."""
+
+    def __init__(self, pid_fn: Callable[[], Optional[int]], kill: Callable[[], None], cpu_s: float,
+                 events_path: Optional[str] = None, wall_factor: float = 3.0, poll_s: float = 2.0):
+        import threading
+        import time
+        self.pid_fn, self.kill, self.cpu_s, self.events_path = pid_fn, kill, float(cpu_s), events_path
+        self.wall_factor, self.poll_s = wall_factor, poll_s
+        self.scale, self.tripped, self.used = 1.0, None, 0.0
+        self.t0 = time.time()
+        self._pos = 0
+        self._stop = threading.Event()
+        self._th = threading.Thread(target=self._run, daemon=True)
+        self._th.start()
+
+    def _read_scale(self) -> None:
+        if not self.events_path:
+            return
+        try:
+            with open(self.events_path) as f:
+                f.seek(self._pos)
+                data = f.read()
+        except OSError:
+            return
+        data = data[:data.rfind("\n") + 1]
+        self._pos += len(data)
+        import json
+        for ln in data.splitlines():
+            if '"program"' not in ln:
+                continue
+            try:
+                r = json.loads(ln)
+            except ValueError:
+                continue
+            if r.get("event") == "program" and r.get("scale"):
+                self.scale = max(1.0, float(r["scale"]))
+
+    def limit_s(self) -> float:
+        return self.cpu_s * self.scale
+
+    def _run(self) -> None:
+        import time
+        base = None
+        while not self._stop.wait(self.poll_s):
+            pid = self.pid_fn()
+            if pid is None:
+                continue
+            self._read_scale()
+            c = tree_cpu_s(pid)
+            if c is not None:
+                base = c if base is None else base
+                self.used = max(self.used, c - base) if base <= c else self.used
+            wall = time.time() - self.t0
+            if self.used > self.limit_s():
+                self.tripped = f"{self.used:.0f} s of CPU (the limit for this design: {self.limit_s():.0f} s)"
+            elif wall > self.limit_s() * self.wall_factor:
+                self.tripped = (f"{wall:.0f} s of wall time ({self.wall_factor:g} x the design's CPU limit of "
+                                f"{self.limit_s():.0f} s) with only {self.used:.0f} s of CPU: the machine is too busy")
+            if self.tripped:
+                try:
+                    self.kill()
+                except Exception:                        # noqa: BLE001
+                    pass
+                return
+
+    def stop(self) -> None:
+        self._stop.set()
