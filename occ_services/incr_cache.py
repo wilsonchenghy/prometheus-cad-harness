@@ -252,7 +252,8 @@ def _local_key(w) -> str:
 # the harness code each kind of cached result comes from: an edit to it starts that kind afresh (a booleans' result
 # depends on OpenCascade alone, in the salt)
 NS_SOURCES = {"mesh": ("kinematics.py",), "common_vol": ("kinematics.py",), "part": ("occ_runner.py", "form_check.py"),
-              "look_mesh": ("subd.py",), "unify": ("pcad.py", "form_check.py"), "viewglb": ("occ_runner.py",)}
+              "look_mesh": ("subd.py",), "unify": ("pcad.py", "form_check.py"), "viewglb": ("occ_runner.py",),
+              "bought": ("pcad.py",)}
 _SRC_HASH: dict = {}
 
 
