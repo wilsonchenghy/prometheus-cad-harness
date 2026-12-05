@@ -53,7 +53,9 @@ __all__ = [
     "ROD_END", "extrusion_2020", "print_fit",
     # orientation + mechanisms
     "along", "timing_pulley", "hinge_knuckles", "curved_blades",
-    "sts3215", "STS3215", "sg90", "sg90_horn", "SG90", "sg90_holder", "sg90_u_bracket", "SG90_ARM_T", "SG90_HOLDER_WALL", "SG90_HOLDER_FACE", "SG90_HOLDER_Z0", "SG90_IDLER_Z1", "SG90_HORN_Z", "SG90_MID_Z", "microswitch", "MICROSWITCH", "header_socket", "IMPERIAL_D", "std_servo", "STD_SERVO", "spline_cut", "joint_frame", "nema17", "nema17_shaft", "fin_ray_finger", "cycloid_disc", "tapered_link", "sts3215_fork", "sts3215_holder", "sts3215_seat", "sts3215_holder_cap", "holder_cap_pilots", "AK60_6", "ak60_6", "ak60_holes", "GL30", "gl30", "gl30_holes", "zip_tie", "MGN", "mgn_rail", "mgn_carriage",
+    "sts3215", "STS3215", "sg90", "sg90_horn", "SG90", "sg90_holder", "sg90_u_bracket", "SG90_ARM_T", "SG90_HOLDER_WALL", "SG90_HOLDER_FACE", "SG90_HOLDER_Z0", "SG90_IDLER_Z1", "SG90_HORN_Z", "SG90_MID_Z", "microswitch", "MICROSWITCH", "header_socket", "IMPERIAL_D", "std_servo", "STD_SERVO", "spline_cut", "joint_frame", "nema17", "nema17_shaft", "fin_ray_finger", "cycloid_disc", "tapered_link", "sts3215_fork", "sts3215_holder", "sts3215_seat", "sts3215_holder_cap", "holder_cap_pilots", "AK60_6", "ak60_6", "ak60_holes", "GL30", "gl30", "gl30_holes",
+    "QDD", "qdd_actuator", "qdd_holes", "qdd_mount_face", "AK70_10", "ak70_10", "AK80_9", "ak80_9", "AK10_9", "ak10_9",
+    "GO_M8010_6", "go_m8010_6", "RMD_X8", "rmd_x8", "RMD_X6", "rmd_x6", "GIM8108_8", "gim8108_8", "zip_tie", "MGN", "mgn_rail", "mgn_carriage",
 ]
 
 C_MIN = (Align.CENTER, Align.CENTER, Align.MIN)
@@ -2702,22 +2704,29 @@ def sts3215(horn: bool = True, passive_horn: bool = True, clearance: float = 0.0
 
 
 # CubeMars AK60-6 V1.1 KV80 quasi-direct-drive actuator (BLDC + 6:1 planetary + CAN FOC driver). Ratings from the
-# CubeMars datasheet (24 V): 3 N m rated, 9 N m peak, 320 rpm no load, 220 rpm at rated torque, 4.5 A rated, 13.5 A
-# peak, 368 g. Geometry measured from the vendor's STEP:
-# 76 dia x 38 (the datasheet says 79 x 39.5 overall: the STEP leaves out the cable gland and label ring).
+# CubeMars datasheet https://www.cubemars.com/goods-1142-AK60-6+V11.html (read 2026-12-05; 24 V): 3 N m rated, 9 N m
+# peak, 320 rpm no load, 368 g; the page says 6.5 A rated / 22.7 A peak, the Jan-2025 catalogue 3.8 A / 13.1 A (the
+# catalogue's Kt 0.135 N m/A x 6 agrees with 3 N m at ~3.8 A: the catalogue's are kept). Geometry measured from the
+# vendor's STEP: 76 dia x 38 (the 2D drawing, ak60-6-v1-1-robotic-actuator-2d-drawing.pdf: 79 x 39.5 overall, the
+# STEP leaves out the cable gland and label ring; d49 x 0.5 + d25 x 1.5 output steps, 6-M3 x 6 on PCD 20 with
+# 2 x d3 dowels and a d9 H7 centre hole; housing 6-M3 on PCD 68, 6 deep on the front face, 3 deep on the rear).
 # Joint frame (as servos): output axis +Z, the output boss face at z = 0.
 AK60_6 = {
-    "stall_Nm": 9.0, "rated_Nm": 3.0, "speed_dps": 320 * 6.0, "mass_g": 368.0, "ratio": 6.0,
-    "v_rated": 24.0, "A_rated": 4.5, "A_peak": 13.5,
+    "code": "AK60-6", "maker": "CubeMars", "od": 79.0, "length": 39.5,
+    "stall_Nm": 9.0, "rated_Nm": 3.0, "speed_dps": 320 * 6.0, "noload_rpm": 320.0, "rated_rpm": 233.0,
+    "mass_g": 368.0, "ratio": 6.0, "v_rated": 24.0, "A_rated": 3.8, "A_peak": 13.1, "kt": 0.135 * 6.0,
     "boss_r": 13.5, "boss_face": 0.0,              # turning output boss (R13.5, z -1.5..0)
     "rotor_ring_r": 20.5,                          # turning ring flush with the housing face (z -1.5..-1.0)
-    "out_pcd": 20.0, "out_n": 6, "out_ang0": 0.0, "out_depth": 5.0,    # 6 x M3 into the boss
+    "out_pcd": 20.0, "out_n": 6, "out_ang0": 0.0, "out_depth": 6.0, "out_d": 2.5,   # 6 x M3 x 6 into the boss
+    "bore": (9.0, 6.0),                            # d9 H7 centre hole (depth ASSUMED: the drawing shows it, no depth)
     "dowel": (0.0, 10.0, 3.0, 3.0),                # locating hole: x, y, dia, depth (on the output PCD at 90 deg)
     "front_face": -1.5, "can_r": 38.0, "can_rear": -27.5,              # housing can R38, z -27.5..-1.5
     "driver_r": 28.5, "rear": -38.0,                                   # rear driver section R28.5, z -38..-27.5
-    "housing_pcd": 68.0, "housing_n": 6, "housing_ang0": 30.0, "housing_depth": 3.0,  # 6 x M3, front AND rear faces
+    "housing_pcd": 68.0, "housing_n": 6, "housing_ang0": 30.0, "housing_d": 2.5,     # 6 x M3, front AND rear faces
+    "housing_faces": ("front", "rear"), "housing_depth": (6.0, 3.0),
     "lead": (-33.0, 7.0, 26.0, 37.0),              # ASSUMED cable gland: radial out of the driver section at +X
-                                                   # (between two housing holes): z, dia, from r .. to r
+                                                   # (the drawing's rear view shows the connector window at the
+                                                   # bottom of the rear recess): z, dia, from r .. to r
 }
 
 
@@ -2743,8 +2752,12 @@ def ak60_6(lead: bool = True) -> Part:
                                     (a["boss_r"], -1.0), (a["boss_r"], 0), (0, 0)])
             for x, y in ak60_holes("output"):
                 body -= Pos(x, y, -a["out_depth"]) * Cylinder(1.25, a["out_depth"], align=C_MIN)
+            body -= Pos(0, 0, -a["bore"][1]) * Cylinder(a["bore"][0] / 2, a["bore"][1] + 0.1, align=C_MIN)
+            front_depth, rear_depth = a["housing_depth"]
             for x, y in ak60_holes("housing"):
-                body -= Pos(x, y, a["front_face"] - a["housing_depth"]) * Cylinder(1.25, a["housing_depth"], align=C_MIN)
+                body -= Pos(x, y, a["front_face"] - front_depth) * Cylinder(1.25, front_depth, align=C_MIN)
+                body -= Pos(x, y, a["can_rear"] - 0.1) * Cylinder(1.25, rear_depth + 0.1, align=C_MIN)   # (the can's
+                                                                        # rear face: PCD 68 lies outside the driver)
             _OFFICIAL_CACHE["ak60"] = body
     body = Pos(0, 0, 0) * _OFFICIAL_CACHE["ak60"]
     if lead:
@@ -2818,6 +2831,279 @@ def gl30_holes(which: str = "base"):
     return [(pcd / 2 * math.cos(math.radians(a0 + 360.0 * k / n)), pcd / 2 * math.sin(math.radians(a0 + 360.0 * k / n)))
             for k in range(n)]
 
+
+# ---- quasi-direct-drive actuators (BLDC + planetary + FOC driver in one can) -----------------------------------------
+# Drawn from the makers' datasheets and 2D drawings (no vendor STEP in the repo). One spec dict per model, all in QDD
+# by the maker's code; qdd_actuator(spec) draws it, qdd_holes(spec, which) gives its hole positions. Joint frame as
+# the AK60 and the servos: output axis +Z, the output flange face at z = 0, the body toward -Z.
+# Ratings (what ACTUATORS sizes a joint with): "stall_Nm" is the maker's PEAK torque (checked against load x safety),
+# "rated_Nm" the continuous torque, "speed_dps" the no-load output speed at the rated voltage, "rated_rpm" the speed
+# at rated torque, "mass_g", "v_rated", "A_rated", "A_peak", "kt" (output, N m/A, after the gear), "ratio".
+# Geometry (mm): "od" and "length" (flange face to rear); "steps" [(r, h), ...] the turning output flange from the
+# housing front face up to z = 0 (the first the widest); "bore" a centre hole in the output (dia, depth; 0 = none);
+# "out_*" its bolt circle (n holes, PCD, first hole angle, drill dia, depth); "housing_*" the mounting holes
+# ("housing_faces": which faces carry them, "housing_depth": (front, rear); "housing_rear": (PCD, n, angle, drill,
+# depth) where the rear face's circle differs); "front_r" / "front_len" a narrower front section under the flange,
+# "rear_r" / "rear_len" a narrower rear (driver) section: the holes of a circle outside either sit on the can's
+# own face (qdd_mount_face); "lead": ("radial", z, dia, angle_deg) a gland out of the side at that height and angle, or
+# ("rear", x, y, w, h) a connector block on the rear face; "colors": {"housing", "flange", "lead"} as "#rrggbb".
+# Every number marked ASSUMED in a spec's comment is not on the drawing (the exit position, the colour, a depth).
+# Each child solid of the Compound carries its colour (pbr_render and the SolidCraft catalogue read it).
+
+AK70_10 = {   # CubeMars AK70-10 KV100. Datasheet https://www.cubemars.com/goods-1031-AK70-10.html and the 2D drawing
+    # https://www.cubemars.com/data/cms/202602/ak70-10-robotic-actuator-2d-drawing.pdf (read 2026-12-05).
+    # Mass: 621 g on the product page, 521 g in the Jan-2025 catalogue; the heavier is kept. Speeds at 48 V.
+    "code": "AK70-10", "maker": "CubeMars", "ratio": 10.0, "v_rated": 48.0,
+    "stall_Nm": 24.8, "rated_Nm": 8.3, "speed_dps": 480 * 6.0, "rated_rpm": 310.0, "noload_rpm": 480.0,
+    "A_rated": 7.2, "A_peak": 23.2, "kt": 0.123 * 10.0, "mass_g": 621.0,
+    "od": 89.0, "length": 50.25, "steps": [(38.5, 0.5), (15.0, 5.5)],          # d77 x 0.5 lip, d30 boss 6 proud
+    "bore": (20.0, 2.0),                                                       # d20 H7 recess 2 deep
+    "out_n": 6, "out_pcd": 25.0, "out_ang0": 0.0, "out_d": 2.5, "out_depth": 7.0,      # 6-M3 x 7 (+ 2 x d3 dowels)
+    "housing_n": 8, "housing_pcd": 83.0, "housing_ang0": 22.5, "housing_d": 2.5,       # 8-M3: front x 10, rear x 3.5
+    "housing_faces": ("front", "rear"), "housing_depth": (10.0, 3.5),
+    "rear_r": 35.5, "rear_len": 11.2,                                          # d71 driver section
+    "lead": ("rear", 0.0, -24.0, 14.0, 4.0),       # ASSUMED: the connector window the drawing shows in the rear
+    "colors": {"housing": "#2b2d30", "flange": "#b9bec5", "lead": "#1d1e21"},   # section's edge; colour from photos
+}
+
+AK80_9 = {    # CubeMars AK80-9 V3.0 KV100. Datasheet https://www.cubemars.com/goods-1195-AK80-9+V30.html and the 2D
+    # drawing https://www.cubemars.com/data/cms/202602/ak80-9-v3-0-robotic-actuator-2d-drawing.pdf (read 2026-12-05;
+    # the V2 catalogue drawing has the same dimensions). 48 V. Hole depths are not on the drawing: ASSUMED.
+    "code": "AK80-9", "maker": "CubeMars", "ratio": 9.0, "v_rated": 48.0,
+    "stall_Nm": 22.0, "rated_Nm": 9.0, "speed_dps": 570 * 6.0, "rated_rpm": 390.0, "noload_rpm": 570.0,
+    "A_rated": 12.0, "A_peak": 28.0, "kt": 0.095 * 9.0, "mass_g": 490.0,
+    "od": 98.0, "length": 38.5, "steps": [(24.0, 3.0), (18.5, 1.3)],           # d48 x 3, d37 x 1.3 proud
+    "bore": (16.0, 4.3),                                                       # ASSUMED dia (shown, not dimensioned)
+    "out_n": 6, "out_pcd": 28.0, "out_ang0": 30.0, "out_d": 3.3, "out_depth": 6.0,      # 6-M4 (+ d3 x 3 dowel)
+    "housing_n": 8, "housing_pcd": 85.0, "housing_ang0": 22.5, "housing_d": 2.5,       # 8-M3 front and rear
+    "housing_faces": ("front", "rear"), "housing_depth": (6.0, 3.5),
+    "rear_r": 35.5, "rear_len": 11.0,                                          # d71 driver section
+    "lead": ("rear", 0.0, -24.0, 14.0, 4.0),       # ASSUMED: XT30 2+2 (power + CAN FD) and the UART CJT in the
+    "colors": {"housing": "#2b2d30", "flange": "#b9bec5", "lead": "#1d1e21"},   # rear window at the bottom
+}
+
+AK10_9 = {    # CubeMars AK10-9 V2.0 KV60. Datasheet https://www.cubemars.com/goods-1141-AK10-9+V20.html and the 2D
+    # drawing https://www.cubemars.com/data/cms/202602/ak10-9-v2-0-robotic-actuator-2d-drawing.pdf (read 2026-12-05).
+    # 48 V (24 V: 160 rpm no load, 109 rpm rated). Output encoder 15-bit + rotor 14-bit.
+    "code": "AK10-9", "maker": "CubeMars", "ratio": 9.0, "v_rated": 48.0,
+    "stall_Nm": 48.0, "rated_Nm": 18.0, "speed_dps": 320 * 6.0, "rated_rpm": 228.0, "noload_rpm": 320.0,
+    "A_rated": 10.6, "A_peak": 29.8, "kt": 0.198 * 9.0, "mass_g": 960.0,
+    "od": 98.0, "length": 61.7, "front_r": 41.0, "front_len": 4.0,            # d82 front section (10.2 - 4.2 - 2)
+    "steps": [(27.5, 4.2), (15.0, 2.0)],                                       # d55 x 4.2, d30 x 2 proud
+    "bore": (18.0, 5.0),                                                       # d18 H7 recess 5 deep
+    "out_n": 6, "out_pcd": 24.0, "out_ang0": 30.0, "out_d": 3.3, "out_depth": 7.0,      # 6-M4 x 7 (+ 2 x d3 dowels)
+    "housing_n": 6, "housing_pcd": 90.0, "housing_ang0": 45.0, "housing_d": 3.3,       # 6-M4: front x 7, rear x 4
+    "housing_faces": ("front", "rear"), "housing_depth": (7.0, 4.0),
+    "rear_r": 35.5, "rear_len": 11.2,                                          # d71 driver section, finned rear
+    "lead": ("radial", -61.7 + 5.6, 7.0, -15.0),   # the three connectors on the driver section's side, 15 deg below
+    "colors": {"housing": "#2b2d30", "flange": "#b9bec5", "lead": "#1d1e21"},   # the bolt axis (the drawing's rear view)
+}
+
+GO_M8010_6 = {   # Unitree GO-M8010-6. Spec table https://unitree.com/go1/motor and the installation drawing
+    # GO-M8010-6_instalation_drawing.PDF (Unitree, 2022-04-20, hosted by the reseller
+    # https://aifitlab.com/products/unitree-go-m8010-6-motor; read 2026-12-05). The maker gives one torque (23.7 N m
+    # "maximum", at 40 A) and one speed (30 rad/s at 24 V): the continuous torque is ASSUMED at a third of it. 6.33:1
+    # planetary, 15-bit rotor encoder, RS-485, XT30 2+2 on the rear face.
+    "code": "GO-M8010-6", "maker": "Unitree", "ratio": 6.33, "v_rated": 24.0,
+    "stall_Nm": 23.7, "rated_Nm": 8.0, "speed_dps": 286 * 6.0, "rated_rpm": 286.0, "noload_rpm": 286.0,
+    "A_rated": 13.0, "A_peak": 40.0, "kt": 0.639, "mass_g": 530.0,         # A_rated ASSUMED (rated_Nm / kt)
+    "od": 96.5, "length": 42.3, "steps": [(29.5, 5.0), (17.25, 1.6)],       # ASSUMED round at the ears' d96.5
+    "bore": (0.0, 0.0),                                                     # (92.5 across the flats); d59 flange
+    "out_n": 6, "out_pcd": 24.0, "out_ang0": 0.0, "out_d": 3.3, "out_depth": 6.0,    # 6.6 proud, d34.5 inner boss
+    "housing_n": 8, "housing_pcd": 89.0, "housing_ang0": 0.0, "housing_d": 2.9,     # 6-M4 (PCD and depth ASSUMED)
+    "housing_faces": ("front", "rear"), "housing_depth": (6.0, 6.0),       # 8 x M3.5 ears: R44.5 front, R42.5
+    "housing_rear": (85.0, 8, 0.0, 2.9, 6.0),                               # rear (depths ASSUMED)
+    "lead": ("rear", 0.0, -36.0, 16.0, 3.0),       # ASSUMED: the XT30 2+2 pocket at the rear rim
+    "colors": {"housing": "#b9bec5", "flange": "#c4c8ce", "lead": "#1d1e21"},   # natural aluminium (maker photos)
+}
+
+RMD_X8 = {    # MyActuator RMD-X8 Pro 1:9 V2 (now "X8-25", RMD-X8-P9-25). Parameter sheet and drawing RMD-X8pro-P9 V2
+    # (2023-12-27) in https://www.myactuator.com/_files/archives/cab28a_85824a1893de4b058080c363664a1c9f.zip from
+    # https://www.myactuator.com/x8-25-details (read 2026-12-05). 48 V, CAN / RS485, 16-bit encoder.
+    "code": "RMD-X8", "maker": "MyActuator", "ratio": 9.0, "v_rated": 48.0,
+    "stall_Nm": 25.0, "rated_Nm": 10.0, "speed_dps": 254 * 6.0, "rated_rpm": 110.0, "noload_rpm": 254.0,
+    "A_rated": 3.2, "A_peak": 8.0, "mass_g": 710.0,
+    "od": 98.0, "length": 51.0, "steps": [(30.0, 12.0)],                    # d60 output boss 12 proud
+    "bore": (0.0, 0.0),                                                     # (a d42 x 3 recess in the REAR ring)
+    "out_n": 3, "out_pcd": 31.0, "out_ang0": 90.0, "out_d": 3.3, "out_depth": 4.0,   # 3 x M4 x 4 (+ 3 x d4 pins on
+    "housing_n": 10, "housing_pcd": 84.0, "housing_ang0": 0.0, "housing_d": 3.3,    # PCD 27, M5 x 7 on PCD 28);
+    "housing_faces": ("front", "rear"), "housing_depth": (4.0, 5.0),       # 10 x M4: front x 4, rear x 5
+    "rear_r": 30.0, "rear_len": 5.0,                                        # d60 rear ring (2.5 + the connector)
+    "lead": ("rear", 0.0, -22.0, 12.0, 3.0),       # ASSUMED: the connector pocket in the rear ring; out_ang0 ASSUMED
+    "colors": {"housing": "#1f2124", "flange": "#b9bec5", "lead": "#1d1e21"},
+}
+
+RMD_X6 = {    # MyActuator RMD-X6 1:8 V3 (now "X6-8", RMD-X6-P8-8). Parameter sheet and drawing X6-8 (2024-03-25) in
+    # https://www.myactuator.com/_files/archives/cab28a_dea91bce3ce54bb79854e78cc7f79afc.zip from
+    # https://www.myactuator.com/x6-8-details (read 2026-12-05). 48 V, CAN / RS485, 16-bit rotor + 14-bit output
+    # encoders, screw-terminal block on the rear face.
+    "code": "RMD-X6", "maker": "MyActuator", "ratio": 8.0, "v_rated": 48.0,
+    "stall_Nm": 8.0, "rated_Nm": 4.5, "speed_dps": 368 * 6.0, "rated_rpm": 310.0, "noload_rpm": 368.0,
+    "A_rated": 3.6, "A_peak": 7.2, "mass_g": 490.0,
+    "od": 79.0, "length": 42.5, "steps": [(30.0, 12.0)],                    # d60 output boss 12 proud; 30 can;
+    "bore": (0.0, 0.0),                                                     # d56 x 0.5 rear ring + 2 of terminals
+    "out_n": 6, "out_pcd": 23.0, "out_ang0": 30.0, "out_d": 3.3, "out_depth": 8.0,   # 6 x M4 x 8 (+ 2 x d3 H7 pins)
+    "housing_n": 6, "housing_pcd": 66.0, "housing_ang0": 30.0, "housing_d": 3.3,    # front 6 x M4 x 4
+    "housing_faces": ("front", "rear"), "housing_depth": (4.0, 4.0),
+    "housing_rear": (72.0, 6, 30.0, 2.5, 4.0),                              # rear 6 x M3 x 4 on PCD 72
+    "rear_r": 28.0, "rear_len": 0.5,
+    "lead": ("rear", 22.0, 0.0, 10.0, 2.0),        # the terminal block at the rear rim (+X in the drawing's rear view)
+    "colors": {"housing": "#1f2124", "flange": "#b9bec5", "lead": "#1d1e21"},
+}
+
+GIM8108_8 = {   # Steadywin GIM8108-8 with the GDS68 48 V driver. Spec table https://www.steadywin.cn/en/h-pd-133.html
+    # and the drawing "GIM8108-8 installation dimensions V1.0 2025.7.18" linked there (read 2026-12-05). 8:1
+    # planetary, 16-bit encoder + output encoder, CAN, 396 g with the driver. Speeds: 110 rpm nominal, 320 max.
+    "code": "GIM8108-8", "maker": "Steadywin", "ratio": 8.0, "v_rated": 48.0,
+    "stall_Nm": 22.0, "rated_Nm": 7.5, "speed_dps": 320 * 6.0, "rated_rpm": 110.0, "noload_rpm": 320.0,
+    "A_rated": 7.0, "A_peak": 22.0, "kt": 1.0, "mass_g": 396.0,
+    "od": 97.0, "length": 40.5, "steps": [(30.0, 2.8), (25.0, 2.0)],       # ASSUMED round at the ears' d97 (the can
+    "bore": (0.0, 0.0),                                                     # is d92); d60 face + d50 spigot 2 proud
+    "out_n": 6, "out_pcd": 25.0, "out_ang0": 30.0, "out_d": 2.5, "out_depth": 5.0,   # 6 x M3 x 5 (+ 3 x d4 pins
+    "housing_n": 8, "housing_pcd": 92.0, "housing_ang0": 22.5, "housing_d": 2.5,    # on PCD 20.4); 8 x M3 x 6 on
+    "housing_faces": ("front", "rear"), "housing_depth": (6.0, 6.0),       # PCD 92, front and rear (the ears)
+    "rear_r": 28.5, "rear_len": 11.0,                                       # d57 driver cap
+    "lead": ("radial", -40.5 + 5.5, 6.0, 0.0),     # ASSUMED angle: the three leads leave the driver cap's side
+    "colors": {"housing": "#1f2124", "flange": "#b9bec5", "lead": "#1d1e21"},
+}
+
+QDD = {s["code"]: s for s in (AK60_6, AK70_10, AK80_9, AK10_9, GO_M8010_6, RMD_X8, RMD_X6, GIM8108_8)}
+
+
+def qdd_actuator(spec: dict, lead: bool = True) -> Compound:
+    """A QDD actuator from its spec dict (one of QDD, by the maker's code) in its joint frame: a Compound of coloured
+    solids (housing, output flange, the cable gland / connectors). Drawn once per spec and cached."""
+    if spec is AK60_6:                                                         # (its own drawing, from the vendor STEP)
+        return ak60_6(lead)
+    key = ("qdd", spec["code"], bool(lead))
+    if key not in _OFFICIAL_CACHE:
+        s = spec
+        r, L = s["od"] / 2, s["length"]
+        top = -sum(h for _, h in s["steps"])                                   # the housing's front face
+        front_r, front_len = s.get("front_r", 0.0), s.get("front_len", 0.0)
+        rear_r, rear_len = s.get("rear_r", 0.0), s.get("rear_len", 0.0)
+        can_front, can_rear = top - front_len, -L + rear_len
+        ch = 0.8                                                               # the can's edge chamfer
+        prof = [(0, -L)]
+        prof += [(rear_r, -L), (rear_r, can_rear), (r - ch, can_rear)] if rear_r else [(r - ch, -L)]
+        prof += [(r, can_rear + ch), (r, can_front - ch), (r - ch, can_front)]
+        prof += [(front_r, can_front), (front_r, top)] if front_r else []
+        prof += [(0, top)]
+        housing = revolve_profile(prof)
+        z, flange = top, None
+        for sr, sh in s["steps"]:
+            step = Pos(0, 0, z) * Cylinder(sr, sh, align=C_MIN)
+            flange = step if flange is None else flange + step
+            z += sh
+        bd_, bdep = s.get("bore") or (0.0, 0.0)
+        if bd_:
+            flange -= Pos(0, 0, -bdep) * Cylinder(bd_ / 2, bdep + 0.1, align=C_MIN)
+            if bdep > -top:
+                housing -= Pos(0, 0, -bdep) * Cylinder(bd_ / 2, bdep + top + 0.1, align=C_MIN)
+        for x, y in qdd_holes(s, "output"):
+            flange -= Pos(x, y, -s["out_depth"]) * Cylinder(s["out_d"] / 2, s["out_depth"] + 0.1, align=C_MIN)
+        depths = s["housing_depth"] if isinstance(s["housing_depth"], (tuple, list)) else (s["housing_depth"],) * 2
+        for face, depth in zip(("front", "rear"), depths):
+            if face not in s.get("housing_faces", ("front",)):
+                continue
+            d = s["housing_d"]
+            if face == "rear" and s.get("housing_rear"):
+                d, depth = s["housing_rear"][3:]
+            z0 = (qdd_mount_face(s, "front") - depth) if face == "front" else (qdd_mount_face(s, "rear") - 0.1)
+            for x, y in qdd_holes(s, face):
+                housing -= Pos(x, y, z0) * Cylinder(d / 2, depth + 0.1, align=C_MIN)
+        pieces = [(housing, s["colors"]["housing"]), (flange, s["colors"]["flange"])]
+        if lead and s.get("lead"):
+            ld = s["lead"]
+            if ld[0] == "radial":                                              # a gland / connector stub out of the side
+                _, lz, d, ang = ld
+                r_at = rear_r if (rear_r and lz < can_rear) else r
+                stub = Pos(r_at - 1.0 + (0.75 * d + 1.0) / 2, 0, lz) * Rot(0, 90, 0) * Cylinder(d / 2, 0.75 * d + 1.0)
+                pieces.append((Rot(0, 0, ang) * stub, s["colors"].get("lead", "#1d1e21")))
+            else:                                                              # a connector block on the rear face
+                _, x, y, w, h = ld
+                pieces.append((Pos(x, y, -L - h / 2) * Box(w, w / 2, h), s["colors"].get("lead", "#1d1e21")))
+        kids = []
+        for shp, col in pieces:
+            sol = shp.solids()
+            sol = Solid(sol[0].wrapped) if len(sol) == 1 else Compound(children=[Solid(q.wrapped) for q in sol])
+            sol.color = _bd_color(col)
+            kids.append(sol)
+        _OFFICIAL_CACHE[key] = kids
+    out = Compound(children=[_fresh(k) for k in _OFFICIAL_CACHE[key]])
+    out.label = f"qdd:{spec['code']}"
+    return out
+
+
+def _bd_color(c):
+    from build123d import Color
+    if isinstance(c, str):
+        h = c.lstrip("#")
+        return Color(*(int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4)))
+    return Color(*c)
+
+
+def qdd_holes(spec: dict, which: str = "housing"):
+    """(x, y) of a QDD actuator's holes in its joint frame: "housing" (the mounting bolt circle on the front face),
+    "rear" (the rear face's, where it differs) or "output" (the flange's bolt circle)"""
+    if spec is AK60_6:
+        return ak60_holes("housing" if which == "rear" else which)
+    p = "out" if which == "output" else "housing"
+    pcd, n, a0 = spec[f"{p}_pcd"], spec[f"{p}_n"], spec.get(f"{p}_ang0", 0.0)
+    if which == "rear" and spec.get("housing_rear"):
+        pcd, n, a0 = spec["housing_rear"][:3]
+    return [(pcd / 2 * math.cos(math.radians(a0 + 360.0 * k / n)), pcd / 2 * math.sin(math.radians(a0 + 360.0 * k / n)))
+            for k in range(n)]
+
+
+def qdd_mount_face(spec: dict, face: str = "front") -> float:
+    """z of the face the "front" / "rear" mounting holes are in: the housing's front face under the output flange
+    (the can's own front face when the bolt circle lies outside a narrower front section), or the rear (the can's
+    rear face when the circle lies outside a narrower driver section). What a bracket's face sits on."""
+    if spec is AK60_6:
+        return AK60_6["front_face"] if face == "front" else AK60_6["can_rear"]
+    if face == "front":
+        top = -sum(h for _, h in spec["steps"])
+        narrow = spec.get("front_r", 0.0) and spec["housing_pcd"] / 2 > spec["front_r"]
+        return top - (spec.get("front_len", 0.0) if narrow else 0.0)
+    pcd = (spec.get("housing_rear") or (spec["housing_pcd"],))[0]
+    narrow = spec.get("rear_r", 0.0) and pcd / 2 > spec["rear_r"]
+    return -spec["length"] + (spec.get("rear_len", 0.0) if narrow else 0.0)
+
+
+def ak70_10(lead: bool = True) -> Compound:
+    """CubeMars AK70-10 in its joint frame (AK70_10 holds its numbers)"""
+    return qdd_actuator(AK70_10, lead)
+
+
+def ak80_9(lead: bool = True) -> Compound:
+    """CubeMars AK80-9 V3.0 in its joint frame (AK80_9)"""
+    return qdd_actuator(AK80_9, lead)
+
+
+def ak10_9(lead: bool = True) -> Compound:
+    """CubeMars AK10-9 V2.0 in its joint frame (AK10_9)"""
+    return qdd_actuator(AK10_9, lead)
+
+
+def go_m8010_6(lead: bool = True) -> Compound:
+    """Unitree GO-M8010-6 in its joint frame (GO_M8010_6)"""
+    return qdd_actuator(GO_M8010_6, lead)
+
+
+def rmd_x8(lead: bool = True) -> Compound:
+    """MyActuator RMD-X8 in its joint frame (RMD_X8)"""
+    return qdd_actuator(RMD_X8, lead)
+
+
+def rmd_x6(lead: bool = True) -> Compound:
+    """MyActuator RMD-X6 in its joint frame (RMD_X6)"""
+    return qdd_actuator(RMD_X6, lead)
+
+
+def gim8108_8(lead: bool = True) -> Compound:
+    """Steadywin GIM8108-8 in its joint frame (GIM8108_8)"""
+    return qdd_actuator(GIM8108_8, lead)
 
 def zip_tie(plane, around, width: float = 2.5, thickness: float = 1.0, head=(4.6, 5.6, 4.0), head_at=None) -> Part:
     """A nylon cable tie (2.5 x 100 class by default), drawn tight round a bundle, for wire management.

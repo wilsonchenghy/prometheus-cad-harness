@@ -740,6 +740,11 @@ def part_shapes(parts, ns, tmp, hide=(), only=(), ghost=(), lit=(), lit_radiance
                     expanded[name] = [(so.moved(shape.location), col, mat) for so, col, mat in g]
             except Exception:
                 pass
+        elif name not in expanded:                      # a drawn bought part whose solids carry their own colours
+            kids = [k for k in getattr(shape, "children", ()) if getattr(k, "color", None) is not None]   # (a QDD
+            if kids:                                    #  actuator: black housing, silver flange), as a board's model
+                expanded[name] = [(k.moved(shape.location), [int(round(255 * v)) for v in tuple(k.color)[:3]], "")
+                                  for k in kids]
     pose = ns.get("RENDER_POSE")
     pose = None if callable(pose) else pose               # (a function: --numeric's per-frame posing, see _Posed)
     # RENDER_POSE as a Location for everything (a cube on its corner): the

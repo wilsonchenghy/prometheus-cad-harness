@@ -53,6 +53,8 @@ Open the gallery of examples: `python -m cad_bench.studio_view` (each card opens
 - [The design loop](occ_services/agent_instructions.md): the steps the agent follows, round by round
 - [Declarations](occ_services/ai_prompts_v2.py): everything a program can declare (joints, motion, loads, bolts,
   requirements)
+- [QDD actuators](docs/actuators.md): the off-the-shelf robot actuators in the catalogue (CubeMars AK, Unitree GO,
+  MyActuator RMD, Steadywin GIM), with their ratings and sources, to design a leg or an arm around
 - [SolidCraft](docs/solidcraft.md): build and check designs you can also open and edit in the SolidCraft CAD app
 - PCBs inside your designs: [prometheus-pcb-harness](https://github.com/wilsonchenghy/prometheus-pcb-harness)
 

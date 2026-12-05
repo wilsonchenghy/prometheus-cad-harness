@@ -313,6 +313,11 @@ MECHANISMS: for anything that moves (hinges, arms, lids, levers, sliders, grippe
   every tendon as a pcad.cable part along the same points, rebuilt per MOTION pose and listed in FLEX. A tendon over a
   knuckle wraps it (an arc about the joint axis): a straight segment cuts through the joint at large angles.
   pcad.gl30(part="stator"|"rotor") is the CubeMars GL30 gimbal BLDC (no driver; GL30 holds its ratings).
+  QDD actuators (BLDC + planetary + driver, for legs / arms: pick one FIRST and design the joint round it): pcad.QDD
+  by the maker's code (AK60-6, AK70-10, AK80-9, AK10-9, GO-M8010-6, RMD-X8, RMD-X6, GIM8108-8: 8..48 N m peak), each
+  a spec dict with stall_Nm (peak), rated_Nm, speed_dps, mass_g, v_rated; qdd_actuator(spec) draws it (output axis +Z,
+  flange face z = 0), qdd_holes(spec, "output"|"housing"|"rear") its bolt circles, qdd_mount_face(spec, face) the z a
+  bracket sits on (docs/actuators.md has the table with sources).
   An owner's STEP assembly: step_assembly.step_parts(path, group) gives its parts by name (cached as BREP per file);
   declare IMPORTED = [their part names]: findings only among those parts (their press fits, their own fasteners
   not in the STEP, meshes as exported) become imported_notes, not feedback; anything touching your parts stays;
