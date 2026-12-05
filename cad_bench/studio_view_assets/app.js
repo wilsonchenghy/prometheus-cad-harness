@@ -2249,6 +2249,9 @@ async function sendImageFeedback() {
 }
 // history
 const SRC = { start: 'first build', saved: 'file saved', params: 'slider change', restore: 'restore', rebuild: 'rebuild', llm: 'AI edit', agent_build: "Claude's edit" };
+// a version's code, or the SolidCraft design it was built from, is not what the files hold now (Restore / Undo have
+// something to put back; versions of a .sc design all share the program's hash, the design's tells them apart)
+function differs(v) { return v.hash !== state.hash || (!!v.design_hash && !!state.design_hash && v.design_hash !== state.design_hash); }
 function renderHistory() {
   const el = $('#p-hist'), vs = [...state.versions].reverse();
   $('#b-hist').textContent = vs.length;
@@ -2265,7 +2268,7 @@ function renderHistory() {
       ${v.parent != null && v.parent !== prevVersionOf(v.n) && v.parent !== v.n ? `<div class="vm" style="color:var(--info)">↳ from ${vname(v.parent)}</div>` : ''}
       <div class="vm">${esc(SRC[v.source] || v.source)} · ${ago(v.created)}${v.seconds?.geometry ? ` · geom ${fmt(v.seconds.geometry)} s` : ''}${v.seconds?.total ? ` · ${fmt(v.seconds.total)} s` : ''}</div></div>
       <div style="display:flex;flex-direction:column;gap:4px;align-items:flex-end"><span class="st ${cls}">${esc(stTxt)}</span>
-      <span style="display:flex;gap:4px">${v.n > 1 ? `<button class="btn sm diff" title="What changed in the code against the version before">Diff</button>` : ''}${v.status !== 'superseded' && v.status !== 'queued' && v.hash !== state.hash ? `<button class="btn sm restore" title="Write this version's code back to the program">Restore</button>` : ''}</span></div></div>
+      <span style="display:flex;gap:4px">${v.n > 1 ? `<button class="btn sm diff" title="What changed in the code against the version before">Diff</button>` : ''}${v.status !== 'superseded' && v.status !== 'queued' && differs(v) ? `<button class="btn sm restore" title="Write this version's code${v.design_hash ? ' and SolidCraft design' : ''} back">Restore</button>` : ''}</span></div></div>
       <div class="vdiff" data-n="${v.n}" style="display:none"></div>`;
   }).join('');
 }
@@ -2278,12 +2281,14 @@ $('#p-hist').onclick = async e => {
     const d = await api(`/api/diff?v=${n}`);
     if (d.diff == null) { toast('Diff: ' + esc(d.error || 'not available'), 'bad'); return; }
     box.innerHTML = `<div class="vm" style="margin:2px 2px 4px">${vname(d.a)} → ${vname(d.b)} · +${d.added} −${d.removed} lines</div><pre class="code diffc">${
-      esc(d.diff || '(the same code)').split('\n').map(l => l.startsWith('+') && !l.startsWith('+++') ? `<span class="da">${l}</span>` : l.startsWith('-') && !l.startsWith('---') ? `<span class="dr">${l}</span>` : l.startsWith('@@') ? `<span class="dh">${l}</span>` : l).join('\n')}</pre>`;
+      esc(d.diff || '(the same code)').split('\n').map(l => l.startsWith('+') && !l.startsWith('+++') ? `<span class="da">${l}</span>` : l.startsWith('-') && !l.startsWith('---') ? `<span class="dr">${l}</span>` : l.startsWith('@@') ? `<span class="dh">${l}</span>` : l).join('\n')}</pre>` +
+      (d.design_diff ? `<div class="vm" style="margin:6px 2px 4px">In the SolidCraft design</div><pre class="code diffc">${esc(d.design_diff)}</pre>` : '');
     box.style.display = ''; return;
   }
   if (e.target.closest('.restore')) {
-    if (!confirm(`Write ${vname(n)}'s code back to ${state.program_name} and rebuild it?`)) return;
-    const r = await api('/api/restore', { v: n }); if (r.ok) toast(`Restoring ${vname(n)} as ${vname(r.v)}`, 'ok'); else toast(esc(r.error), 'bad');
+    const v = state.versions.find(x => x.n === n);
+    if (!confirm(`Write ${vname(n)}'s code back to ${state.program_name}${v?.design_hash ? ' (and its SolidCraft design as it was)' : ''} and rebuild it?`)) return;
+    const r = await api('/api/restore', { v: n }); if (r.ok) toast(`Restoring ${vname(n)} as ${vname(r.v)}${r.designs?.length ? ` (${esc(r.designs.join(', '))} put back)` : ''}`, 'ok'); else toast(esc(r.error), 'bad');
     follow = true; return;
   }
   await viewVersion(n, n !== state.current);
@@ -2548,12 +2553,12 @@ function connect(since) {
 
 // ------------------------------------------------------------------------------------------------ top bar actions, keys
 $('#btn-undo-ver').onclick = async () => {
-  // the newest earlier version whose code differs from the program as it is now
-  const cur = state.versions.find(v => v.hash === state.hash && v.status === 'done') || state.versions.at(-1);
-  const prev = [...state.versions].reverse().find(v => v.n < (cur?.n ?? 1e9) && v.hash !== state.hash && ['done', 'interrupted'].includes(v.status));
-  if (!prev) { toast('Nothing to undo: no earlier version with other code.'); return; }
+  // the newest earlier version whose code, or SolidCraft design, differs from the files as they are now
+  const cur = state.versions.find(v => !differs(v) && v.status === 'done') || state.versions.at(-1);
+  const prev = [...state.versions].reverse().find(v => v.n < (cur?.n ?? 1e9) && differs(v) && ['done', 'interrupted'].includes(v.status));
+  if (!prev) { toast('Nothing to undo: no earlier version with other code or design.'); return; }
   const r = await api('/api/restore', { v: prev.n });
-  if (r.ok) { follow = true; toast(`Undo: ${vname(prev.n)}'s code is back in ${esc(state.program_name)}, building as ${vname(r.v)}.`, 'ok'); } else toast(esc(r.error), 'bad');
+  if (r.ok) { follow = true; toast(`Undo: ${vname(prev.n)}'s ${r.designs?.length ? `design (${esc(r.designs.join(', '))}) and code are` : 'code is'} back, building as ${vname(r.v)}.`, 'ok'); } else toast(esc(r.error), 'bad');
 };
 $('#btn-build').onclick = async () => { follow = true; const r = await api('/api/build', {}); if (!r.ok) toast(esc(r.error), 'bad'); };
 $$('#tier button').forEach(b => b.onclick = async () => { const r = await api('/api/tier', { tier: b.dataset.t }); if (r.ok) { state.tier = r.tier; $$('#tier button').forEach(x => x.classList.toggle('on', x.dataset.t === r.tier)); toast(`Next builds: ${r.tier} tier. <a href="#" id="rb-now">Rebuild now</a>`); $('#rb-now') && ($('#rb-now').onclick = e => { e.preventDefault(); $('#btn-build').click(); }); } });

@@ -45,6 +45,25 @@
 - The build guard counts the job's CPU seconds, not the wall clock (a busy machine slows a round, it does not make it
   a runaway), and grows with the design's parts and poses (a 190-part quadruped gets 2.4x): big full tiers on a busy
   4-core machine are no longer killed while they work.
+- SolidCraft designs in the viewer: every version keeps the design it was built from (one copy per content,
+  hard-linked); Restore / Undo put the design back, Diff says what changed in it in words, `studio_view wait` keys
+  on the design as well as the program (no stale verdict right after a save).
+- SolidCraft speed: a design whose geometry cache another SolidCraft version wrote is saved again once through the
+  CLI in use and every later open takes that copy (the robot dog: 24 s -> 0.4 s per open, in every worker); bodies
+  are cached by the content of their STEP export, so a save reloads only the bodies it changed.
+- A bought part's placement check is keyed by its own export and probe, not the design's bytes: a save that left
+  it alone does not check it again (robot dog: program 16 s -> 8 s after a save).
+- The viewer starts a version's checks with its geometry, not after it (they read only the program), and its checks
+  write no whole-model GLB / STL (it shows each part's own GLB; the robot dog's round 65 -> 39 s).
+- The gallery's SolidCraft cycloidal and robot dog are saved again by their build scripts, so they carry their exact
+  bought parts inside the .sc (the same parameters, features and bodies): on a fresh clone the cycloidal's bearings
+  were SolidCraft's faceted export (checks 799 s, a worker out of memory) and both designs had findings their plain
+  Prometheus versions do not. Both are clean now.
+- GEAR_PAIRS meshes each part whole first, as before, and clips it to its partner only when that fails (the gripper's
+  jaw): clipping every pair first made the cycloidal's motion check 19 -> 105 s and read a disc clipped round an
+  output pin as overlapping it by 26 mm3.
+- Save -> verdict on the gallery's SolidCraft designs: bottle 7 s, phone stand 8 s, cycloidal 38 s (was 152-297 s),
+  robot dog 46 s (was 74 s).
 
 ## 0.1.0
 

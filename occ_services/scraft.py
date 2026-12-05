@@ -100,12 +100,44 @@ def _key(design: Path, params: dict, extra: str = "") -> str:
     return h.hexdigest()[:24]
 
 
+WARM = os.environ.get("SCRAFT_WARM", "1") != "0"
+WARM_AFTER_S = float(os.environ.get("SCRAFT_WARM_AFTER_S", "2"))
+
+
+def _warm_file(design: Path) -> Optional[Path]:
+    """where the warm copy of this design (these bytes, this CLI) lives, or None for a design that has none"""
+    if not WARM or design.suffix != ".sc" or not design.is_file():
+        return None
+    try:
+        if design.is_relative_to(CACHE / "warm"):      # (already one)
+            return None
+    except (AttributeError, ValueError):
+        pass
+    h = hashlib.sha256()
+    with open(design, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return CACHE / "warm" / f"{h.hexdigest()[:20]}-{hashlib.sha1(version().encode()).hexdigest()[:8]}.sc"
+
+
+def warm(design) -> Path:
+    """The design to open: a warm copy of it where one exists. A .sc carries SolidCraft's computed geometry; written
+    by another SolidCraft version that cache is stale and every open recomputes the whole design (the gallery's
+    robot dog: 24 s, in every process that opens it: the viewer's worker, each MOTION pose's worker, the drawings,
+    the agent's own edit). The first slow open saves the design again through the CLI in use (its cache fresh:
+    0.4 s to open) under the cache, keyed by the design's bytes and the CLI, and every later open takes that copy.
+    The document is the same (a save changes nothing but the cache): its bodies export byte for byte alike."""
+    design = Path(design).resolve()
+    w = _warm_file(design)
+    return w if w is not None and w.exists() else design
+
+
 def evaluate(design, **params) -> dict:
     """``solidcraft-cli eval``: the design's bodies measured (volume, area, centre of mass, bounding box ...), with
     the parameters set. A command script (.json) is run first."""
     design = Path(design).resolve()
     with tempfile.TemporaryDirectory(prefix="scraft_") as td:
-        args = ["eval", str(design), "--json-out", f"{td}/m.json", "--quiet"]
+        args = ["eval", str(warm(design)), "--json-out", f"{td}/m.json", "--quiet"]
         if params:
             Path(td, "p.json").write_text(json.dumps({k: _expr(v) for k, v in params.items()}))
             args += ["--params-file", f"{td}/p.json"]
@@ -138,7 +170,7 @@ def export_bodies(design, out_dir, params: Optional[dict] = None, names: Optiona
         cmds.append({"command": "file.export", "params": {"path": str(f), "format": "step", "bodies": [n]}})
     script = out_dir / "export.json"
     script.write_text(json.dumps({"commands": cmds}))
-    args = ["run", str(script), "--in", str(design), "--quiet"]
+    args = ["run", str(script), "--in", str(warm(design)), "--quiet"]
     if params:
         pf = out_dir / "params.json"
         pf.write_text(json.dumps({k: _expr(v) for k, v in params.items()}))
@@ -228,11 +260,22 @@ def _check_body(design, params, d: Path, name: str, shape, want):
     OCCT's own STEP as from SolidCraft's, while SolidCraft reads and measures it right): then the body is loaded
     from SolidCraft's own tessellation instead (a faceted solid, its volume within the
     chord of the true one), and the swap is recorded in ``WARNINGS``. A body neither way agrees on raises."""
-    if not want:
-        try:
-            sound = shape.is_valid
+    try:
+        sound = shape.is_valid
+    except Exception:
+        sound = False
+    if not sound:                                  # a posed body's STEP (its coordinates moved, B-splines and all)
+        try:                                       # can read back a hair out of tolerance: OCCT's ShapeFix mends it
+            from OCP.ShapeFix import ShapeFix_Shape     # (the desk arm's posed forearm, Dec 5: "B-Rep invalid" while
+            from build123d import Solid                 #  the same body at the zero pose read clean); kept only when
+            sf = ShapeFix_Shape(shape.wrapped)          #  sound and the same volume
+            sf.Perform()
+            fixed = Solid(sf.Shape())
+            if fixed.is_valid and abs(fixed.volume - shape.volume) <= 1e-6 * max(1.0, abs(shape.volume)):
+                shape, sound = fixed, True
         except Exception:
-            sound = False
+            pass
+    if not want:
         if sound:
             return shape
         try:                                       # (session exports carry no volumes: all bodies measured once)
@@ -257,7 +300,7 @@ def _check_body(design, params, d: Path, name: str, shape, want):
         script = d / "fallback.json"
         script.write_text(json.dumps({"commands": [{"command": "file.export", "params": {
             "path": str(stl), "format": "stl", "bodies": [name], "chord": MESH_CHORD}}]}))
-        args = ["run", str(script), "--in", str(design), "--quiet"]
+        args = ["run", str(script), "--in", str(warm(design)), "--quiet"]
         if params:
             pf = d / "params.json"
             pf.write_text(json.dumps({k: _expr(v) for k, v in params.items()}))
@@ -501,16 +544,17 @@ def _load_body(design: Path, params: dict, d: Path, name: str, f: str, want):
 
 
 _BY_HASH: dict = {}                                # STEP content hash -> (vertices, the checked shape), this process
+BODIES = CACHE / "bodies"                          # the same across processes and designs, by content
 
 
 def _body_files(h: str):
     """where a body of this content is kept once merged and checked: <cache>/bodies/<hash>.brep (+ .pts.npy), one
     copy for every version of every design it appears in"""
-    d = _mk(CACHE / "bodies")
+    d = _mk(BODIES)
     return d / f"{h}.brep", d / f"{h}.pts.npy"
 
 
-STATS = {"rigid": 0, "loaded": 0, "same": 0, "brep": 0}
+STATS = {"rigid": 0, "loaded": 0, "same": 0, "brep": 0, "warmed": 0, "hash": 0}
 RIGID = os.environ.get("SCRAFT_RIGID", "1") != "0"
 
 
@@ -567,11 +611,13 @@ def parts(design, prefix: str = "", only: Optional[list] = None, rename: Optiona
     out, groups = {}, {}
     vols = json.loads((d / "volumes.json").read_text()) if (d / "volumes.json").exists() else {}
     probes = {n.split("#", 1)[0]: f for n, f in names.items() if n.endswith("#probe")}
-    exact = {}
+    exact, src_id = {}, {}
     for base, f in probes.items():                     # a bought part: the exact stored shape, placed by its probe
         if only is not None and base not in only:
             continue
         M = probe_transform(_load_step(d / f, unify=False))
+        L0 = (part_meta(design).get(base) or {}).get("location")
+        src_id[base] = f"{f}:{_data_hash(d / f)}:{L0}"   # (what its placement check is keyed by, with its export)
         src = stored_shape(design, base) if M is not None else None
         if src is not None and sidecar_file(design, f"{base}.brep") is None:
             # read back from the Import's STEP inside the design, with no BREP kept beside it (a fresh clone: the
@@ -609,9 +655,17 @@ def parts(design, prefix: str = "", only: Optional[list] = None, rename: Optiona
             continue
         groups.setdefault(base, []).append(_load_body(design, params, d, n, f, vols.get(n)))
     newly = []
+    vkeys = {}
     for base, ex in exact.items():                     # trust it only where it sits where SolidCraft has the body
         if base in verified:
             groups[base] = [ex]
+            continue
+        exports = [p for k, p in groups.get(base, []) if k == "export"]
+        vkeys[base] = hashlib.sha1((src_id.get(base, "") + "|" + "|".join(_data_hash(p) for p in exports))
+                                   .encode()).hexdigest()
+        if (CACHE / "verified" / vkeys[base]).exists():   # (the same probe, shape and export as in a version already
+            groups[base] = [ex]                           #  checked: a save that left this part alone, 34 STEP
+            newly.append(base)                            #  reads and boxes on the robot dog every save)
             continue
         loaded = [_load_step(p, unify=False) for k, p in groups.get(base, []) if k == "export"]
         from build123d import Compound as _C
@@ -632,6 +686,12 @@ def parts(design, prefix: str = "", only: Optional[list] = None, rename: Optiona
             groups[base] = [_check_body(design, params, d, base, there, None)]
     if newly:
         _verified(design, add=newly)
+        for base in newly:
+            if base in vkeys:
+                try:
+                    (_mk(CACHE / "verified") / vkeys[base]).touch()
+                except OSError:
+                    pass
     from build123d import Compound
     meta = part_meta(design)
     for base, shapes in groups.items():
@@ -1041,6 +1101,13 @@ def _bbox_close(a, b, tol=1e-3) -> bool:
                                           (bb.min.X, bb.min.Y, bb.min.Z, bb.max.X, bb.max.Y, bb.max.Z))) <= tol
 
 
+def _data_hash(path) -> str:
+    """a STEP file's content without its header (which carries the time it was written)"""
+    data = Path(path).read_bytes()
+    i = data.find(b"DATA;")
+    return hashlib.sha1(data[i:] if i >= 0 else data).hexdigest()
+
+
 def _verified(design: Path, add: Optional[list] = None) -> set:
     """bought parts whose probe placement was checked against SolidCraft's own export for this version of the
     design (its bytes): later poses place them by the probe without reading the export (one file per version)"""
@@ -1308,18 +1375,35 @@ class Session:
             args += ["--connect", connect]
         else:
             args += ["--headless"]
+        to_warm = None
         if design is not None:
-            args += ["--in", str(Path(design).resolve())]
+            design = Path(design).resolve()
+            opened = warm(design) if not connect else design
+            if opened == design and not connect:   # (no warm copy yet: a slow open writes one, see warm())
+                to_warm = _warm_file(design)
+            args += ["--in", str(opened)]
         for a in (allow or []):
             args += ["--allow-path", str(Path(a).resolve())]
         if not allow:
             args += ["--allow-any-path"]           # the harness's own folders (outputs, caches) are chosen by code
+        self.timeout = timeout
+        t0 = time.time()
         self.p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                   text=True, bufsize=1)
         threading.Thread(target=self._drain, daemon=True).start()
         self._rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
                                  "clientInfo": {"name": "prometheus-harness", "version": "1"}})
         self._notify({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        self.opened_in = round(time.time() - t0, 2)
+        if to_warm is not None and self.opened_in > WARM_AFTER_S and not to_warm.exists():
+            try:                                   # (atomic: MOTION's workers open the same design at once)
+                _mk(to_warm.parent)
+                tmp = to_warm.with_name(f".{to_warm.name}.{os.getpid()}")
+                self.save(tmp)
+                tmp.replace(to_warm)
+                STATS["warmed"] += 1
+            except Exception:
+                pass
 
     def _drain(self):
         for line in self.p.stderr:

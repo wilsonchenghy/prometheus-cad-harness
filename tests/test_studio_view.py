@@ -230,10 +230,13 @@ def test_publish_agent_build_round(tmp_path):
     st = sv.Store(str(out), str(prog))
     st.save_feedback(_bundle_body())
     sv.next_feedback(str(out))                          # the agent took fb_0001 before its round
+    design = tmp_path / "d.sc"                           # (a round that read a SolidCraft design: kept as it was)
+    design.write_bytes(b"sc bytes")
     summ = {"ok": True, "tier": "quick", "feedback": ["Interference: 'base' hits 'peg'"], "parts": [{"name": "base"}, {"name": "peg"}],
-            "purchased": ["peg"]}
+            "purchased": ["peg"], "solidcraft": [{"design": "d.sc", "file": "solidcraft/d.sc", "source": str(design)}]}
     n = sv.publish(str(out), str(prog), summ, colors={"base": (10, 20, 30)})
     info = st.version_info(n)
+    assert info["designs"] == {"d.sc": str(design)} and st.design_snapshots(n)[str(design)].read_bytes() == b"sc bytes"
     parts = {p["name"]: p for p in info["geom"]["parts"]}
     assert parts["base"]["glb"] == "base.glb" and parts["base"]["color"] == "#0a141e" and parts["peg"]["glb"] is None
     assert info["summary"]["feedback"] and info["images"] == [f"versions/v{n:04d}/render.png"]
@@ -754,3 +757,82 @@ def test_finishes_keep_good_options_and_drop_unknown_parts():
                                                                        "parts": {"nose": {"color": "#d32f2f"}}}]}},
                       {"tube", "nose"})[0]["options"][0]
     assert two["pattern"][0]["kind"] == "checker" and two["parts"]["nose"]["color"] == "#d32f2f"
+
+
+def _design_json(**params):
+    """a SolidCraft design as scraft.document reads one (a design JSON file stands for a .sc container)"""
+    return json.dumps({"document": {"params": [{"name": k, "expr": v} for k, v in params.items()],
+                                    "features": [{"id": "f1", "name": "base", "type": "extrude"}]}}).encode()
+
+
+def test_versions_of_a_solidcraft_design_restore_diff_and_wait_by_the_design(tmp_path):
+    """Versions built from a .sc design share the program's hash: each keeps the design as it was (its snapshot and
+    design_hash), Restore puts the design back where the program reads it (one build), Diff says what changed in it
+    in words, and ``wait`` does not return the verdict of a version built from an earlier design."""
+    pytest.importorskip("build123d")
+    prog = tmp_path / "p.py"
+    prog.write_text(PROG)
+    design = tmp_path / "stand.sc"
+    design.write_bytes(_design_json(BASE_T="12 mm"))
+    srv, url, v = sv.serve(str(prog), str(tmp_path / "out"), port=0, open_browser=False, block=False,
+                           watch=True, checks=False, renders=False, build_first=True)
+    try:
+        st = v.store
+        assert _wait_event(st, "build_done", 1)["status"] == "done"
+        h1 = st.snapshot_designs(1, sv.read_designs([design]))     # (as the build does from the program's deps)
+        assert h1 and st.meta(1)["designs"] == {"stand.sc": str(design)} and st.design_snapshots(1)[str(design)].exists()
+        # the design saved thicker: the verdict of v1 is not the verdict of this design
+        design.write_bytes(_design_json(BASE_T="14 mm"))
+        w = sv.wait_verdict(str(st.out), timeout=1.5)
+        assert not w["ok"] and "no finished build" in w["error"]
+        n2 = v.builder.request(PROG, "saved", "stand.sc (SolidCraft): parameter BASE_T: 12 mm -> 14 mm", force=True,
+                               designs=v._designs_now())
+        assert _wait_event(st, "build_done", n2)["status"] == "done"
+        assert st.meta(n2)["design_hash"] != h1 and sv.wait_verdict(str(st.out), timeout=5)["version"] == n2
+        s = json.loads(_get(url + "api/state")[1])
+        assert s["design_hash"] == st.meta(n2)["design_hash"] and s["hash"] == st.meta(1)["hash"]
+        vs = {x["n"]: x for x in s["versions"]}
+        assert vs[1]["design_hash"] == h1 and vs[n2]["design_hash"] == s["design_hash"]
+        # Diff: the code is the same, the design is not
+        d = json.loads(_get(url + f"api/diff?v={n2}")[1])
+        assert d["added"] == 0 and "parameter BASE_T: 12 mm -> 14 mm" in d["design_diff"]
+        # Restore v1: the design file is put back as it was, and the build is one version with that design
+        token = _get(url)[1].decode().split('name="studio-token" content="')[1].split('"')[0]
+        code, r = _post(url + "api/restore", {"v": 1}, token)
+        assert code == 200 and r["designs"] == ["stand.sc"] and design.read_bytes() == _design_json(BASE_T="12 mm")
+        assert _wait_event(st, "build_done", r["v"])["status"] == "done"
+        assert st.meta(r["v"])["design_hash"] == h1 and "as it was" in st.meta(r["v"])["label"]
+        time.sleep(1.0)                                  # (the watcher: no second build for the restore's write)
+        assert st.version_numbers()[-1] == r["v"]
+        assert sv.wait_verdict(str(st.out), timeout=5)["version"] == r["v"]
+    finally:
+        v.close()
+        srv.shutdown()
+
+
+def test_design_snapshots_are_stored_once_and_dropped_with_their_versions(tmp_path):
+    """a design saved as bytes once is one blob (out/designs), hard-linked into every version built from it; a blob
+    no version links any more goes with tidy"""
+    st = sv.Store(str(tmp_path / "out"), None)
+    design = tmp_path / "d.sc"
+    design.write_bytes(_design_json(T="1 mm"))
+    n1, n2 = st.new_version("x = 1", "test"), st.new_version("x = 2", "test")
+    h1 = st.snapshot_designs(n1, sv.read_designs([design]))
+    assert st.snapshot_designs(n2, sv.read_designs([design])) == h1
+    design.write_bytes(_design_json(T="2 mm"))
+    n3 = st.new_version("x = 1", "test")
+    assert st.snapshot_designs(n3, sv.read_designs([design])) != h1
+    blobs = sorted((st.out / "designs").glob("*"))
+    assert len(blobs) == 2 and all(b.name.endswith("-d.sc") for b in blobs)
+    s1, s2 = st.design_snapshots(n1)[str(design)], st.design_snapshots(n2)[str(design)]
+    assert s1.read_bytes() == s2.read_bytes() == _design_json(T="1 mm")
+    linked = s1.stat().st_ino == s2.stat().st_ino        # (hard links where the file system has them)
+    assert sv._du(st.out) < 3 * len(_design_json(T="1 mm")) + 4000 if linked else True
+    import shutil
+    shutil.rmtree(st.vdir(n1))
+    shutil.rmtree(st.vdir(n2))
+    freed = sv._drop_unlinked_designs(st.out)
+    left = sorted((st.out / "designs").glob("*"))
+    if linked:
+        assert freed > 0 and len(left) == 1 and left[0].read_bytes() == _design_json(T="2 mm")
+    assert st.design_snapshots(n3)[str(design)].read_bytes() == _design_json(T="2 mm")

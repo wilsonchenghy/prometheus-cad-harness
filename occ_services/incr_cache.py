@@ -172,7 +172,12 @@ def keep_compounds_whole() -> None:
             kept = []
             for c in children:
                 if getattr(c, "parent", None) is not None:
-                    c2 = _copy.copy(c)
+                    # (not copy.copy: build123d's __copy__ deep-copies the child WITH its parent, so every child of
+                    #  a board's model copied the whole model: the Pi 5's ~2700 solids, minutes and gigabytes. Its
+                    #  own subtree only, the geometry shared as __copy__ shares it)
+                    c2 = _copy.deepcopy(c, {id(c.parent): None})
+                    if c.wrapped is not None and c2.wrapped is not None:
+                        c2.wrapped.TShape(c.wrapped.TShape())
                     try:
                         c2.parent = None
                     except Exception:                          # noqa: BLE001

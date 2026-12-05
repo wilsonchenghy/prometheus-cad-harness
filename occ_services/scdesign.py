@@ -695,15 +695,27 @@ class Design(Library):
             new = [name]
         return new
 
-    def shape(self, name: str, shape, probe: bool = True) -> str:
+    def shape(self, name: str, shape, probe: bool = True, edge_break: float = 0.0) -> str:
         """A build123d shape as a body (through STEP): for bought parts drawn by pcad (screws, nuts, bearings, servos).
         A shape of several solids becomes bodies ``name#0``, ``name#1`` ... (one part again in ``scraft.parts``).
 
         ``probe``: also a tiny asymmetric tetrahedron ``name#probe`` that every move of ``name`` carries
         (``move`` moves a name's ``#`` companions with it). ``scraft.parts`` reads the part's rigid placement off it and
         places the exact shape stored in the design (the Import feature's STEP), not SolidCraft's re-export of it:
-        exact, and immune to SolidCraft's STEP writer (which gives OCCT an unsound ball bearing)."""
+        exact, and immune to SolidCraft's STEP writer (which gives OCCT an unsound ball bearing).
+
+        ``edge_break`` > 0: a library piece that will be joined into a designed part (an STS3215 fork or holder, a hub)
+        comes in with its outside edges already broken by ``pcad.edge_break`` (OCCT, cached): SolidCraft's fillet
+        refuses many of those edges once the piece is part of a body (faces narrowing to a point, contact lines
+        leaving a face), so the body's own ``edge_break`` left them sharp where plain Prometheus rounds them. Break the
+        body's edges afterwards as usual: only the seams and the native features' edges are left for SolidCraft."""
         from build123d import export_step, Compound, Solid
+        if edge_break and edge_break > 0:
+            try:
+                from pcad import edge_break as _eb
+            except ImportError:
+                from .pcad import edge_break as _eb
+            shape = _eb(shape, float(edge_break))
         name = name or self.tmp("lib")
         twin = self._same_as_inserted(shape)
         if twin is not None:                          # the same geometry again (a screw, a nut, a prop turned):
@@ -1299,13 +1311,20 @@ class Design(Library):
         #   say so (SMLib tries hard), and a body it will not round at all ran 82 s of refusals (Dec 5): past the
         #   budget the rest is left sharp and noted
 
-        def attempt(es, r):
+        err = [None]
+
+        def attempt(es, r, chain=True):
             if time.time() - t0 > budget_s:
                 return False
             try:
-                do(body, [p for e in es for p in e.get("picks") or [e["mid"]]], r)
+                pts = [p for e in es for p in e.get("picks") or [e["mid"]]]
+                if chamfer or chain:
+                    do(body, pts, r)
+                else:                              # (SolidCraft refuses a tangent chain that runs into a wall, a
+                    do(body, pts, r, tangent_chain=False)   # beam's rim ending on a fork's arm: the edge alone rounds)
                 return True
-            except scraft.SolidCraftError:
+            except scraft.SolidCraftError as e:
+                err[0] = str(e)
                 return False
 
         if attempt(rows, size):
@@ -1394,7 +1413,7 @@ class Design(Library):
                         occt = o is not None and o.is_valid
                     except Exception:
                         occt = False
-                    if occt and attempt([e], r):
+                    if occt and (attempt([e], r) or (not chamfer and attempt([e], r, chain=False))):
                         applied += 1
                         progress = True
                         break                      # the body changed: pick again from it

@@ -1658,9 +1658,14 @@ def _gear_manifold(shape, other):
     tolerance (still well under the flank gaps) before giving up. The overlap and the closest gap are the same:
     both lie inside the other part's box. (Dec 5: a gripper jaw with its rack printed on came out non-manifold at
     5 um from a cove 40 mm away from the pinion, and the pair was reported as not meshing.)"""
-    clipped = _clip_to(shape, other, 2.0)
-    for s in ([clipped] if clipped is not None else []) + [shape]:
-        for tol in (GEAR_TOL, 2 * GEAR_TOL, 4 * GEAR_TOL):
+    m = _manifold(shape, tol=GEAR_TOL)                 # the whole part first, as it always was: its mesh is cached
+    if m is not None:                                  # and reused at every pose (a moved part is placed, not meshed
+        return m                                       # again), where a clipped piece is a new boolean at every pose
+    clipped = _clip_to(shape, other, 2.0)              # (the SolidCraft cycloidal: motion 19 s -> 105 s when every
+    for s in ([clipped] if clipped is not None else []) + [shape]:     # pair was clipped first, and a disc clipped
+        for tol in (GEAR_TOL, 2 * GEAR_TOL, 4 * GEAR_TOL):             # round an output pin read as overlapping it
+            if s is shape and tol == GEAR_TOL:                         # by 26 mm3 at INPUT_ANGLE = 50)
+                continue
             m = _manifold(s, tol=tol)
             if m is not None:
                 return m

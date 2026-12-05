@@ -104,7 +104,29 @@ def _pid_alive(pid) -> bool:
 def _du(path: Path) -> int:
     if path.is_file():
         return path.stat().st_size
-    return sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
+    seen, total = set(), 0
+    for f in path.rglob("*"):                           # (a design snapshot hard-linked into versions counts once)
+        if f.is_file():
+            st = f.stat()
+            if st.st_ino not in seen:
+                seen.add(st.st_ino)
+                total += st.st_size
+    return total
+
+
+def _drop_unlinked_designs(out: Path) -> int:
+    """out/designs: the SolidCraft design snapshots no version links any more (their versions were removed). The
+    bytes freed."""
+    freed = 0
+    for f in (out / "designs").glob("*") if (out / "designs").is_dir() else []:
+        try:
+            st = f.stat()
+            if f.is_file() and st.st_nlink <= 1 and not f.name.startswith("."):
+                f.unlink()
+                freed += st.st_size
+        except OSError:
+            pass
+    return freed
 
 
 def _shed(vdir: Path) -> int:
@@ -165,6 +187,7 @@ def tidy(cap_mb: Optional[float] = None, days: Optional[float] = None, keep: Opt
                     shutil.rmtree(v, ignore_errors=True)
                 else:
                     items.append((v.stat().st_mtime, v))
+        freed += _drop_unlinked_designs(out)
         size = _du(out)
         total += size
         if live:
@@ -272,6 +295,53 @@ def make_assembly(st, n: int) -> dict:
 
 def code_hash(code: str) -> str:
     return hashlib.sha1(code.encode()).hexdigest()[:12]
+
+
+def design_hash(files: Dict[str, bytes]) -> Optional[str]:
+    """one hash of the SolidCraft designs a build reads ({path: bytes}), as code_hash is of its program: versions of
+    a .sc design share the program's hash, this is what tells them apart (Undo, Restore, Diff, ``wait``)"""
+    if not files:
+        return None
+    h = hashlib.sha1()
+    for p, b in sorted(files.items()):
+        h.update(str(p).encode() + b"\0" + b)
+    return h.hexdigest()[:12]
+
+
+def read_designs(paths) -> Dict[str, bytes]:
+    """{path: bytes} of the design files that exist"""
+    out = {}
+    for p in paths:
+        try:
+            out[str(p)] = Path(p).read_bytes()
+        except OSError:
+            pass
+    return out
+
+
+def _design_diff(st: "Store", a: int, b: int) -> Optional[str]:
+    """what changed in the SolidCraft designs from version a to version b (scraft.describe_diff: parameters, timeline
+    features), None when b has no design or nothing in them changed"""
+    sa, sb = (st.design_snapshots(a) if a else {}), st.design_snapshots(b)
+    if not sb:
+        return None
+    lines = []
+    for p, fb in sorted(sb.items()):
+        fa = sa.get(p)
+        if fa is None:
+            lines.append(f"{Path(p).name}: the SolidCraft design (no earlier version of it)")
+            continue
+        if fa.read_bytes() == fb.read_bytes():
+            continue
+        try:
+            if str(BACKEND / "occ_services") not in sys.path:
+                sys.path.insert(0, str(BACKEND / "occ_services"))
+            import scraft
+            txt = scraft.describe_diff(scraft.diff(fa, fb, measure=False))
+        except Exception as e:
+            txt = f"changed ({type(e).__name__}: {e})"
+        lines.append(f"{Path(p).name}:\n  " + "\n  ".join(txt.splitlines()))
+    return "\n".join(lines) or None
 
 
 def _atomic_write(path: Path, text: str) -> None:
@@ -402,6 +472,41 @@ class Store:
             _atomic_write(self.vdir(n) / "meta.json", json.dumps(m, indent=1, default=str))
             return m
 
+    # -- the SolidCraft designs a version was built from --
+    def snapshot_designs(self, n: int, files: Dict[str, bytes]) -> Optional[str]:
+        """the .sc designs the version's parts came from, as they were: versions/vNNNN/solidcraft/<name>.sc, with
+        meta ``designs`` {name: path} and ``design_hash``. What Restore puts back, Diff reads and ``wait`` keys on."""
+        if not files:
+            return None
+        d = self.vdir(n) / "solidcraft"
+        d.mkdir(parents=True, exist_ok=True)
+        blobs = self.out / "designs"                    # (one copy per distinct content, hard-linked into each version:
+        blobs.mkdir(parents=True, exist_ok=True)        #  a 15 MB design saved once costs 15 MB once, not per build)
+        names: Dict[str, str] = {}
+        for p, b in sorted(files.items()):
+            name = Path(p).name
+            if name in names:                           # (two designs of one name, in different folders)
+                name = f"{Path(p).parent.name}__{name}"
+            blob = blobs / f"{hashlib.sha1(b).hexdigest()[:16]}-{name}"
+            if not blob.exists():
+                tmp = blob.with_name(blob.name + f".tmp{os.getpid()}")
+                tmp.write_bytes(b)
+                tmp.replace(blob)
+            (d / name).unlink(missing_ok=True)
+            try:
+                os.link(blob, d / name)
+            except OSError:                             # (a file system without hard links: its own copy)
+                (d / name).write_bytes(b)
+            names[name] = str(p)
+        h = design_hash(files)
+        self.update_meta(n, designs=names, design_hash=h)
+        return h
+
+    def design_snapshots(self, n: int) -> Dict[str, Path]:
+        """{design path: its snapshot in version n}"""
+        d = self.vdir(n) / "solidcraft"
+        return {p: d / name for name, p in (self.meta(n).get("designs") or {}).items() if (d / name).exists()}
+
     def version_info(self, n: int) -> dict:
         d = self.vdir(n)
         m = self.meta(n)
@@ -444,7 +549,7 @@ class Store:
                     sm = _read_json(self.vdir(n) / "summary.json")
                     nf = len(sm.get("feedback") or []) if sm else None
                 out.append({k: m.get(k) for k in ("n", "created", "source", "label", "hash", "status", "stages",
-                                                   "error", "feedback", "seconds", "tier", "parent")}
+                                                   "error", "feedback", "seconds", "tier", "parent", "design_hash")}
                            | {"n_feedback": nf})
         return out
 
@@ -722,7 +827,10 @@ class Builder:
                     and not extra.get("force")):
                 return self.running["n"]
             extra.setdefault("parent", self.store.state.get("current"))   # (the version it was made from)
+            designs = extra.pop("designs", None)        # ({path: bytes}: the SolidCraft designs as they are now)
             n = self.store.new_version(code, source, label, **{k: v for k, v in extra.items() if k != "force"})
+            if designs:
+                self.store.snapshot_designs(n, designs)
             if self.pending:                              # (an unstarted request is replaced)
                 self.store.update_meta(self.pending["n"], status="superseded")
             self.pending = {"n": n, "code": code, "hash": h, "source": source,
@@ -779,7 +887,13 @@ class Builder:
         free = _disk_free_mb(d)
         if free is not None and free < float(os.getenv("STUDIO_VIEW_WARN_FREE_MB", "1000")):
             st.emit("say", text=f"Low disk: {free:.0f} MB free. Builds and checks may fail. {DISK_FULL_HELP}")
-        # 1. geometry
+        # 1. geometry, and the checks from the start: they read only the program, and run their own build of it,
+        #    so waiting for the geometry first added its whole time to every verdict (the robot dog: 12 of 62 s)
+        res: Dict[str, Any] = {}
+        early = None
+        if self.checks and not job.get("geometry_only") and os.getenv("STUDIO_VIEW_EARLY_CHECKS", "1") != "0":
+            early = threading.Thread(target=self._checks, args=(job, res), daemon=True)
+            early.start()
         self._stage(n, "geometry", "Building the model...")
         if self.geom is None:
             self.geom = GeomWorker()
@@ -833,6 +947,11 @@ class Builder:
             st.emit("build_done", v=n, status="superseded")
             return
         gs = round(time.time() - t0, 2)
+        if not rep.get("ok") and early is not None:     # (a program that does not build: its checks say nothing more)
+            job["checks_stop"] = True
+            for p in list(self.procs):
+                _kill_tree(p)
+            early.join(10)
         if not rep.get("ok"):
             st.update_meta(n, status="error", error=rep.get("error"), traceback=rep.get("traceback"),
                            seconds={"geometry": gs})
@@ -840,15 +959,17 @@ class Builder:
             return
         st.set_current(n)
         st.update_meta(n, stages={"geometry": {"end": _now(), "seconds": gs}}, seconds={"geometry": gs})
+        scs = [f for f in rep["manifest"].get("deps") or [] if f.endswith(".sc")]
+        if scs and not st.meta(n).get("designs"):        # (the first build of a SolidCraft design: as it is now)
+            st.snapshot_designs(n, read_designs(scs))
         st.emit("geometry", v=n, seconds=gs, parts=len(rep["manifest"]["parts"]), program_s=rep["manifest"]["seconds"].get("program"))
         if job.get("geometry_only"):                     # (an agent_build round's preview: its own run checks it and
             st.update_meta(n, status="checks")           #  publishes into this version when done)
             self._stage(n, "agent", "Claude's round: checking the design...")
             return
         # 2. checks and renders, in parallel
-        threads = []
-        res: Dict[str, Any] = {}
-        if self.checks:
+        threads = [early] if early is not None else []
+        if self.checks and early is None:
             threads.append(threading.Thread(target=self._checks, args=(job, res), daemon=True))
         if self.renders:
             threads.append(threading.Thread(target=self._renders, args=(job, res), daemon=True))
@@ -856,7 +977,8 @@ class Builder:
             self._stage(n, "checks" if self.checks else "renders",
                         "Checking the design..." if self.checks else "Rendering...")
         for t in threads:
-            t.start()
+            if t is not early:
+                t.start()
         for t in threads:
             t.join()
         if cancelled():
@@ -925,7 +1047,7 @@ class Builder:
         p.wait()
         if p in self.procs:
             self.procs.remove(p)
-        if job.get("cancelled"):
+        if job.get("cancelled") or job.get("checks_stop"):
             return
         res["checks_s"] = round(time.time() - t, 1)
         if not isinstance(summ, dict):
@@ -1085,7 +1207,9 @@ def checks_round(prog: str, out: str, full: bool = False) -> int:
         try:
             with contextlib.redirect_stdout(sys.stderr):
                 if hasattr(ab, "run_round"):
-                    summary, rc = ab.run_round(prog, out, render=False, quick=not full, job_extra={"events_path": str(evp)})
+                    summary, rc = ab.run_round(prog, out, render=False, quick=not full,
+                                               job_extra={"events_path": str(evp), "skip_model_glb": True,
+                                                          "export_stl": False})
                 else:
                     summary, rc = _round_with_events(ab, prog, out, not full, str(evp))
         finally:
@@ -1820,6 +1944,8 @@ class Viewer:
         self.streams = 0                                 # pages connected now (their event streams)
         self.last_active = time.time()                   # the last request, page or build (idle_s)
         self._mtime = None
+        self._dep_mtimes: Dict[str, Optional[float]] = {}   # (the watcher's: the helpers and designs the program reads)
+        self._wlock = threading.Lock()
         for k in self.store.version_numbers():          # (a viewer stopped mid-build left these unfinished)
             if self.store.meta(k).get("status") in ("queued", "geometry", "checks", "renders"):
                 self.store.update_meta(k, status="interrupted")
@@ -1895,25 +2021,65 @@ class Viewer:
                 except OSError:
                     pass
 
+    def _design_paths(self) -> List[str]:
+        """the SolidCraft designs the program reads: the watcher's, else the newest version's"""
+        scs = [f for f in self._dep_mtimes if f.endswith(".sc")]
+        if not scs:
+            for n in reversed(self.store.version_numbers()[-3:]):
+                ds = self.store.meta(n).get("designs")
+                if ds:
+                    return list(ds.values())
+        return scs
+
+    def _designs_now(self) -> Dict[str, bytes]:
+        """those designs as they are on disk: the next version's snapshot"""
+        return read_designs(self._design_paths())
+
+    def restore_designs(self, k: int) -> List[str]:
+        """version k's SolidCraft designs written back where the program reads them (where the file differs): the
+        paths put back. The watcher learns of the write here, so a restore is one build, not two."""
+        put = []
+        with self._wlock:
+            for p, snap in self.store.design_snapshots(k).items():
+                b = snap.read_bytes()
+                try:
+                    if Path(p).read_bytes() == b:
+                        continue
+                except OSError:
+                    pass
+                tmp = Path(p).with_name(Path(p).name + f".restore{os.getpid()}")
+                tmp.write_bytes(b)
+                tmp.replace(p)
+                if p in self._dep_mtimes:
+                    self._dep_mtimes[p] = Path(p).stat().st_mtime
+                snaps = getattr(self, "_sc_snaps", None)
+                if snaps is not None:
+                    snaps[p] = b
+                put.append(p)
+        return put
+
     def _watch(self):
         prog = Path(self.store.program)
-        deps, deps_from = {}, None
+        deps_from = None
         while not self.closed:
             time.sleep(0.3)
             latest = (self.store.version_numbers() or [None])[-1]
             key = (latest, latest is not None and (self.store.vdir(latest) / "geom.json").exists())
             if key != deps_from:                        # (a new version built: the helpers it imported, as they are now)
-                deps_from, deps = key, self._deps()
-                self._snap_sc(deps)
+                with self._wlock:
+                    deps_from, self._dep_mtimes = key, self._deps()
+                    self._snap_sc(self._dep_mtimes)
             changed = []
-            for f, m0 in deps.items():                  # (a helper module edited: the program rebuilt, same text)
-                try:
-                    m = Path(f).stat().st_mtime
-                except OSError:
-                    m = None
-                if m != m0:
-                    deps[f] = m
-                    changed.append(Path(f).name)
+            with self._wlock:
+                deps = self._dep_mtimes
+                for f, m0 in deps.items():              # (a helper module edited: the program rebuilt, same text)
+                    try:
+                        m = Path(f).stat().st_mtime
+                    except OSError:
+                        m = None
+                    if m != m0:
+                        deps[f] = m
+                        changed.append(Path(f).name)
             if changed:
                 time.sleep(0.15)
                 note = f"{', '.join(changed[:3])} changed"
@@ -1928,7 +2094,7 @@ class Viewer:
                 except Exception:
                     pass
                 try:
-                    self.builder.request(prog.read_text(), "saved", note, force=True)
+                    self.builder.request(prog.read_text(), "saved", note, force=True, designs=self._designs_now())
                 except OSError:
                     pass
                 continue
@@ -1945,7 +2111,7 @@ class Viewer:
             except OSError:
                 continue
             if code.strip() and code_hash(code) != self.builder.last_hash:
-                self.builder.request(code, "saved", "the program file changed")
+                self.builder.request(code, "saved", "the program file changed", designs=self._designs_now())
 
     def state(self) -> dict:
         st = self.store
@@ -1969,6 +2135,7 @@ class Viewer:
                          "terminal": self.chat.agent_listening(),
                          "available": bool(shutil.which("claude"))},
                 "watch": self.watch, "tier": "full" if self.builder.full else "quick", "hash": code_hash(code) if code else None,
+                "design_hash": design_hash(self._designs_now()),
                 "checks": self.builder.checks, "renders": self.builder.renders, "pid": os.getpid(),
                 "events_pos": st.events.stat().st_size if st.events.exists() else 0}
 
@@ -2066,9 +2233,11 @@ def make_handler(v: Viewer):
                     ta = fa.read_text().splitlines() if a_ and fa.is_file() else []
                     tb = fb.read_text().splitlines() if fb.is_file() else []
                     d = list(difflib.unified_diff(ta, tb, f"v{a_:04d}", f"v{b_:04d}", n=2, lineterm=""))
+                    dd = _design_diff(st, a_, b_)         # (a SolidCraft design: what changed in it, in words)
                     return self._json({"a": a_, "b": b_, "diff": "\n".join(d[:4000]),
                                        "added": sum(1 for x in d if x.startswith("+") and not x.startswith("+++")),
-                                       "removed": sum(1 for x in d if x.startswith("-") and not x.startswith("---"))})
+                                       "removed": sum(1 for x in d if x.startswith("-") and not x.startswith("---")),
+                                       **({"design_diff": dd} if dd else {})})
                 if path == "/api/code":
                     n = int((q.get("v") or ["0"])[0] or 0)
                     f = st.vdir(n) / "program.py" if n else Path(st.program or "")
@@ -2180,10 +2349,13 @@ def make_handler(v: Viewer):
                     k = int(body["v"])
                     code = (st.vdir(k) / "program.py").read_text()
                     prog = Path(st.program)
-                    num = v.builder.request(code, "restore", f"restored v{k:04d}", restored=k, parent=k)
+                    put = v.restore_designs(k)           # (a SolidCraft design as it was in that version, too)
+                    label = f"restored v{k:04d}" + (f" ({', '.join(Path(p).name for p in put)} as it was)" if put else "")
+                    num = v.builder.request(code, "restore", label, restored=k, parent=k, force=bool(put),
+                                            designs=v._designs_now())
                     prog.write_text(code)
                     v._mtime = prog.stat().st_mtime
-                    return self._json({"ok": True, "v": num})
+                    return self._json({"ok": True, "v": num, "designs": [Path(p).name for p in put]})
                 if path == "/api/feedback":
                     b = st.save_feedback(body)
                     if b["apply"] == "ai":
@@ -2479,6 +2651,9 @@ def publish(out: str, program: str, summary: dict, source: str = "agent_build", 
     else:
         st.update_meta(n, label="agent_build round" + (" (full tier)" if summary.get("tier") == "full" else ""))
     d = st.vdir(n)
+    srcs = [r.get("source") for r in (summary.get("solidcraft") or []) if r.get("source")]
+    if srcs and not st.meta(n).get("designs"):           # (the SolidCraft designs the round read, as they are)
+        st.snapshot_designs(n, read_designs(srcs))
     parts = []
     sys.path.insert(0, str(BACKEND / "occ_services"))
     from occ_services.occ_runner import _safe_name  # noqa: E402  (the runner's file names)
@@ -2555,6 +2730,8 @@ def wait_verdict(out: str, timeout: float = 540.0) -> dict:
             m = st.meta(n)
             if m.get("hash") != h:
                 continue
+            if m.get("designs") and m.get("design_hash") != design_hash(read_designs(m["designs"].values())):
+                break                                   # (a SolidCraft design saved since: its build is still to come)
             if m.get("status") in ("done", "error"):
                 info = st.version_info(n)
                 s = info.get("summary") or (
