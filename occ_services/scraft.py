@@ -526,10 +526,28 @@ def parts(design, prefix: str = "", only: Optional[list] = None, rename: Optiona
             continue
         M = probe_transform(_load_step(d / f, unify=False))
         src = stored_shape(design, base) if M is not None else None
+        if src is not None and sidecar_file(design, f"{base}.brep") is None:
+            # read back from the Import's STEP inside the design, with no BREP kept beside it (a fresh clone: the
+            # sidecar is a cache, not committed): trusted only when OCCT read it soundly. A pcad ball bearing comes
+            # back invalid (its balls trimmed into the races) and a few % too big: then the body is loaded as
+            # SolidCraft exports it, checked against SolidCraft's own volume and its tessellation when need be
+            # (_check_body), as every other body is (Dec 5: an invalid bearing stopped a pan-tilt head's checks)
+            want = sum(v for n, v in vols.items() if (n == base or n.startswith(base + "#")) and v)
+            try:
+                sound = src.is_valid and (not want or abs(src.volume - want) <= 1e-4 * max(1.0, want))
+            except Exception:
+                sound = False
+            if not sound:
+                WARNINGS.append({"body": base, "design": str(design), "probe": "its STEP reads back unsound: "
+                                 "SolidCraft's export used"})
+                src = None
         if src is not None:
             L0 = (part_meta(design).get(base) or {}).get("location")
-            own = sidecar(design) / f"{base}.own.brep"
-            exact[base] = _place(src, M) if not (L0 and own.exists()) else _place_own(own, M, L0)
+            own = sidecar_file(design, f"{base}.own.brep") if L0 else None
+            if L0 and own is None:                     # the own-frame shape, derived from the placed one and kept
+                own = sidecar(design) / f"{base}.own.brep"   # beside the design for the next run (a fresh clone)
+                _derive_own(src, L0, own)
+            exact[base] = _place(src, M) if not (L0 and own is not None and own.exists()) else _place_own(own, M, L0)
     verified = _verified(design)
     for n, f in names.items():
         if n.endswith("#probe"):
@@ -651,9 +669,9 @@ def off_library(design) -> dict:
 
 def part_meta(design) -> dict:
     """{part: {"label", "color"}} of the parts scdesign.shape() inserted (<design>.parts/meta.json)"""
-    f = sidecar(design) / "meta.json"
+    f = sidecar_file(design, "meta.json")
     try:
-        return json.loads(f.read_text()) if f.exists() else {}
+        return json.loads(f.read_text()) if f is not None else {}
     except Exception:
         return {}
 
@@ -712,6 +730,40 @@ def sidecar(design) -> Path:
     return p.with_name(p.name + ".parts")
 
 
+IN_DESIGN = "prometheus/parts"                     # the same files inside the .sc (scdesign.save): the design is whole
+
+
+def sidecar_file(design, name: str) -> Optional[Path]:
+    """<design>.parts/<name> when it is there, else that file taken out of the design's own archive (the sidecar is
+    a cache: a fresh clone has the .sc alone, and scdesign.save writes the exact parts and meta.json into it too),
+    else None"""
+    import zipfile
+    design = Path(design)
+    f = sidecar(design) / name
+    if f.exists():
+        return f
+    try:
+        if not zipfile.is_zipfile(design):
+            return None
+        with zipfile.ZipFile(design) as z:
+            entry = f"{IN_DESIGN}/{name}"
+            if entry not in z.namelist():
+                return None
+            data = z.read(entry)
+    except Exception:                              # noqa: BLE001
+        return None
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_name(f".{f.name}.{os.getpid()}")
+        tmp.write_bytes(data)
+        os.replace(tmp, f)
+        return f
+    except OSError:                                # (a read-only checkout: the bytes are still worth a temp file)
+        t = Path(tempfile.mkdtemp(prefix="scraft_side_")) / name
+        t.write_bytes(data)
+        return t
+
+
 def stored_shape(design: Path, name: str):
     """the exact shape a bought part was inserted as: <design>.parts/<name>.brep when scdesign kept one (a shape
     OCCT cannot read back from STEP), else its Import feature's STEP, kept inside the .sc"""
@@ -720,8 +772,8 @@ def stored_shape(design: Path, name: str):
     if key in _BLOBS:
         return _BLOBS[key]
     shape = None
-    brep = sidecar(design) / f"{name}.brep"
-    if brep.exists():
+    brep = sidecar_file(design, f"{name}.brep")
+    if brep is not None:
         from build123d import import_brep
         shape = import_brep(str(brep))
     elif zipfile.is_zipfile(design):
@@ -749,6 +801,30 @@ def _place(shape, M):
     moved = shape.moved(Location(tr))
     sol = moved.solids() if hasattr(moved, "solids") else [moved]
     return Solid(sol[0].wrapped) if len(sol) == 1 else Compound(children=[Solid(x.wrapped) for x in sol])
+
+
+def _derive_own(src, L0, own_brep) -> None:
+    """``src`` (the part as inserted: its placement L0 baked into the geometry) moved back by L0's inverse, baked,
+    written as <design>.parts/<name>.own.brep: what scdesign.shape kept beside the design, rebuilt when the sidecar
+    is missing (a fresh clone commits meta.json only), so a placed board keeps its Location for the board checks"""
+    try:
+        import numpy as np
+        from build123d import Compound, Solid, export_brep
+        from OCP.gp import gp_Trsf
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
+        A = np.eye(4)
+        A[:3, :] = np.array(L0, dtype=float)
+        t = gp_Trsf()
+        t.SetValues(*[float(A[i][j]) for i in range(3) for j in range(4)])
+        baked = BRepBuilderAPI_Transform(src.wrapped, t.Inverted(), True).Shape()
+        sol = Compound(baked).solids()
+        own = Solid(sol[0].wrapped) if len(sol) == 1 else Compound(children=[Solid(x.wrapped) for x in sol])
+        own_brep.parent.mkdir(parents=True, exist_ok=True)
+        tmp = own_brep.with_name(f".{own_brep.name}.{os.getpid()}")
+        export_brep(own, str(tmp))
+        os.replace(tmp, own_brep)
+    except Exception as e:                             # noqa: BLE001  (the placed shape is still used, unlocated)
+        WARNINGS.append({"body": own_brep.name, "probe": f"own-frame shape not derived: {e}"})
 
 
 def _place_own(own_brep, M, L0):
