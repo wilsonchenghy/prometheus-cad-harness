@@ -747,6 +747,60 @@ CATALOG: Dict[str, Dict] = {
         "heat_w": 1.0, "t_max_c": 85, "theta": {"bare": 25.0}, "mass_g": 4,
         "color": "#1a237e", "elec": {"kind": "connector", "cont_A": 2.0, "burst_A": 3.0},
     },
+    # ---- FPV quadcopter electronics: the 30.5 x 30.5 mm M3 stack boards and the 19 mm micro camera ---------------
+    "fc_f405_30x30": {
+        "title": "F405 flight controller, 30.5 x 30.5 mm M3 stack (SpeedyBee F405 V3 / Matek F405 class)",
+        "verified": False,
+        "source": "the FPV 30.5 x 30.5 mm standard (4 mm holes for M3 grommets); board 36 x 36 (SpeedyBee F405 V3 product "
+                  "page: 36.5 x 36.5, 8.6 g, USB-C on one edge, 8-pin SH to the ESC); parts placed from photos, heights "
+                  "from memory: check the board you buy",
+        "pcb": (36.0, 36.0, 1.6), "corner_r": 3.0, "hole_d": 4.0, "screw": "M3", "mount": "holes",
+        "holes": [(2.75, 2.75), (33.25, 2.75), (2.75, 33.25), (33.25, 33.25)],
+        "blocks": [("mcu", (13.0, 13.0, 1.6), (23.0, 23.0, 2.9)), ("gyro", (15.5, 25.0, 1.6), (18.5, 28.0, 2.6)),
+                   ("baro", (21.0, 28.0, 1.6), (24.0, 31.0, 2.6)), ("usb-c", (27.0, 13.5, 1.6), (36.5, 22.5, 4.9)),
+                   ("esc plug", (0.0, 14.0, 1.6), (5.0, 22.0, 4.6)), ("cam / vtx pads", (9.0, 33.0, 1.6), (27.0, 36.0, 1.7)),
+                   ("bec", (6.0, 7.0, 1.6), (12.0, 13.0, 4.6)), ("boot button", (26.0, 25.5, 1.6), (29.0, 28.5, 3.4))],
+        "ports": [_plug("usb-c", (36.5, 18.0, 3.25), X_, 12, 30, True, "USB-C to configure it (Betaflight)"),
+                  _box("esc harness", (-8.0, 14.0, 1.6), (0.0, 22.0, 6.0), True, why="the 8-pin ESC harness out of the -x edge"),
+                  _box("cam / vtx leads", (9.0, 36.0, 1.6), (27.0, 42.0, 5.0), True, why="camera and VTX leads off the pads")],
+        "heat_w": 1.2, "t_max_c": 85, "theta": {"bare": 25.0}, "mass_g": 9,
+        "color": "#1a1a1a", "elec": {"kind": "load", "v_in": [7.0, 26.0], "A": 0.4},
+    },
+    "esc_4in1_30x30": {
+        "title": "4-in-1 ESC 45 A (BLHeli_32 / AM32, 3-6S), 30.5 x 30.5 mm M3 stack", "verified": False,
+        "source": "the FPV 30.5 x 30.5 mm standard (4 mm holes for M3 grommets); board 40 x 40 (T-Motor F45A / SpeedyBee "
+                  "BLS 45A class: 40-45 mm square, 12-15 g), 12 FETs in four groups along the +-y edges between the holes, "
+                  "the motor pads outboard of them (three per motor, 3.5 mm apart, centred 10 mm either side of the middle), battery pads on the -x edge, 8-pin SH to the FC on the +y edge; "
+                  "heights from memory: check the board you buy",
+        "pcb": (40.0, 40.0, 1.6), "corner_r": 4.0, "hole_d": 4.0, "screw": "M3", "mount": "holes",
+        "holes": [(4.75, 4.75), (35.25, 4.75), (4.75, 35.25), (35.25, 35.25)],
+        "blocks": [("fets 1", (8.0, 3.5, 1.6), (17.0, 8.5, 2.7)), ("fets 2", (23.0, 3.5, 1.6), (32.0, 8.5, 2.7)),
+                   ("fets 3", (8.0, 31.5, 1.6), (17.0, 36.5, 2.7)), ("fets 4", (23.0, 31.5, 1.6), (32.0, 36.5, 2.7)),
+                   ("mcu", (16.5, 16.5, 1.6), (23.5, 23.5, 2.6)), ("caps", (3.0, 15.0, 1.6), (7.0, 25.0, 4.1)),
+                   ("fc plug", (16.0, 35.0, 1.6), (24.0, 40.0, 4.6))],
+        "ports": [_plug("battery pads", (0.0, 20.0, 1.6), NX, 12, 20, True,
+                        "12-14 AWG battery leads soldered to the pads at the -x edge, the low-ESR cap across them"),
+                  _box("fc harness", (16.0, 40.0, 1.6), (24.0, 48.0, 6.0), True, why="the 8-pin FC harness out of the +y edge")]
+                 + [_box(f"motor pads {k}", (x0, y0, 1.6), (x0 + 10.0, y1, 5.0), True,
+                         why="three phase leads soldered to the pads along the edge")
+                    for k, (x0, y0, y1) in enumerate(((5.5, -6.0, 0.5), (25.5, -6.0, 0.5), (5.5, 39.5, 46.0), (25.5, 39.5, 46.0)), 1)],
+        "heat_w": 6.0, "t_max_c": 100, "theta": {"bare": 12.0}, "mass_g": 13,
+        "color": "#1a1a1a", "elec": {"kind": "esc", "v_in": [11.1, 25.2], "channels": 4, "cont_A": 45, "burst_A": 55},
+    },
+    "fpv_cam_19": {
+        "title": "19 mm micro FPV camera, M12 lens (Caddx Ratel 2 / Foxeer Razer Micro class)", "verified": False,
+        "source": "the 19 mm micro camera standard: 19 x 19 case, one M2 side screw each side on the case's centre, "
+                  "~15 deep plus an M12 lens barrel 14 dia 8 out, ~160 deg diagonal (the view checked as a cone of the "
+                  "vertical half angle, 50 deg), 3-wire lead (5-40 V, GND, video) out of the back; from memory",
+        # frame: x and y across the case, z along the optical axis (the lens points +z), the case's back on z = 0
+        "body": (19.0, 19.0, 15.0), "body_r": 1.5, "mount": "bracket", "holes": [],
+        "cyls": [("lens", (9.5, 9.5, 15.0), 7.0, 8.0)], "form": lambda c, k: _form_fpv_cam(c, k),
+        "side_screw": ("M2", (9.5, 7.5)),            # (x along the case, z from the back) on both sides
+        "ports": [_view("view", (9.5, 9.5, 23.0), Z_, 50.0, 150.0, 14.0),
+                  _plug("cable", (9.5, 9.5, 0.0), (0, 0, -1), 8, 15, True, "3-wire camera lead out of the back")],
+        "heat_w": 0.4, "t_max_c": 60, "theta": {"bare": 15.0}, "mass_g": 8,
+        "color": "#212121", "elec": {"kind": "load", "v_in": [5.0, 40.0], "A": 0.15},
+    },
 }
 
 CONDUCTIVE = re.compile(r"alumin|steel|metal|carbon|copper|brass|titan|\bcf\b|cfrp|zinc|iron", re.I)
@@ -887,6 +941,31 @@ def _form_rplidar(c, cooling):
     for nm, lo, hi in c.get("blocks", []):
         out.append(_rbox(lo, hi, min(3.0, 0.15 * min(hi[i] - lo[i] for i in range(3)))) if nm == "motor" else _boxsolid(lo, hi))
     return out
+
+
+def _form_fpv_cam(c, cooling):
+    """a 19 mm micro FPV camera: the rounded aluminium case with its two side-screw bosses, the M12 lens barrel with
+    its knurled focus ring and the recessed front glass"""
+    L, W, H = c["body"]
+    C = (bd.Align.CENTER, bd.Align.CENTER, bd.Align.MIN)
+    case = _rbox((0, 0, 0), (L, W, H), float(c.get("body_r") or 1.5))
+    (_, (x, y, z), R, h), = c["cyls"]
+    barrel = bd.Pos(x, y, z - 0.5) * bd.Cylinder(R, h + 0.5, align=C)
+    try:
+        barrel = barrel.fillet(0.6, barrel.edges().group_by(bd.Axis.Z)[-1])
+    except Exception:
+        pass
+    for k in range(24):                                              # the focus ring's knurl
+        barrel -= bd.Pos(x, y, z + 1.5) * bd.Rot(0, 0, 15 * k) * bd.Pos(R, 0, 0) * bd.Box(0.6, 0.5, h - 3.5, align=C)
+    barrel -= bd.Pos(x, y, z + h - 0.8) * bd.Cylinder(R - 2.2, 1.0, align=C)        # the front glass, set back
+    barrel += bd.Pos(x, y, z + h - 0.8) * bd.Cylinder(R - 2.6, 0.3, align=C)
+    cam = case + barrel
+    sc = c.get("side_screw")
+    if sc:                                                           # the M2 side screws' tapped bosses
+        _, (sx_, sz_) = sc
+        for yy in (0.0, W):
+            cam -= bd.Pos(sx_, yy, sz_) * bd.Rot(90, 0, 0) * bd.Cylinder(0.8, 6.0)
+    return [cam]
 
 
 def _build(model: str, cooling: str):
