@@ -73,7 +73,7 @@ full width the whole time. On an idle 4-CPU box these numbers should be lower.
   -C codegen-units=16 ...` (signal: 9, SIGKILL: kill)
   warning: build failed, waiting for other jobs to finish...
   ```
-- **Second attempt with `-j2`:** started 07:40 UTC after the OOM kill; at 07:49 UTC (the 18-minute mark) it was still compiling (117 crates rebuilt in this attempt, then at `solidcraft-kernel` / `solidcraft-smlib`), peak memory use about 5 GB with two jobs. Not finished inside the 20-minute budget, so the CLI was not produced in this run. Expect a cold release build of solidcraft-cli on 4 CPUs to take well over 15 minutes; a prebuilt Linux binary (or a cargo target cache) is what a cloud session needs.
+- **Second attempt with `-j2`:** started 07:40 UTC after the OOM kill; at 07:49 UTC (the 18-minute mark) it was still compiling (117 crates rebuilt in this attempt, then at `solidcraft-kernel` / `solidcraft-smlib`), peak memory use about 5 GB with two jobs. Not finished inside the 20-minute budget. The attempt was stopped at 07:56 UTC after 16 minutes, still compiling dependencies (`pgp`, `rustls-native-certs`, `pdf-writer`), with no `target/release/solidcraft-cli` produced. Total cargo time across both attempts: about 22 minutes without a binary. Expect a cold release build of solidcraft-cli on 4 CPUs to take well over 15 minutes; a prebuilt Linux binary (or a cargo target cache) is what a cloud session needs.
 - **`SOLIDCRAFT_CLI=... pytest -q tests/test_solidcraft.py`:** not run: no `solidcraft-cli` binary was available (no release reachable, source build not finished). Without the CLI the module skips itself (`pytest.skip("solidcraft-cli not installed")`).
 
 ## 5. CPUs, RAM
@@ -95,7 +95,7 @@ The session has `gh` with REST access to `wilsonchenghy/prometheus-cad-harness` 
 | 4a SolidCraft release download | FAILED (403 through proxy) | - |
 | 4b SolidCraft clone | OK | 21 s |
 | 4c `cargo build --release -p solidcraft-cli` (4 jobs) | FAILED (OOM SIGKILL at solidcore-kernel) | 386 s |
-| 4d same with `-j2` | NOT FINISHED in budget | > 8 min, still compiling at 07:49 UTC |
+| 4d same with `-j2` | NOT FINISHED, stopped | 16 min, still compiling deps |
 | 4e `tests/test_solidcraft.py` | NOT RUN | - |
 | 5 CPUs / RAM | 4 / 16 GB | - |
 | 6 push branch + open PR | see PR | - |
