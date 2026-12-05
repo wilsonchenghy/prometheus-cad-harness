@@ -56,7 +56,7 @@ DIMS = [
 
 
 def build(out_path, connect=False, log=False):
-    d = Design(connect=connect, log=log)
+    d = Design(connect=connect, log=log, target=out_path)   # (its warm server and journal: a rebuild replays)
     for name, v, why in DIMS:
         d.param(name, v, comment=why)
     d.param("BASE_Z0", "FOOT_H", comment="bottom of the base")

@@ -28,6 +28,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -208,7 +209,12 @@ def _volumes(design, params) -> dict:
     k = (str(design), design.stat().st_mtime_ns, json.dumps(params, sort_keys=True, default=str), os.getpid())
     if k not in _VOLS:
         e = _SESS.get(str(design))
-        if SESSION and e is not None and e["pid"] == os.getpid():       # (_session_export left it at these params)
+        got = _daemon_batch(design, params, [{"command": "inspect_design", "params": {"measure": True, "sketches": False}}]) \
+            if DAEMON else None
+        if got is not None:
+            rows = (got[-1] if isinstance(got[-1], dict) else {}).get("bodies") or []
+            _VOLS[k] = {b.get("name"): b.get("volume_mm3") for b in rows}
+        elif SESSION and e is not None and e["pid"] == os.getpid():     # (_session_export left it at these params)
             rows = e["s"].call("inspect_design", measure=True, sketches=False).get("bodies") or []
             _VOLS[k] = {b.get("name"): b.get("volume_mm3") for b in rows}
         else:
@@ -241,6 +247,9 @@ def _check_body(design, params, d: Path, name: str, shape, want):
         return shape
     stl = d / (Path(name.replace("/", "_")).name + ".fallback.stl")
     e = _SESS.get(str(Path(design)))
+    if not stl.exists() and DAEMON:
+        _daemon_batch(design, params, [{"command": "file.export", "params": {
+            "path": str(stl), "format": "stl", "bodies": [name], "chord": MESH_CHORD}}])
     if not stl.exists() and SESSION and e is not None and e["pid"] == os.getpid():   # the open session: no new
         e["s"].batch([{"command": "file.export", "params": {                       # process, no recompute (10 s
             "path": str(stl), "format": "stl", "bodies": [name], "chord": MESH_CHORD}}])    # a body before)
@@ -439,14 +448,20 @@ def _load_body(design: Path, params: dict, d: Path, name: str, f: str, want):
     if ref is not None and ref[2] == h:                # the very same body: not even read
         STATS["same"] += 1
         return _detached(ref[1])
-    brep, vfile = d / (f + ".brep"), d / (f + ".pts.npy")
-    if ref is None and brep.exists() and vfile.exists():      # merged and checked by an earlier process: read back
-        import numpy as np                                     # (BREP: 0.02 s for the phone stand's 26 bodies,
-        from build123d import import_brep                      #  against 0.85 s to parse STEP and merge again)
+    same = _BY_HASH.get(h)                             # the same body of another version of the design (a build
+    if same is not None:                               # that changed one part leaves the rest byte for byte)
+        STATS["same"] += 1
+        _REF[k] = (same[0], same[1], h)
+        return _detached(same[1])
+    brep, vfile = _body_files(h)                       # merged and checked by an earlier process: read back
+    if ref is None and brep.exists() and vfile.exists():      # (BREP: 0.02 s for the phone stand's 26 bodies,
+        import numpy as np                                     #  against 0.85 s to parse STEP and merge again)
+        from build123d import import_brep
         try:
             shape, V = import_brep(str(brep)), np.load(vfile)
             STATS["brep"] += 1
             _REF[k] = (V, _detached(shape), h)
+            _BY_HASH[h] = (V, _REF[k][1])
             return shape
         except Exception:
             pass
@@ -470,24 +485,36 @@ def _load_body(design: Path, params: dict, d: Path, name: str, f: str, want):
     try:                                               # for the next process (atomic: MOTION's workers race)
         import numpy as np
         from build123d import export_brep
-        tmp = d / f".{f}.{os.getpid()}.brep"
+        tmp = brep.with_name(f".{brep.name}.{os.getpid()}")
         export_brep(shape, str(tmp))
-        np.save(d / f".{f}.{os.getpid()}.npy", V)
-        os.replace(d / f".{f}.{os.getpid()}.npy", vfile)
+        np.save(str(tmp) + ".npy", V)
+        os.replace(str(tmp) + ".npy", vfile)
         os.replace(tmp, brep)
     except Exception:
         pass
     if len(_REF) > 4000:
         _REF.clear()
+        _BY_HASH.clear()
     _REF[k] = (V, _detached(shape), h)
+    _BY_HASH[h] = (V, _REF[k][1])
     return shape
+
+
+_BY_HASH: dict = {}                                # STEP content hash -> (vertices, the checked shape), this process
+
+
+def _body_files(h: str):
+    """where a body of this content is kept once merged and checked: <cache>/bodies/<hash>.brep (+ .pts.npy), one
+    copy for every version of every design it appears in"""
+    d = _mk(CACHE / "bodies")
+    return d / f"{h}.brep", d / f"{h}.pts.npy"
 
 
 STATS = {"rigid": 0, "loaded": 0, "same": 0, "brep": 0}
 RIGID = os.environ.get("SCRAFT_RIGID", "1") != "0"
 
 
-_LOCK = threading.Lock()
+_LOCK = threading.RLock()                          # (re-entrant: daemon() is reached from under parts()'s lock)
 LOADED: dict = {}                                  # every design parts() read in this process (the viewer watches them)
 
 
@@ -511,13 +538,21 @@ def parts(design, prefix: str = "", only: Optional[list] = None, rename: Optiona
     with _LOCK:
         if not (d / "bodies.json").exists():
             tmp = Path(tempfile.mkdtemp(prefix=key + "_", dir=str(_mk(CACHE))))
-            if SESSION:
+            done = False
+            if DAEMON:                             # the design's warm server (shared by every process: nothing
+                try:                               # is opened or recomputed; one batch sets the pose and exports)
+                    done = _daemon_export(design, tmp, params)
+                except SolidCraftError as e:
+                    if "no parameter" in str(e):
+                        raise
+                    done = False
+            if not done and SESSION:
                 try:
                     _session_export(design, tmp, params)
                 except SolidCraftError:            # (the CLI path: a fresh process, the same answer)
                     _SESS.pop(str(design), None)
                     export_bodies(design, tmp, params)
-            else:
+            elif not done:
                 export_bodies(design, tmp, params)
             try:
                 tmp.rename(d)
@@ -1078,6 +1113,82 @@ def _session_export(design: Path, out_dir: Path, params: dict) -> None:
     (out_dir / "bodies.json").write_text(json.dumps({n: f.name for n, f in files.items()}))
 
 
+_NAMES: dict = {}                                  # (design, mtime) -> its visible body names, from the server
+
+
+def _daemon_batch(design, params: dict, cmds: list) -> Optional[list]:
+    """``cmds`` run on the design's warm server with ``params`` set, as one batch under the server's lock (a MOTION
+    pose's worker and the viewer's round share the server: nothing interleaves). The design is opened there if it
+    is not the file as it is now (saved by a build, or by the person in the app); parameters the last caller set and
+    this one does not go back to the file's. Returns the steps' results, None without a server."""
+    design = Path(design).resolve()
+    s = daemon(design)
+    if s is None:
+        return None
+    key = daemon_key(design)
+    with _daemon_lock(key):
+        st = _daemon_state(key)
+        try:
+            mt = design.stat().st_mtime_ns
+        except OSError:
+            mt = None
+        if st.get("design") != str(design) or st.get("mtime_ns") != mt:
+            s.call("open", path=str(design))
+            st = _daemon_state(key, design=str(design), mtime_ns=mt, params={})
+        defaults = st.get("defaults")
+        if not isinstance(defaults, dict) or st.get("defaults_mtime") != mt:
+            rows = s.execute("parameters.list").get("parameters") or []     # (every one: a bare .sc opened as a
+            defaults = {r["name"]: r.get("expression") for r in rows if r.get("name")}   # program passes its
+            st = _daemon_state(key, defaults=defaults, defaults_mtime=mt)               # features' dimensions too)
+        unknown = [k for k in params if k not in defaults]
+        if unknown:
+            raise SolidCraftError(f"{design.name}: no parameter {unknown} in the design")
+        want = dict(defaults)
+        want.update({k: _expr(v) for k, v in params.items()})
+        have = dict(defaults)
+        have.update(st.get("params") or {})
+        sets = [{"command": "parameters.change", "params": {"name": k, "expression": v}}
+                for k, v in want.items() if have.get(k) != v]
+        got = s.batch(sets + cmds, verbose=True, coalesce_parameters=True) if sets else s.batch(cmds, verbose=True)
+        if sets:
+            _daemon_state(key, params={k: v for k, v in want.items() if v != defaults.get(k)})
+        res = got.get("results") if isinstance(got, dict) else got
+        res = list(res or [])
+        return res[len(sets):]
+
+
+def _daemon_export(design: Path, out_dir: Path, params: dict) -> bool:
+    """export_bodies on the design's warm server: one batch sets the pose and writes every body's STEP (the
+    actuator's 123 bodies in ~0.4 s, no process started, nothing recomputed but the pose). False without one."""
+    design = Path(design).resolve()
+    try:
+        mt = design.stat().st_mtime_ns
+    except OSError:
+        mt = None
+    names = _NAMES.get((str(design), mt))
+    if names is None:
+        got = _daemon_batch(design, params, [{"command": "inspect_design", "params": {"measure": False, "sketches": False}}])
+        if got is None:
+            return False
+        info = got[-1] if isinstance(got[-1], dict) else {}
+        names = [b["name"] for b in (info.get("bodies") or []) if b.get("visible", True)]
+        _NAMES[(str(design), mt)] = names
+    files, cmds = {}, []
+    for i, n in enumerate(names):
+        f = out_dir / f"{i:03d}.step"
+        files[n] = f
+        cmds.append({"command": "file.export", "params": {"path": str(f), "format": "step", "bodies": [n]}})
+    try:
+        got = _daemon_batch(design, params, cmds)
+    except SolidCraftError:
+        _NAMES.pop((str(design), mt), None)        # (a body list that changed with the pose: once more, fresh)
+        raise
+    if got is None:
+        return False
+    (out_dir / "bodies.json").write_text(json.dumps({n: f.name for n, f in files.items()}))
+    return True
+
+
 def _mk(p: Path) -> Path:
     p.mkdir(parents=True, exist_ok=True)
     return p
@@ -1108,8 +1219,10 @@ def values(design, user_only: bool = True, **params) -> dict:
     if f.exists():
         rows = json.loads(f.read_text())
     else:
-        got = None
-        if SESSION:                                # the process's open session (0.05 s a pose, against ~5 s for a
+        got = _daemon_batch(design, params, [{"command": "parameters.list", "params": {}}]) if DAEMON else None
+        if got is not None:
+            got = got[-1] if isinstance(got[-1], dict) else {}
+        if got is None and SESSION:                # the process's open session (0.05 s a pose, against ~5 s for a
             try:                                   # fresh CLI that reopens and recomputes the design: a motion
                 e = _session(design)               # animation's every frame, a program's every MOTION pose)
                 _session_set(e, design, params)
@@ -1173,7 +1286,19 @@ class Session:
     """
 
     def __init__(self, design=None, connect=False, allow: Optional[list] = None, timeout: float = 600,
-                 param_check: str = "warn"):
+                 param_check: str = "warn", http: Optional[tuple] = None):
+        self.timeout = timeout
+        self._id = 0
+        self._err: list = []
+        self.p = None
+        self.http = http                           # (url, token): a warm server (daemon) over Streamable HTTP
+        self._sid = None
+        self._conn = None
+        if http is not None:
+            self._rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                     "clientInfo": {"name": "prometheus-harness", "version": "1"}})
+            self._notify({"jsonrpc": "2.0", "method": "notifications/initialized"})
+            return
         args = [cli(), "mcp", "--compact", "--param-check", param_check]
         if connect:                                # (the app started for them if it is not open: launch)
             if not isinstance(connect, str):
@@ -1189,15 +1314,12 @@ class Session:
             args += ["--allow-path", str(Path(a).resolve())]
         if not allow:
             args += ["--allow-any-path"]           # the harness's own folders (outputs, caches) are chosen by code
-        self.timeout = timeout
         self.p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                   text=True, bufsize=1)
-        self._id = 0
-        self._err: list = []
         threading.Thread(target=self._drain, daemon=True).start()
         self._rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
                                  "clientInfo": {"name": "prometheus-harness", "version": "1"}})
-        self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        self._notify({"jsonrpc": "2.0", "method": "notifications/initialized"})
 
     def _drain(self):
         for line in self.p.stderr:
@@ -1208,9 +1330,60 @@ class Session:
         self.p.stdin.write(json.dumps(msg) + "\n")
         self.p.stdin.flush()
 
+    def _notify(self, msg):
+        if self.http is not None:
+            self._post(msg)
+        else:
+            self._send(msg)
+
+    # -- Streamable HTTP (a daemon: ``solidcraft-cli mcp --http``) --
+    def _post(self, msg):
+        """one JSON-RPC message to the server; the reply's JSON (None for a notification)"""
+        import http.client
+        from urllib.parse import urlsplit
+        url, token = self.http
+        u = urlsplit(url)
+        body = json.dumps(msg).encode()
+        hdr = {"Authorization": f"Bearer {token}", "Content-Type": "application/json", "Accept": "application/json",
+               "Content-Length": str(len(body))}
+        if self._sid:
+            hdr["Mcp-Session-Id"] = self._sid
+        last = None
+        for attempt in range(2):                   # (a keep-alive connection the server closed: once more, fresh)
+            try:
+                if self._conn is None:
+                    self._conn = http.client.HTTPConnection(u.hostname, u.port, timeout=self.timeout)
+                self._conn.request("POST", u.path or "/mcp", body=body, headers=hdr)
+                r = self._conn.getresponse()
+                data = r.read()
+                sid = r.getheader("Mcp-Session-Id")
+                if sid:
+                    self._sid = sid
+                if r.status == 202 or not data:
+                    return None
+                if r.status != 200:
+                    raise SolidCraftError(f"the SolidCraft server answered {r.status}: {data[:500]!r}")
+                _touch(self.http[0])
+                return json.loads(data)
+            except (OSError, http.client.HTTPException) as e:
+                last = e
+                try:
+                    self._conn.close()
+                except Exception:
+                    pass
+                self._conn = None
+                if attempt or msg.get("id") is None and msg.get("method") != "initialize":
+                    break
+        raise SolidCraftError(f"the SolidCraft server at {url} is not answering: {last}")
+
     def _rpc(self, method, params):
         self._id += 1
         mid = self._id
+        if self.http is not None:
+            msg = self._post({"jsonrpc": "2.0", "id": mid, "method": method, "params": params}) or {}
+            if "error" in msg:
+                raise SolidCraftError(f"{method}: {msg['error']}")
+            return msg.get("result")
         self._send({"jsonrpc": "2.0", "id": mid, "method": method, "params": params})
         while True:
             line = self.p.stdout.readline()
@@ -1253,8 +1426,8 @@ class Session:
     def execute(self, command: str, verbose: bool = False, **params):
         return self.call("execute", command=command, params=params, verbose=verbose)
 
-    def batch(self, commands: list, verbose: bool = False, rollback: bool = True):
-        got = self.call("batch", commands=commands, verbose=verbose, rollback=rollback)
+    def batch(self, commands: list, verbose: bool = False, rollback: bool = True, **kw):
+        got = self.call("batch", commands=commands, verbose=verbose, rollback=rollback, **kw)
         if isinstance(got, dict) and got.get("failed"):
             f = got["failed"]
             raise SolidCraftError(f"step {f.get('index')} {f.get('command')}: {f.get('error')}")
@@ -1273,6 +1446,14 @@ class Session:
         return self.call("save", path=str(path), overwrite=overwrite)
 
     def close(self):
+        if self.http is not None:                  # (the server lives on: the daemon's design is shared)
+            try:
+                if self._conn is not None:
+                    self._conn.close()
+            except Exception:
+                pass
+            self._conn = None
+            return
         try:
             self.p.stdin.close()
             self.p.wait(timeout=10)
@@ -1284,6 +1465,255 @@ class Session:
 
     def __exit__(self, *a):
         self.close()
+
+
+# ---- warm servers: one headless SolidCraft per design, shared by every harness process ----------------------------
+# ``solidcraft-cli mcp --headless --http`` keeps a design open and warm for as long as anyone uses it (the engine's
+# own "many local clients share one warm session"), so a build script's next run, a MOTION pose's export in a
+# forked worker and the viewer's next round all find the design computed, instead of each starting a CLI and
+# recomputing it (6-30 s on the gallery's designs). Started on demand under a small Python keeper that stops it after
+# SCRAFT_DAEMON_IDLE_S without a request; SCRAFT_DAEMON=0 keeps every session a process of its own, as before.
+
+DAEMON = os.environ.get("SCRAFT_DAEMON", "1") != "0"
+DAEMON_IDLE_S = float(os.environ.get("SCRAFT_DAEMON_IDLE_S", "1800"))
+_DAEMONS: dict = {}                                # key -> Session of this process (one HTTP client per server)
+
+
+def daemon_key(design) -> str:
+    """the daemon that serves ``design`` (one per file path)"""
+    return hashlib.sha1(str(Path(design).resolve()).encode()).hexdigest()[:16]
+
+
+def _daemon_dir(key: str) -> Path:
+    return _mk(CACHE / "daemons" / key)
+
+
+def _touch(url: str) -> None:
+    """a request was made of the server at ``url``: its keeper reads the heartbeat to know it is in use"""
+    try:
+        d = _URL_DIRS.get(url)
+        if d is not None:
+            os.utime(d / "heartbeat", None)
+    except OSError:
+        pass
+
+
+_URL_DIRS: dict = {}
+
+
+def _info(d: Path) -> Optional[dict]:
+    try:
+        info = json.loads((d / "info.json").read_text())
+        return info if info.get("url") and info.get("token") else None
+    except (OSError, ValueError):
+        return None
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def daemon(design=None, key: Optional[str] = None, start: bool = True, timeout: float = 600) -> Optional[Session]:
+    """a Session on the warm server for ``design`` (or ``key``), started with the design open if it is not running;
+    None when daemons are off or the server cannot be started. Reused within this process; a forked child gets a
+    client of its own (the connection is per process)."""
+    if not DAEMON:
+        return None
+    key = key or daemon_key(design)
+    e = _DAEMONS.get(key)
+    if e is not None and e["pid"] == os.getpid():
+        return e["s"]
+    d = _daemon_dir(key)
+    with _LOCK:
+        info = _info(d)
+        if info is not None and not _alive(info.get("pid")):
+            info = None
+        if info is None and start:
+            info = _start_daemon(d, design, key)
+        if info is None:
+            return None
+        _URL_DIRS[info["url"]] = d
+        try:
+            s = Session(http=(info["url"], info["token"]), timeout=timeout)
+        except SolidCraftError:
+            if not start:
+                return None
+            _stop_daemon(d)
+            info = _start_daemon(d, design, key)
+            if info is None:
+                return None
+            _URL_DIRS[info["url"]] = d
+            s = Session(http=(info["url"], info["token"]), timeout=timeout)
+    _DAEMONS[key] = {"pid": os.getpid(), "s": s, "dir": d}
+    return s
+
+
+def _start_daemon(d: Path, design, key: str) -> Optional[dict]:
+    """start the keeper (which starts the CLI) and wait for its info file"""
+    info = d / "info.json"
+    try:
+        info.unlink()
+    except OSError:
+        pass
+    (d / "heartbeat").touch()
+    args = [sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import scraft; scraft._daemon_main(*sys.argv[2:])",
+            str(Path(__file__).resolve().parent), str(d), str(Path(design).resolve()) if design else ""]
+    log = open(d / "keeper.log", "ab")
+    try:
+        subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
+                         env={**os.environ, "SOLIDCRAFT_CLI": cli()})
+    except OSError:
+        return None
+    finally:
+        log.close()
+    t0 = time.time()
+    while time.time() - t0 < 120:
+        got = _info(d)
+        if got is not None:
+            return got
+        if (d / "failed").exists():
+            break
+        time.sleep(0.05)
+    return None
+
+
+def _stop_daemon(d: Path) -> None:
+    info = _info(d)
+    if info is not None and _alive(info.get("pid")):
+        try:
+            os.kill(int(info["pid"]), 15)
+        except OSError:
+            pass
+    try:
+        (d / "info.json").unlink()
+    except OSError:
+        pass
+
+
+class _daemon_lock:
+    """one harness process at a time on a server (a build holds it from its first step to its save; an export for
+    the time of its batch): an advisory lock on a file in the server's folder"""
+
+    def __init__(self, key: str):
+        self.key = key
+        self.path = _daemon_dir(key) / "lock"
+        self.f = None
+
+    def acquire(self):
+        import fcntl
+        held = _HELD.get(self.key)                 # re-entrant within a process (a build that reads its own
+        if held is not None and held[0] == os.getpid():   # design back while it holds the lock)
+            held[2] += 1
+            return self
+        self.f = open(self.path, "a+")
+        fcntl.flock(self.f, fcntl.LOCK_EX)
+        _HELD[self.key] = [os.getpid(), self.f, 1]
+        return self
+
+    def release(self):
+        import fcntl
+        held = _HELD.get(self.key)
+        if held is None or held[0] != os.getpid():
+            return
+        held[2] -= 1
+        if held[2] > 0:
+            return
+        _HELD.pop(self.key, None)
+        try:
+            fcntl.flock(held[1], fcntl.LOCK_UN)
+            held[1].close()
+        except Exception:
+            pass
+        self.f = None
+
+    def __enter__(self):
+        return self.acquire()
+
+    def __exit__(self, *a):
+        self.release()
+
+
+_HELD: dict = {}                                   # key -> [pid, file, count]: the server locks this process holds
+
+
+def _daemon_state(key: str, **update) -> dict:
+    """the server's state file: when it started, the design file it holds (``design``, ``mtime_ns``: written by
+    the one who opened or saved it there). With ``update``, merged in and written back."""
+    f = _daemon_dir(key) / "state.json"
+    try:
+        st = json.loads(f.read_text())
+    except (OSError, ValueError):
+        st = {}
+    if update:
+        st.update(update)
+        tmp = f.with_suffix(".tmp%d" % os.getpid())
+        tmp.write_text(json.dumps(st))
+        tmp.replace(f)
+    return st
+
+
+def stop_daemons() -> int:
+    """stop every warm SolidCraft server this user has (``python -m occ_services.warm_runner stop`` calls it too)"""
+    n = 0
+    root = CACHE / "daemons"
+    if root.exists():
+        for d in root.iterdir():
+            if _info(d) is not None:
+                _stop_daemon(d)
+                n += 1
+    return n
+
+
+def _daemon_main(d: str, design: str) -> None:
+    """the keeper: runs ``solidcraft-cli mcp --headless --http`` with ``design`` open, writes its info file, and
+    stops it after DAEMON_IDLE_S without a request (the clients touch the heartbeat on every request)"""
+    import signal
+    d_ = Path(d)
+    try:
+        (d_ / "failed").unlink()
+    except OSError:
+        pass
+    args = [cli(), "mcp", "--headless", "--compact", "--param-check", "warn", "--allow-any-path",
+            "--http", "127.0.0.1:0", "--http-info-file", str(d_ / "info.json")]
+    if design:
+        args += ["--in", design]
+    log = open(d_ / "server.log", "ab")
+    p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+    _daemon_state(d_.name, design=design or None, started=time.time(), cli=version(),
+                  mtime_ns=(Path(design).stat().st_mtime_ns if design and Path(design).exists() else None))
+
+    def stop(*_):
+        try:
+            p.terminate()
+            p.wait(timeout=10)
+        except Exception:
+            p.kill()
+        try:
+            (d_ / "info.json").unlink()
+        except OSError:
+            pass
+        os._exit(0)
+    signal.signal(signal.SIGTERM, stop)
+    idle = float(os.environ.get("SCRAFT_DAEMON_IDLE_S", str(DAEMON_IDLE_S)))
+    while True:
+        time.sleep(5.0)
+        if p.poll() is not None:
+            (d_ / "failed").write_text(str(p.returncode))
+            try:
+                (d_ / "info.json").unlink()
+            except OSError:
+                pass
+            os._exit(1)
+        try:
+            last = (d_ / "heartbeat").stat().st_mtime
+        except OSError:
+            last = time.time()
+        if time.time() - last > idle:
+            stop()
 
 
 # ---- what changed between two versions of a design (a person's edit in the app, read by the agent) ---------------

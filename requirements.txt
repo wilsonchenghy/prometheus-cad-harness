@@ -24,4 +24,5 @@ mujoco==3.14.0             # MOTION export / sims
 mitsuba>=3.5               # path-traced studio renders
 pyoidn==2.5.0.1            # their denoiser
 playwright>=1.40           # SVG -> PNG for drawings, viewer screenshots: `python -m playwright install chromium` once
+numba>=0.61                # compiled rasterizers for the review renders (without it they run in Python: minutes a round)
 pytest>=8                  

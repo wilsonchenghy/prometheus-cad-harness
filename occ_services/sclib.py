@@ -66,7 +66,7 @@ class Library:
         pts = cr.get("points") or []
         if pts and fix_all:
             self.run("sketch.constraint.fix", entities=pts, fixed=True)
-        st = self.s.execute("sketch.solve")
+        st = self._io({"x": "sketch.solve"}, lambda: self.s.execute("sketch.solve"))
         dof = (st or {}).get("dof") if isinstance(st, dict) else None
         if dof not in (0, None):
             import scraft
@@ -304,14 +304,14 @@ class Library:
             (x0, y0), (x1, y1) = bb
             self.run("sketch.edit_text", link=cr["link"] if cr.get("link") else None,
                      entity=None if cr.get("link") else cr["curves"][0], at=[x - (x0 + x1) / 2, y - (y0 + y1) / 2])
-        self.s.execute("sketch.solve")
+        self._io({"x": "sketch.solve"}, lambda: self.s.execute("sketch.solve"))
         self.run("sketch.finish")
         return sk
 
     def _text_bounds(self, sk: str):
         """the sketch's curve bounds [(xmin, ymin), (xmax, ymax)] from sketch.inspect, or None"""
         try:
-            info = self.s.execute("sketch.inspect", sketch=sk)
+            info = self._io({"x": "sketch.inspect", "sk": sk}, lambda: self.s.execute("sketch.inspect", sketch=sk))
         except Exception:
             return None
         b = (info or {}).get("bounds") if isinstance(info, dict) else None
@@ -469,7 +469,7 @@ class Library:
         cache = self.__dict__.setdefault("_commands_seen", {})
         if command not in cache:
             try:
-                got = self.s.call("find_commands", query=command)
+                got = self._io({"x": "find_commands", "q": command}, lambda: self.s.call("find_commands", query=command))
                 cache[command] = any(m.get("id") == command for m in (got or {}).get("matches") or [])
             except Exception:
                 cache[command] = False
