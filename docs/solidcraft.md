@@ -20,10 +20,12 @@ python -m cad_bench.agent_build cad_bench/projects/solidcraft/phone_stand_sc.py 
 python -m cad_bench.sc_compare cad_bench/projects/phone_stand.py cad_bench/projects/solidcraft/phone_stand.sc
 ```
 
-A program reads its parts and dimensions from the design, and keeps its declarations:
+A program reads its parts and dimensions from the design, and keeps its declarations (the design lives beside the
+program: the build gives the program its `__file__`, in the checked tiers as in the look tier):
 
 ```python
-import scraft
+import os, scraft
+SC_DESIGN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "NAME.sc")
 V = scraft.values(SC_DESIGN, NOTCH=NOTCH)       # the design's parameters
 parts = scraft.parts(SC_DESIGN, NOTCH=NOTCH)    # every body, posed by the same parameter
 ```
@@ -57,7 +59,7 @@ solidcraft-cli mcp --allow-path "$HOME/Library/Application Support/SolidCraft/ge
 | `cad_bench/sc_app.py` | The desktop app on a machine with no screen (a cloud container) |
 | `cad_bench/projects/solidcraft/` | SolidCraft versions of gallery designs (`*_sc.py` + `.sc`): the phone stand, glass bottle, cycloidal actuator and robot dog |
 
-Generated part caches (`*.sc.parts/*.brep`) are rebuilt on first use and are not committed.
+Generated part caches (`*.sc.parts/*.brep`) are rebuilt on first use and are not committed: a bought part OCCT cannot read back from STEP (a ball bearing) travels inside the `.sc` itself (`prometheus/parts/`, written by `scdesign.save`; SolidCraft leaves the entries alone), and a placed part's own-frame shape is derived from its recorded placement.
 
 ## The harness's parts in the app
 

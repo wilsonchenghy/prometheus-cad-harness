@@ -996,6 +996,7 @@ class Design:
         got = self.s.save(str(Path(path).resolve()), overwrite=overwrite)
         if self.exact or self.meta or self.own:     # the bought parts OCCT cannot read back from STEP, exact; the
             import json as _json                    # placed ones in their own frame; labels, colours, placements
+            import zipfile
             from build123d import export_brep
             side = scraft.sidecar(path)
             side.mkdir(parents=True, exist_ok=True)
@@ -1005,6 +1006,18 @@ class Design:
                 export_brep(shp, str(side / f"{n}.own.brep"))
             if self.meta:
                 (side / "meta.json").write_text(_json.dumps(self.meta, indent=1, sort_keys=True))
+            # the design carries them too (prometheus/parts/ inside the .sc, which SolidCraft leaves alone): the
+            # sidecar is a cache a fresh clone does not have, and a bearing read back from the Import's STEP is
+            # unsound (Dec 5: a pan-tilt head's checks ran out of memory on its tessellated stand-in). The
+            # own-frame shapes are derived from the placement when missing (scraft._derive_own): not carried.
+            try:
+                with zipfile.ZipFile(str(Path(path).resolve()), "a", compression=zipfile.ZIP_DEFLATED) as z:
+                    for n in self.exact:
+                        z.write(str(side / f"{n}.brep"), f"{scraft.IN_DESIGN}/{n}.brep")
+                    if self.meta:
+                        z.write(str(side / "meta.json"), f"{scraft.IN_DESIGN}/meta.json")
+            except Exception as e:                  # noqa: BLE001  (the sidecar still holds them)
+                self.notes.append(f"exact parts not written into the design: {e}")
         return got
 
     def close(self):
