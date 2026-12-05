@@ -2451,6 +2451,10 @@ async function onEvent(ev) {
     infoCache.delete(ev.v);
     if (ev.v === V.shown) { await versionInfo(ev.v, true); renderImages(); }
     if (!ev.ok) { (bpage.failed ||= new Set()).add(ev.v); buildPage(); toast('The build sheet could not be drawn: ' + esc(ev.error || ''), 'bad', 12000); }
+  } else if (k === 'renders' && ev.first_look) {          // (the round's first picture: the checks still run)
+    infoCache.delete(ev.v);
+    if (ev.v === V.shown) { await versionInfo(ev.v, true); renderImages(); }
+    if (ev.v === stage.n) toast(`${vname(ev.v)}: first look in <b>${fmt(ev.seconds)} s</b> · checking the design...`, 'ok', 3200);
   } else if (k === 'renders') {
     infoCache.delete(ev.v); const s = stage.steps.slice(); s[2] = 2;
     if (ev.v === V.shown) { await versionInfo(ev.v, true); renderImages(); }

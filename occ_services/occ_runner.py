@@ -1087,7 +1087,8 @@ def _apply_resource_limits(mem_bytes: int, cpu_seconds: int) -> None:
     try:
         import resource
         if cpu_seconds > 0:
-            resource.setrlimit(resource.RLIMIT_CPU, (cpu_seconds, cpu_seconds + 2))
+            hard = int(cpu_seconds * _max_scale()) + 2      # (room to raise it for a big design: _scale_cpu_limit)
+            resource.setrlimit(resource.RLIMIT_CPU, (cpu_seconds, hard))
         if mem_bytes > 0:
             # a warm worker (warm_runner) inherits the libraries its server imported beyond what this runner imports
             # before its first job: they are not the job's, so the cap does not count them (it counts a cold runner's
@@ -1097,6 +1098,42 @@ def _apply_resource_limits(mem_bytes: int, cpu_seconds: int) -> None:
                 resource.setrlimit(resource.RLIMIT_AS, (mem_bytes, mem_bytes))
             except (ValueError, OSError):
                 pass
+    except Exception:
+        pass
+
+
+def _max_scale() -> float:
+    try:
+        from memguard import MAX_SCALE
+        return MAX_SCALE
+    except Exception:
+        return 1.0
+
+
+def _n_poses(ns) -> int:
+    """the poses a round rebuilds the design in: each MOTION parameter's steps + 1, each joint swept"""
+    n = 0
+    mo = ns.get("MOTION")
+    for m in (mo if isinstance(mo, (list, tuple)) else [mo] if isinstance(mo, dict) else []):
+        try:
+            n += int(m.get("steps", 4)) + 1
+        except Exception:
+            n += 5
+    js = ns.get("JOINTS")
+    if isinstance(js, (list, tuple)):
+        n += len(js)
+    return n
+
+
+def _scale_cpu_limit(cpu_seconds: int, scale: float) -> None:
+    """the CPU limit raised for a design bigger than the one STUDIO_BUILD_TIMEOUT was set for (memguard.design_scale:
+    its parts and poses), within the hard limit _apply_resource_limits left room for"""
+    try:
+        import resource
+        soft, hard = resource.getrlimit(resource.RLIMIT_CPU)
+        want = int(cpu_seconds * scale)
+        if cpu_seconds > 0 and soft != resource.RLIM_INFINITY and want > soft:
+            resource.setrlimit(resource.RLIMIT_CPU, (min(want, hard) if hard != resource.RLIM_INFINITY else want, hard))
     except Exception:
         pass
 
@@ -1600,7 +1637,15 @@ def run_job(job: dict) -> dict:
             pass
     whole, parts = _collect_shapes(ns)
     _mark("program")
-    _emit("program", seconds=result["timings"].get("program"))
+    try:                                         # the work ahead scales with the design: so do the CPU guards
+        from memguard import design_scale
+        _scale = design_scale(len(parts), _n_poses(ns))
+    except Exception:
+        _scale = 1.0
+    if _scale > 1:
+        _scale_cpu_limit(int(job.get("cpu_seconds", 0) or 0), _scale)
+        result["cpu_scale"] = _scale
+    _emit("program", seconds=result["timings"].get("program"), n_parts=len(parts), scale=_scale)
     _sc = sys.modules.get("scraft")                  # the SolidCraft designs the program read (scraft.parts / values):
     if _sc is not None and getattr(_sc, "LOADED", None):   # beside the build's files, so the person can open the very
         try:                                         # design these parts came from in SolidCraft and edit it there

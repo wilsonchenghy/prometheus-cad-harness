@@ -49,3 +49,21 @@ def test_no_render_round_prints_only_the_verdict(tmp_path):
                        cwd=backend, capture_output=True, text=True, timeout=900)
     json.loads(r.stdout)                                     # (check_matrix and the tests parse the whole stdout)
     assert not (out / "look.png").exists()
+
+
+def test_round_streams_each_checks_findings_before_the_verdict(tmp_path):
+    """after the look line, each check's blocking items as it lands (no brace in them), then the verdict"""
+    prog = tmp_path / "prog.py"
+    prog.write_text(PROG + 'parts["loose"] = Pos(90, 0, 0) * Box(5, 5, 5)\n')
+    out = tmp_path / "out"
+    backend = os.path.join(os.path.dirname(__file__), "..")
+    r = subprocess.run([sys.executable, "-m", "cad_bench.agent_build", str(prog), str(out), "--no-view"],
+                       cwd=backend, capture_output=True, text=True, timeout=900,
+                       env={**os.environ, "PROMETHEUS_NO_VIEW": "1"})
+    head = r.stdout[:r.stdout.index("{")].splitlines()
+    assert head[0].startswith("look: "), r.stdout[:800]
+    lines = [ln for ln in head if ln.startswith("check floating")]
+    assert lines and "BLOCK" in lines[0] and "'loose'" in lines[0], head
+    assert any(ln.startswith("checks: all") for ln in head)
+    s = json.loads(r.stdout[r.stdout.index("{"):])
+    assert any("'loose'" in f for f in s["feedback"]) and s["timings"]["first_check"] >= s["timings"]["look"] - 1
