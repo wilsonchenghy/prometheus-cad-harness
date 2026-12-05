@@ -30,7 +30,18 @@ V = scraft.values(SC_DESIGN, NOTCH=NOTCH)       # the design's parameters
 parts = scraft.parts(SC_DESIGN, NOTCH=NOTCH)    # every body, posed by the same parameter
 ```
 
-or writes the design inline with `scdesign` (`box`, `cylinder`, `revolve`, `profile`, `fuse` / `cut`, `fillet`,
+or builds it from a build script, as the skill's SolidCraft + Prometheus recipe does (`NAME_build.py` with a
+`build(out_path)`, `NAME_sc.py` the harness program):
+
+```python
+import scdesign, scraft
+SC_DESIGN = scdesign.build_script("handheld_build.py")   # handheld.sc, rebuilt by the round when the script changes
+parts = scraft.parts(SC_DESIGN)
+```
+
+so a round is one command (`agent_build handheld_sc.py out/`), the build running in the round's warm worker.
+
+Or it writes the design inline with `scdesign` (`box`, `cylinder`, `revolve`, `profile`, `fuse` / `cut`, `fillet`,
 `edge_break`, ...): `scdesign.build_once(design)` returns the `.sc` path, which the build hands back to open in the app.
 
 ### The modelling helpers
