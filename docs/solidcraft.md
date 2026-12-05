@@ -31,6 +31,15 @@ parts = scraft.parts(SC_DESIGN, NOTCH=NOTCH)    # every body, posed by the same 
 or writes the design inline with `scdesign` (`box`, `cylinder`, `revolve`, `profile`, `fuse` / `cut`, `fillet`,
 `edge_break`, ...): `scdesign.build_once(design)` returns the `.sc` path, which the build hands back to open in the app.
 
+### For an AI client (MCP)
+
+SolidCraft's MCP server reads and writes only where it is allowed: give it the library and your work folder, or it
+refuses to insert the parts and to save.
+
+```bash
+solidcraft-cli mcp --allow-path "$HOME/Library/Application Support/SolidCraft/generators" --allow-path "$PWD"
+```
+
 ## The pieces
 
 | File | What it does |

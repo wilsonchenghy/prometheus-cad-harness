@@ -34,7 +34,7 @@ def catalogue() -> dict:
     import pcad
     import boards
     cat = {
-        "sg90": ("SG90 micro servo", lambda: pcad.sg90(), SERVO_BLUE),
+        "sg90": ("SG90 micro servo (horn: SG90-HORN)", lambda: pcad.sg90(horn=False), SERVO_BLUE),
         "sts3215": ("Feetech STS3215 serial bus servo", lambda: pcad.sts3215(), BLACK),
         "std_servo": ("Standard-size hobby servo", lambda: pcad.std_servo(), BLACK),
         "microswitch": ("Lever microswitch", lambda: pcad.microswitch(), BLACK),
