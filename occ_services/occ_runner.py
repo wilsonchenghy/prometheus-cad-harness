@@ -1753,8 +1753,18 @@ def run_job(job: dict) -> dict:
                             _fh.write(_key)
                     except Exception as _e:          # an uncoloured copy is still the design
                         result.setdefault("check_errors", []).append({"check": "solidcraft_paint", "error": str(_e)[:300]})
-                _rows.append({"design": os.path.basename(_f), "file": f"solidcraft/{os.path.basename(_f)}",
-                              "source": _f})
+                _row = {"design": os.path.basename(_f), "file": f"solidcraft/{os.path.basename(_f)}", "source": _f}
+                _mesh = sorted({str(w.get("body")) for w in getattr(_sc, "WARNINGS", []) or []
+                                if w.get("design") == _f and w.get("loaded") == "mesh"})
+                if _mesh:                            # bodies read from SolidCraft's tessellation (planar faces only)
+                    _row["mesh_loaded"] = _mesh
+                _rows.append(_row)
+                try:                                 # scdesign.edge_break's fallbacks (edges SolidCraft would not round
+                    _fr = _sc.fillet_rows(_f)        #  at the asked size): the rounding check reads them as it reads
+                except Exception:                    #  pcad.edge_break's (FILLET_LOG) for a build123d program
+                    _fr = []
+                if _fr:
+                    result["fillet_report"] = (list(result.get("fillet_report") or []) + _fr)[:200]
                 _off = _sc.off_library(_f)           # SolidCraft + Prometheus: the bought parts are the harness's
                 if _off and isinstance(ns.get("PURCHASED"), (list, tuple, set)):   # the program says what is bought: a
                     _bt = {str(x) for x in ns["PURCHASED"]}                        # designed part named after what it
@@ -2093,7 +2103,8 @@ def _run_steps_in_order(c):
     """the old engine: every step in _CHECK_STEPS order in this process (PROMETHEUS_CHECK_GRAPH=0)"""
     result = c.result
     emit = getattr(c, "emit", None)                     # the runner's event stream, when it has one
-    for _step in _CHECK_STEPS:
+    step_log = os.environ.get("PROMETHEUS_STEP_LOG")   # PROMETHEUS_STEP_LOG=1: each step's seconds and the
+    for _step in _CHECK_STEPS:                           # process's peak memory to stderr (which step blew up)
         _ts = time.time()
         try:
             _step(c)
@@ -2101,6 +2112,15 @@ def _run_steps_in_order(c):
             c.check_error(_step.__name__[len("_step_"):], e)
         _cs = result.setdefault("check_seconds", {})
         _cs[_step.__name__[6:]] = round(_cs.get(_step.__name__[6:], 0.0) + time.time() - _ts, 2)
+        if step_log:
+            try:
+                import resource as _res
+                _peak = _res.getrusage(_res.RUSAGE_SELF).ru_maxrss / 1024.0
+                _kids = _res.getrusage(_res.RUSAGE_CHILDREN).ru_maxrss / 1024.0
+            except Exception:                           # noqa: BLE001
+                _peak = _kids = 0.0
+            print(f"[step] {time.strftime('%H:%M:%S')} {_step.__name__[6:]:18s} {time.time() - _ts:7.1f} s  peak {_peak:6.0f} MB  children {_kids:6.0f} MB",
+                  file=sys.stderr, flush=True)
         if emit is not None:
             emit("check", step=_step.__name__[6:], seconds=_cs[_step.__name__[6:]], delta=True)
 
@@ -2286,6 +2306,10 @@ def _step_interference(c):
                                                    joined=joined)
         except Exception:
             result["interference"] = _interference(parts, budget_s=float(job.get("interference_budget_s", 20)))
+    if result.get("interference"):
+        from kinematics import soldered_leads_ok
+        result["interference"] = soldered_leads_ok(result["interference"], dict(parts), ns.get("JOINS") or [])
+
 
 
 def _step_floating(c):

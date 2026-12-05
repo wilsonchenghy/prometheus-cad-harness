@@ -48,8 +48,8 @@ class Check:
 # reads a result key that no row owns).
 REGISTRY: Tuple[Check, ...] = (
     Check("spec", "validity", ("spec_report",), "SPEC sizes / counts met"),
-    Check("solids", "validity", ("model_solid_count", "model_is_valid", "model_inverted_solids"),
-          "one valid solid per part"),
+    Check("solids", "validity", ("model_solid_count", "model_is_valid", "model_inverted_solids", "parts"),
+          "one valid solid per part"),           # ("parts": each part's solid count and validity)
     Check("mesh", "validity", ("nonmanifold_parts", "nonmanifold_where"), "every part meshes closed"),
     Check("size_limit", "validity", ("skipped_checks",), "model within the part limit of the assembly checks"),
     Check("harness", "validity", ("check_errors",), "no check crashed"),

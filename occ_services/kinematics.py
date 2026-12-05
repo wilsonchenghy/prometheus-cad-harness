@@ -173,7 +173,16 @@ def _manifold_uncached(shape, tol: float = 0.05):
         mk = lambda mm: manifold3d.Manifold(manifold3d.Mesh(vert_properties=np.asarray(mm.vertices, dtype=np.float32),
                                                             tri_verts=np.asarray(mm.faces, dtype=np.uint32)))
         ok = lambda mf_: mf_.status() == manifold3d.Error.NoError and not mf_.is_empty()
-        if want > 0 and abs(abs(m.volume) - want) > 0.003 * want:
+        # a mesh short of the B-rep's volume by more than its chords can explain is a dropped face (a lofted
+        # skin): meshed again face by face. A chordal mesh is short by up to its deflection over the whole skin
+        # (area x tol), which on a thin round part is most of it: a 1.4 mm spring wire's torus turns were 1.5 %
+        # short at 0.05 mm, failed the 0.3 % rule, and came back from the remesh as 2.4 million triangles and
+        # 2 GB in every pose (the desk lamp, Dec 5)
+        try:
+            skin = float(shape.area) * tol
+        except Exception:
+            skin = 0.0
+        if want > 0 and abs(abs(m.volume) - want) > 0.003 * want + skin:
             r = _remesh(shape, tol)
             if r is not None:
                 mf = mk(r)
@@ -369,14 +378,64 @@ def _exact_common_volume(a, b, fuzzy: float = 0.01) -> float:
     from OCP.BRepAlgoAPI import BRepAlgoAPI_Common
     from OCP.GProp import GProp_GProps
     from OCP.BRepGProp import BRepGProp
-    op = BRepAlgoAPI_Common()
-    op.SetFuzzyValue(fuzzy)
-    res = a._bool_op((a,), (b,), op)                     # (build123d's own argument lists; it runs the op)
-    if res is None:
-        return 0.0
-    g = GProp_GProps()
-    BRepGProp.VolumeProperties_s(res.wrapped, g)
-    return max(0.0, float(g.Mass()))
+    # solid by solid: a placed catalogue board (Pos(...) * board(...): a Compound carrying its own Location) came back
+    # from one Common of the whole compounds as an empty result, no error, so its pins through the PCB read 0 mm3
+    # while the same parts read from SolidCraft read 302 (the desk lamp's encoder, Dec 5)
+    sa = a.solids() if hasattr(a, "solids") else [a]
+    sb = b.solids() if hasattr(b, "solids") else [b]
+    total = 0.0
+    for x in sa or [a]:
+        bx = x.bounding_box()
+        for y in sb or [b]:
+            by = y.bounding_box()
+            if any(tuple(bx.min)[k] > tuple(by.max)[k] + fuzzy or tuple(by.min)[k] > tuple(bx.max)[k] + fuzzy
+                   for k in range(3)):
+                continue
+            op = BRepAlgoAPI_Common()
+            op.SetFuzzyValue(fuzzy)
+            res = x._bool_op((x,), (y,), op)             # (build123d's own argument lists; it runs the op)
+            if res is None:
+                continue
+            g = GProp_GProps()
+            BRepGProp.VolumeProperties_s(res.wrapped, g)
+            total += max(0.0, float(g.Mass()))
+    return total
+
+
+def soldered_leads_ok(found, shapes, joins):
+    """a through-hole part's leads pass through the board they are soldered into: a catalogue part mounted by its pins
+    ("mount": "pins": an encoder, a USB receptacle's pegs, a header) overlapping a part it is JOINed to as soldered /
+    welded is that, up to the volume of its catalogue "pins" blocks (the leads, drawn as one lumped block). More than
+    that is a real overlap and stays."""
+    try:
+        try:
+            import boards as _b
+        except ImportError:
+            from occ_services import boards as _b
+    except Exception:                                    # noqa: BLE001
+        return found
+    soldered = {frozenset((str(j[0]), str(j[1]))) for j in joins if isinstance(j, (list, tuple)) and len(j) > 2
+                and any(w in str(j[2]).lower() for w in ("solder", "weld"))}
+    if not soldered:
+        return found
+
+    def leads(name):
+        lab = str(getattr(shapes.get(name), "label", "") or "")
+        if not lab.startswith("board:"):
+            return 0.0
+        c = _b.CATALOG.get(lab.split(":")[1]) or {}
+        if c.get("mount") != "pins":
+            return 0.0
+        return sum(abs((hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2])) for n, lo, hi in c.get("blocks") or []
+                   if str(n).startswith(("pins", "pegs", "shield pegs", "terminals")))
+    out = []
+    for r in found:
+        if frozenset((r.get("a"), r.get("b"))) in soldered:
+            lv = max(leads(r.get("a")), leads(r.get("b")))
+            if lv > 0 and float(r.get("volume", 0.0)) <= 1.05 * lv:
+                continue
+        out.append(r)
+    return out
 
 
 def confirm_exact(found: List[Dict], shapes: Dict[str, object], below: float = 25.0, frac: float = 0.02,
@@ -808,6 +867,7 @@ def _pose_entry(code: str, motion: Dict, v: float, exec_fn, values, tol_fraction
     if cand:
         cand = confirm_exact(cand, dict(parts), budget_s=60.0, joined={frozenset((str(j_[0]), str(j_[1]))) for j_ in (joins or [])
                                                         if len(j_) >= 2}, clock=clock)
+        cand = soldered_leads_ok(cand, dict(parts), joins or [])
         t = _tick("confirm_exact", t, clock)
     snap_hits = [r for r in cand if frozenset((r["a"], r["b"])) in snaps]
     inter = [r for r in cand if frozenset((r["a"], r["b"])) not in snaps and
@@ -1893,13 +1953,20 @@ def actuator_check(entries: List[Dict], actuators: Dict[str, Dict]) -> List[Dict
 
 def spring_energy(springs) -> Optional[float]:
     """Energy (J) stored in SPRINGS = [{"between": [p, q] (mm, world, this pose), "k": N/mm, "L0": mm free length,
-    "F0": N initial tension (extension springs), "type": "extension" | "compression", "count": n}]."""
+    "F0": N initial tension (extension springs), "type": "extension" | "compression", "count": n}]. A spring that
+    pulls through a cable over a saddle or pulley gives "path": [p, s1, ..., q] instead: its length is the polyline's
+    (the spring + cable's free length is L0), so the moment follows the cable's real line of action."""
     if not springs:
         return None
     e = 0.0
     for sp in springs:
-        p, q = (np.asarray(x, float) for x in sp["between"])
-        L, L0, k = float(np.linalg.norm(q - p)), float(sp["L0"]), float(sp["k"])
+        if sp.get("path"):                            # a spring on a cable over a saddle / pulley: the path's length
+            pts = [np.asarray(x, float) for x in sp["path"]]
+            L = float(sum(np.linalg.norm(b - a) for a, b in zip(pts, pts[1:])))
+        else:
+            p, q = (np.asarray(x, float) for x in sp["between"])
+            L = float(np.linalg.norm(q - p))
+        L0, k = float(sp["L0"]), float(sp["k"])
         n = float(sp.get("count", 1))
         if sp.get("type", "extension") == "compression":
             x = max(0.0, L0 - L)

@@ -172,6 +172,172 @@ Warm quick rounds after these (the second round of the same design), on a 4-core
 | phone stand | 8 s | 10 s |
 | robot dog (68 parts) | 33 s | 34 s |
 
+## Every check on a SolidCraft design
+
+Every check in `occ_services/check_plan.py` runs on a `.sc` design exactly as on a build123d program: the parts come
+from `scraft.parts`, the declarations from the program, and the checks never ask which kernel made a solid. The proof is
+`cad_bench/sc_checks.py`: nine small designs, each written once as a `design(d)` function and built twice, as a
+SolidCraft design (`scdesign.Design`: features, parameters, bought parts by `d.shape`) and as its build123d twin (the
+same calls on build123d / pcad), with the same declarations and a deliberate fault per check. A check passes when it
+raises the same items on the `.sc` build as on the twin (the same findings; a number may differ by a hair where the two
+kernels mesh a part differently). `tests/test_solidcraft_checks.py` holds every check to this, and runs the drawings,
+the renders, the `--look` tier and the viewer's build on a `.sc` design.
+
+```bash
+python -m cad_bench.sc_checks run out.json          # build every design both ways (the full tier), print the matrix
+python -m cad_bench.sc_checks show out.json         # the matrix again
+python -m cad_bench.sc_checks write arm out/        # one design's program, to build by hand (--b3d for the twin)
+```
+
+Each design's full-tier round on the `.sc` side ran in: arm 3.1 s, bracket 16.2 s, enclosure 7.6 s, looks 2.7 s, walker 6.1 s, finger 2.8 s, cube 3.7 s, rocket 2.4 s, limits 4.5 s (SolidCraft 0.55, 4 cores). The MOTION poses of a
+`.sc` design cost one CLI export each (the walker: 6 s against 3 s for its twin); the rest is the harness.
+
+The gallery ports against their build123d twins (`python -m cad_bench.check_matrix twins`, quick tier, a fresh clone, cold caches):
+
+| port | judged as its twin | round, .sc / build123d |
+|---|---|---|
+| `phone_stand_sc` | same (0 blocking) | 39 s / 7 s |
+| `glass_bottle_sc` | same (0 blocking) | 15 s / 4 s |
+| `cycloidal_actuator_sc` | same (0 blocking) | 114 s / 131 s |
+| `robot_dog_sc` | same (0 blocking) | 180 s / 115 s |
+
+| check | what | design | on the .sc build | same items as the twin |
+|---|---|---|---|---|
+| `spec` | SPEC sizes / counts met | arm | ran, 1 item(s) | yes |
+| `solids` | one valid solid per part | arm | ran, clean | yes |
+| `solids` | one valid solid per part | looks | ran, 1 item(s) | yes |
+| `mesh` | every part meshes closed | arm | ran, clean | yes |
+| `size_limit` | model within the part limit of the assembly checks | limits | ran, 1 item(s) | yes |
+| `harness` | no check crashed | limits | ran, 1 item(s) | yes |
+| `interference` | no two parts in the same space | arm | ran, 1 item(s) | yes |
+| `floating` | every part touches the assembly | arm | ran, clean | yes |
+| `floating` | every part touches the assembly | looks | ran, 1 item(s) | yes |
+| `motion` | MOTION poses: collisions, near misses, gears, linkages | arm | ran, 3 item(s) | yes |
+| `motion` | MOTION poses: collisions, near misses, gears, linkages | walker | ran, 4 item(s) | yes |
+| `joints` | JOINTS swept over their range | arm | ran, 1 item(s) | yes |
+| `motion_load` | MOTION holds against gravity / springs | arm | ran, 1 item(s) | yes |
+| `joint_torque` | joint torque against TORQUE_LIMIT | arm | ran, 1 item(s) | yes |
+| `joint_torque` | joint torque against TORQUE_LIMIT | walker | ran, clean | yes |
+| `actuators` | actuator torque / speed margins | arm | ran, 1 item(s) | yes |
+| `play` | free-play budget per output | arm | ran, 1 item(s) | yes |
+| `require` | REQUIRE on OUTPUTS | arm | ran, 1 item(s) | yes |
+| `tendons` | tendon loops, sheaths, tensions | finger | ran, 5 item(s) | yes |
+| `drive` | DRIVE torque paths | arm | ran, 1 item(s) | yes |
+| `wheels` | wheels, tyres, traction | walker | ran, 3 item(s) | yes |
+| `ball_joints` | ball joints seated | walker | ran, 1 item(s) | yes |
+| `stance` | standing joint torques, CG over the feet | walker | ran, 3 item(s) | yes |
+| `support` | CG margin inside the supports | walker | ran, 1 item(s) | yes |
+| `balance` | balance (reaction-wheel or two-wheeled) | cube | ran, 1 item(s) | yes |
+| `rocket` | stability, thrust, gimbal authority | rocket | ran, 1 item(s) | yes |
+| `fastening` | every part is held by something | arm | ran, 1 item(s) | yes |
+| `fastening` | every part is held by something | bracket | ran, clean | yes |
+| `bolts` | bolted joints: tension / shear | bracket | ran, 2 item(s) | yes |
+| `screw_access` | a driver reaches every screw | bracket | ran, 1 item(s) | yes |
+| `assembly_seq` | built in small steps, not big glue-ups | bracket | ran, clean | yes |
+| `assembly_stuck` | every part can be put in by a straight move | bracket | ran, clean | yes |
+| `structure` | FEA per load case | bracket | ran, 3 item(s) | yes |
+| `joint_loads` | bearing loads against their ratings | arm | ran, 2 item(s) | yes |
+| `electrical` | circuit ratings, budget, wire routes | enclosure | ran, 3 item(s) | yes |
+| `pcbs` | own boards: nets, copper, clearances | enclosure | ran, 3 item(s) | yes |
+| `boards` | catalogue boards: ports, mounting, removal | enclosure | ran, 1 item(s) | yes |
+| `thermal` | heat against the vents | enclosure | ran, 2 item(s) | yes |
+| `connectors` | plug and cable-bend room | enclosure | ran, 1 item(s) | yes |
+| `bed_fit` | printed parts fit the bed | bracket | ran, 1 item(s) | yes |
+| `cnc` | machined parts: setups, corners | bracket | ran, 2 item(s) | yes |
+| `process` | metal parts say how they are made | bracket | ran, 1 item(s) | yes |
+| `choices` | system requirements set the actuators / power (CHOICES) | arm | ran, 1 item(s) | yes |
+| `rounding` | fillets came out as asked | bracket | ran, clean | yes |
+| `feature_audit` | every hole / cut has a job | bracket | ran, 1 item(s) | yes |
+| `stacked_faces` | no plates a hairline apart | looks | ran, 1 item(s) | yes |
+| `pass_through` | no bought part poking through a designed one | looks | ran, 1 item(s) | yes |
+| `edge_breaks` | outside edges broken (no raw saw-cut parts) | enclosure | ran, 4 item(s) | yes |
+| `edge_breaks` | outside edges broken (no raw saw-cut parts) | looks | ran, 4 item(s) | yes |
+| `off_library` | SolidCraft designs use the harness's bought parts | looks | ran, 1 item(s) | SolidCraft only: it fired on the .sc build, the twin has no design file |
+| `stand_ins` | bought parts modelled, not bare boxes | looks | ran, 1 item(s) | yes |
+| `ledges` | no near-flush steps on the outer skin | looks | ran, 1 item(s) | yes |
+| `seams` | no seam lines where a union left one surface split | looks | ran, clean | yes |
+| `radius_families` | one radius family per part, not many unrelated radii | looks | ran, 1 item(s) | yes |
+| `near_coaxial` | holes, bores and pins meant to share an axis share it | looks | ran, 1 item(s) | yes |
+
+Notes:
+- `rocket`: `occ_services/rocket_check.py` imports `cad_bench.rocket`, which this repository does not have; the check
+  fails with the same message on both backends. The row proves the path, not the check.
+- `seams`: `scraft` merges the faces SolidCraft's STEP writer splits along one surface (`_unify`), so a `.sc` design has
+  no seam lines a build123d one would not have; the check ran clean on both.
+- `rounding`: an `edge_break` SolidCraft could not finish is written as `notes.json` beside and inside the design
+  by `scdesign.Design.save`, and the build reads it into `fillet_report` (`scraft.fillet_rows`), as it reads pcad's
+  `FILLET_LOG` for a build123d program: what stayed sharp is a looks item, never a blocking failure, on both.
+- A body the bridge had to load from SolidCraft's tessellation (its STEP read back unsound: planar faces only, so the
+  hole-reading checks see no holes on it) is listed in the build's `solidcraft` row as `mesh_loaded`. A bought part
+  OCCT cannot read back from STEP (a ball bearing) travels inside the `.sc` (`prometheus/parts/`); a design saved
+  before that gets its parts with `scraft.carry_exact` (done for the cycloidal actuator's four bearings: in a clone
+  they came back invalid, or from the mesh in an 877 s round; now exact, 114 s cold and 55 s warm). A placed board
+  (`Pos(...) * board(...)`) gets its own-frame shape derived solid by solid, so the board checks read its placement
+  as for a build123d program (the dog's battery had read as moved after `board()`). The edge-break notes travel in
+  the design too.
+- `off_library` exists for SolidCraft designs alone (a servo drawn as a box in the app): no twin.
+
+Every declaration `occ_services/ai_prompts_v2.py` documents, the check or tool that reads it, and the design here (or
+the gallery port) that makes it:
+
+| declaration | read by | made by |
+|---|---|---|
+| `SPEC` | spec | arm, phone_stand_sc, glass_bottle_sc |
+| `MOTION` | motion (poses as SolidCraft parameters) | arm, quadruped_sts_sc, phone_stand_sc, glass_bottle_sc, cycloidal_actuator_sc, hinged_box_inline |
+| `JOINTS` | joints, joint_torque, joint_loads | arm, quadruped_sts_sc, cycloidal_actuator_sc, hinged_box_inline |
+| `TORQUE_LIMIT` | joint_torque, stance | arm, quadruped_sts_sc |
+| `ACTUATORS` | actuators (+ ACTUATOR_TORQUE, the older form) | arm, quadruped_sts_sc |
+| `ACTUATOR_TORQUE` | motion_load (older form of ACTUATORS) | cycloidal_actuator_sc |
+| `PLAY` | play | arm |
+| `REQUIRE` | require | arm, phone_stand_sc, glass_bottle_sc, cycloidal_actuator_sc |
+| `OUTPUTS` | require, actuators | arm, quadruped_sts_sc, phone_stand_sc, glass_bottle_sc, cycloidal_actuator_sc |
+| `OUTPUT_UNITS` | motion_load (a rotary output) | arm, cycloidal_actuator_sc |
+| `LOADS` | motion_load, joint_torque, joint_loads (springs, friction, external, gravity) | arm |
+| `SNAP_PAIRS` | motion (a snap's deflection is not a collision) | arm |
+| `GEAR_PAIRS` | motion (gear meshes), drive | walker, cycloidal_actuator_sc |
+| `DRIVE` | drive | arm, quadruped_sts_sc, cycloidal_actuator_sc |
+| `TRACTION` | wheels | walker |
+| `ROLES` | wheels | walker |
+| `STANCE` | stance, actuators (stance_joint) | walker, quadruped_sts_sc |
+| `SUPPORT` | support (and every MOTION pose) | walker, quadruped_sts_sc, phone_stand_sc |
+| `BALANCE` | balance | cube |
+| `ROCKET` | rocket | rocket |
+| `TENDONS` | tendons | finger |
+| `BOLTS` | bolts | bracket |
+| `STRUCTURE` | structure | bracket, quadruped_sts_sc |
+| `ELECTRICAL` | electrical, choices | enclosure, quadruped_sts_sc |
+| `PCBS` | pcbs | enclosure |
+| `BOARDS` | boards, thermal | enclosure, quadruped_sts_sc |
+| `THERMAL` | thermal | enclosure, quadruped_sts_sc |
+| `CONNECTORS` | connectors | enclosure, phone_stand_sc |
+| `PASS_THROUGH` | pass_through | quadruped_sts_sc |
+| `HIDDEN_OK` | edge_breaks (see-through) | enclosure |
+| `FEATURE_PURPOSE` | feature_audit | bracket, quadruped_sts_sc, phone_stand_sc, glass_bottle_sc, cycloidal_actuator_sc |
+| `ASSEMBLY` | screw_access, assembly_seq, the animation | bracket, quadruped_sts_sc, phone_stand_sc |
+| `JOINS` | fastening, motion (integrity), ball_joints, drive | arm, quadruped_sts_sc, phone_stand_sc, glass_bottle_sc, cycloidal_actuator_sc |
+| `ROOT` | fastening | arm, phone_stand_sc, cycloidal_actuator_sc |
+| `PURCHASED` | every check's bought parts | arm, quadruped_sts_sc, phone_stand_sc, glass_bottle_sc, cycloidal_actuator_sc |
+| `PLACEHOLDER` | the summary's placeholders, stand_ins | walker |
+| `IMPORTED` | imported_notes | arm |
+| `MIRRORED` | interference, motion (mirrored copies skipped) | walker |
+| `FLEX` | joints (left out of the rigid sweep), motion | arm, quadruped_sts_sc, phone_stand_sc, cycloidal_actuator_sc |
+| `MASSES` | mass: stance, support, joint_torque, balance, rocket | arm, quadruped_sts_sc, phone_stand_sc |
+| `DENSITY` | mass | arm, quadruped_sts_sc, phone_stand_sc, glass_bottle_sc, cycloidal_actuator_sc |
+| `MATERIALS` | wheels, process, drawings | arm, quadruped_sts_sc, phone_stand_sc, glass_bottle_sc, cycloidal_actuator_sc |
+| `PROCESS` | cnc, bed_fit, process, looks | bracket, cycloidal_actuator_sc |
+| `PRINT_BED` | bed_fit | bracket |
+| `CNC_MIN_CORNER_R` | cnc | bracket |
+| `CHOICES` | choices | walker, quadruped_sts_sc, cycloidal_actuator_sc |
+| `INTENT` | the check plan | looks |
+| `CHECKS` | the check plan | looks |
+| `IMPROVE` | the summary's improve list | walker |
+| `REFERENCES` | the summary's references | walker |
+| `COLORS` | renders, the viewer, the painted .sc | arm, quadruped_sts_sc, phone_stand_sc, glass_bottle_sc, cycloidal_actuator_sc, hinged_box_inline |
+| `FINISHES` | the viewer's Adjust tab | looks |
+| `DRAWING_NOTES` | the drawing set | bracket, cycloidal_actuator_sc |
+| `BOM` | fab_pack | bracket |
+| `EXPLODE` | the exploded view | (a viewer / tool input: the same code on both backends) |
+
 ## The pieces
 
 | File | What it does |
