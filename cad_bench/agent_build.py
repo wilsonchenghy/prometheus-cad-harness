@@ -16,6 +16,10 @@ STUDIO_LOOK to skip what only the checks need (substructures, posts, hinges, ser
 iron_mk/arm_mk7.py, hand_mk7.py). Spam look rounds against the reference until the design reads right, THEN run the
 quick tier (and --full before done). Exit code 4: looked at, nothing checked.
 
+A round's first picture: as soon as the runner has exported the geometry (before the checks), out_dir/look.png (the
+look tier's five views of the parts as built) is written and its path printed as the round's first line, so a wrong
+shape is spotted and edited without waiting for the checks and the review sheets (summary timings.look: seconds to it).
+
 Two tiers. By default a round runs the QUICK tier: build, mass, interference, MOTION, joints (capped sweep), stance,
 bolts, CNC/print, form checks, renders; it skips the slow whole-model audits (feature audit, screw access, STRUCTURE
 FEA), which roughly halves a round. --full runs everything: do it once the quick tier is clean, and before calling a
@@ -293,9 +297,30 @@ def run_round(prog: str, out: str, drawings: bool = False, render: bool = True, 
     code = Path(prog).read_text()
     from occ_services import check_plan
     plan = check_plan.plan_for(code)                    # INTENT / CHECKS: which checks block, advise or do not run
-    res = asyncio.run(studio.build(code, out_p, quick=quick, flags={**plan.job_flags(), **(job_extra or {})}))
+    job_extra = dict(job_extra or {})
+    look_th, look_stop, look_got = None, None, {}
+    if render:                                          # the first look, as soon as the geometry exists (_first_look)
+        import threading
+        ev_path = Path(job_extra.get("events_path") or out_p / ".runner_events.jsonl")
+        if "events_path" not in job_extra:
+            job_extra["events_path"] = str(ev_path)
+            with contextlib.suppress(OSError):
+                ev_path.unlink()
+        with contextlib.suppress(OSError):
+            (out_p / "look.png").unlink()               # (never last round's picture for this round's program)
+        look_stop = threading.Event()
+        look_th = threading.Thread(target=_first_look, args=(out_p, ev_path, look_stop, look_got, time.time()), daemon=True)
+        look_th.start()
+    try:
+        res = asyncio.run(studio.build(code, out_p, quick=quick, flags={**plan.job_flags(), **job_extra}))
+    finally:
+        if look_th is not None:
+            look_stop.set()
+            look_th.join(60)                            # (a look still shading: its picture is part of the round)
     summary = {"ok": bool(res.get("ok")), "tier": "quick" if quick else "full", "error": res.get("error"),
                "timings": res.get("timings")}
+    if look_got.get("look_s") is not None and summary["timings"] is not None:
+        summary["timings"]["look"] = look_got["look_s"]
     if not res.get("ok"):
         summary["traceback"] = (res.get("traceback") or "")[-2500:]
         return summary, 1
@@ -311,8 +336,8 @@ def run_round(prog: str, out: str, drawings: bool = False, render: bool = True, 
             summary["render"] = str(out_p / "render.png") if (out_p / "render.png").exists() else renders
             # look at EVERY view each round: overlaps, stacked plates, ears and gaps hide from a single iso render
             studio.schematic_png(res, out_p, Path(prog).stem)
-            summary["review_views"] = [str(out_p / f) for f in ("render.png", "views_color.png", "closeups.png", "views.png",
-                                                                "exploded.png", "schematic.png")
+            summary["review_views"] = [str(out_p / f) for f in ("look.png", "render.png", "views_color.png", "closeups.png",
+                                                                "views.png", "exploded.png", "schematic.png")
                                        if (out_p / f).exists()]
         except Exception as e:
             summary["render_error"] = str(e)
@@ -395,11 +420,6 @@ def look(prog: str, out: str, ref: str = None, size: int = 420, views=("iso", "f
                     colors[n_] = c_
     except Exception:
         pass
-    def hexrgb(h):                                      # "#rrggbb" or the short "#rgb"; anything else: neutral grey
-        if isinstance(h, str) and h.startswith("#") and len(h) in (4, 7):
-            h = h if len(h) == 7 else "#" + "".join(c * 2 for c in h[1:])
-            return tuple(int(h[i:i + 2], 16) / 255 for i in (1, 3, 5))
-        return (0.62, 0.64, 0.68)
     import subd
     t_mesh = time.time()
     _look_prefetch([s_ for n, s_ in parts.items() if s_ is not None and n not in hide])
@@ -417,19 +437,7 @@ def look(prog: str, out: str, ref: str = None, size: int = 420, views=("iso", "f
                                     "parts": [n for n, m, _ in named if m is not None]}) + "\n")
         except OSError:
             pass
-    dirs = [LOOK_DIRS[v] if v in LOOK_DIRS else tuple(float(x) for x in v.split(",")) for v in views]
-    with contextlib.redirect_stdout(sys.stderr):
-        ims = [Image.fromarray((np.clip(subd.look(items, direction=d, size=size), 0, 1) * 255).astype(np.uint8))
-               for d in dirs]
-    if ref:
-        r = Image.open(ref).convert("RGB")
-        ims.insert(0, r.resize((max(1, int(r.width * size / r.height)), size)))
-    sheet = Image.new("RGB", (sum(i.width for i in ims), size), (215, 219, 224))
-    x = 0
-    for i in ims:
-        sheet.paste(i.convert("RGB"), (x, 0))
-        x += i.width
-    sheet.save(out_p / "look.png")
+    _look_sheet(items, views, size, ref).save(out_p / "look.png")
     if _REACTIVE_LAST:
         summary["reactive"] = dict(_REACTIVE_LAST)
     summary.update({"ok": True, "review_views": [str(out_p / "look.png")], "n_parts": len(items),
@@ -442,6 +450,74 @@ def look(prog: str, out: str, ref: str = None, size: int = 420, views=("iso", "f
 
 
 _REACTIVE_LAST: dict = {}
+
+
+def hexrgb(h):
+    """"#rrggbb" or the short "#rgb" as rgb 0..1; anything else: neutral grey"""
+    if isinstance(h, str) and h.startswith("#") and len(h) in (4, 7):
+        h = h if len(h) == 7 else "#" + "".join(c * 2 for c in h[1:])
+        return tuple(int(h[i:i + 2], 16) / 255 for i in (1, 3, 5))
+    return (0.62, 0.64, 0.68)
+
+
+def _look_sheet(items, views=("iso", "front", "right", "back", "left"), size: int = 420, ref: str = None):
+    """the look tier's sheet: ``items`` [(mesh or shape, rgb)] shaded by subd.look in each view (LOOK_DIRS names or
+    "x,y,z"), one square tile a view, the reference photo (ref) first at the same height"""
+    import numpy as np
+    from PIL import Image
+    import subd
+    dirs = [LOOK_DIRS[v] if v in LOOK_DIRS else tuple(float(x) for x in v.split(",")) for v in views]
+    with contextlib.redirect_stdout(sys.stderr):
+        ims = [Image.fromarray((np.clip(subd.look(items, direction=d, size=size), 0, 1) * 255).astype(np.uint8))
+               for d in dirs]
+    if ref:
+        r = Image.open(ref).convert("RGB")
+        ims.insert(0, r.resize((max(1, int(r.width * size / r.height)), size)))
+    sheet = Image.new("RGB", (sum(i.width for i in ims), size), (215, 219, 224))
+    x = 0
+    for i in ims:
+        sheet.paste(i.convert("RGB"), (x, 0))
+        x += i.width
+    return sheet
+
+
+def _first_look(out_p: Path, ev_path: Path, stop, got: dict, t0: float) -> None:
+    """(a thread beside the runner) tail the runner's event file; at its "geometry" event (every part's GLB written,
+    the checks still to run) shade the parts in the look tier's views and write out/look.png: the round's first
+    picture, seconds in, so a wrong shape is seen and edited without waiting for the checks and the review sheets.
+    got["look_s"]: seconds from the round's start to the file on disk."""
+    pos = 0
+    while not stop.is_set():
+        try:
+            with open(ev_path) as f:
+                f.seek(pos)
+                data = f.read()
+        except OSError:
+            data = ""
+        data = data[:data.rfind("\n") + 1]                 # (a line still being written waits for the next pass)
+        pos += len(data)
+        for ln in data.splitlines():
+            try:
+                r = json.loads(ln)
+            except ValueError:
+                continue
+            if r.get("event") != "geometry":
+                continue
+            try:
+                from occ_services.printability import load_glb_part
+                d = Path(r.get("out_dir") or out_p)
+                colors = dict(r.get("colors") or {})
+                items = [(load_glb_part(str(d / p["glb"])), hexrgb(colors.get(p["name"])))
+                         for p in r.get("parts") or [] if p.get("glb") and (d / p["glb"]).exists()]
+                if items:
+                    _look_sheet(items).save(out_p / "look.png")
+                    got["look_s"] = round(time.time() - t0, 1)
+                    print(f"look: {out_p / 'look.png'}  ({got['look_s']} s: the parts as built, every look-tier view; "
+                          f"the checks are still running)", flush=True)
+            except Exception as e:                       # noqa: BLE001 - the review sheets follow after the checks
+                print(f"[agent_build] first look skipped: {type(e).__name__}: {e}", file=sys.stderr)
+            return
+        stop.wait(0.05)
 
 
 def _run_program_memo(prog: str) -> dict:

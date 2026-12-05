@@ -6,6 +6,12 @@
   (CubeMars AK70-10, AK80-9, AK10-9; Unitree GO-M8010-6; MyActuator RMD-X8, RMD-X6; Steadywin GIM8108-8), with
   their ratings for the ACTUATORS check, their colours in renders, and in the SolidCraft catalogue by code
   (docs/actuators.md). The AK60-6's numbers checked against its 2D drawing.
+- A round writes `look.png` (the look tier's five views) as soon as the runner has exported the geometry, before the
+  checks and the review sheets, and prints its path first: a wrong shape is seen seconds in.
+- `numba` is a requirement again: the review renders' z-buffer is compiled (the robot dog's review sheets 565 s -> 15 s);
+  the sheets draw in threads, the hole table is computed once a mesh, the PDF sheet no longer draws a throw-away first
+  drawing. `doctor` lists numba.
+- A warm job whose worker died with its server (a pool child kept its pipes open) no longer holds the round for ever.
 
 ## 0.1.0
 

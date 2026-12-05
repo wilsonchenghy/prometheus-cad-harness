@@ -872,7 +872,24 @@ def _parity_kernel():
 
 
 def hole_table(mesh, max_rows: int = 14) -> List[Dict]:
-    """Holes along X, Y and Z with coordinates from the part's minimum corner."""
+    """Holes along X, Y and Z with coordinates from the part's minimum corner. Kept in the mesh's own cache: a round
+    draws the same mesh three times (drawing.png, the PDF sheet, its 3-column retry) and asks twice per drawing."""
+    key = f"_hole_table_{max_rows}"
+    try:
+        hit = mesh._cache[key]
+    except Exception:                                     # noqa: BLE001
+        hit = None
+    if hit is not None:
+        return [dict(r) for r in hit]
+    rows = _hole_table(mesh, max_rows)
+    try:
+        mesh._cache[key] = [dict(r) for r in rows]
+    except Exception:                                     # noqa: BLE001
+        pass
+    return rows
+
+
+def _hole_table(mesh, max_rows: int) -> List[Dict]:
     b0 = mesh.bounds[0]
     rows = []
     for axis, vec in (("Z", (0, 0, 1)), ("Y", (0, 1, 0)), ("X", (1, 0, 0))):
@@ -1005,6 +1022,11 @@ def render_drawing(mesh, size: int = 1100, title: Optional[str] = None,
         except Exception:
             sec_img = None
     width = size + (cell if sec_img is not None else 0)
+    if section is None:                                   # (the sheet asks: its size depends on the column count)
+        try:
+            mesh._cache["_drawing_has_section"] = sec_img is not None
+        except Exception:                                 # noqa: BLE001
+            pass
     img = Image.new("RGB", (width, size), (255, 255, 255))
     draw = ImageDraw.Draw(img)
     font = _font(max(11, size // 75))
@@ -1144,7 +1166,14 @@ def drawing_sheet(mesh, title: str = "", part_no: str = "", material: str = "", 
     d.rectangle([margin, margin, W - margin, H - margin], outline=(0, 0, 0), width=4)
     block_w = 560
     avail_w, avail_h = W - 2 * margin - block_w - 40, H - 2 * margin - 20
-    drw = render_drawing(mesh, size=avail_h, title=None)
+    try:                                    # a drawing of this mesh already made this round (drawing.png) knows
+        has_sec = mesh._cache["_drawing_has_section"]     # whether the 3-column layout (a section) is coming
+    except Exception:                       # noqa: BLE001
+        has_sec = None
+    size = avail_h
+    if has_sec:                             # 3 columns: width = 1.5 x size, fitted to the width (as the retry below)
+        size = int(avail_h * avail_w / (avail_h + avail_h // 2)) // 2 * 2
+    drw = render_drawing(mesh, size=size, title=None)
     if drw.width > avail_w:                 # 3-column layout (with a section): shrink to fit
         k = avail_w / drw.width
         drw = render_drawing(mesh, size=int(avail_h * k) // 2 * 2, title=None)
