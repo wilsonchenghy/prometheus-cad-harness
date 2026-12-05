@@ -57,7 +57,7 @@ for the idiom, never copy their numbers):
    - joints as parameters (`ABAD`, `HIP`, `KNEE` deg) driving `move` features, child first, about each joint's axis,
      and these pose moves LAST in the timeline, after every bought part and finished body: a parameter change
      recomputes every feature from the first it touches, so each MOTION pose costs the moves alone, not the design.
-   - rounding that SolidCraft's kernel takes (the desk arm, `cad_bench/benchmarks/sc_parity/arm/`): a pcad piece you
+   - rounding that SolidCraft's kernel takes: a pcad piece you
      join into a designed part comes in already rounded, `d.shape(name, piece, probe=False, edge_break=1.0)`; break
      each designed piece's edges on its own before you join it (`d.edge_break(beam, 1.0)`, then `d.fuse(...)`), so the
      joined part's `edge_break` has only the seams left; prefer flat-faced features (a side outline extruded with

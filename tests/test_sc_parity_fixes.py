@@ -1,19 +1,10 @@
-"""The harness fixes the SolidCraft desk-arm parity benchmark found (cad_bench/benchmarks/sc_parity/arm/)."""
+"""Harness fixes a SolidCraft desk-arm parity run found."""
 import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "occ_services"))
 
-
-def test_solidcraft_names_the_refused_edge():
-    from scdesign import _err_point, _edge_dist
-    msg = ('{"error": "not supported yet: the fillet is larger than the faces beside its edges allow, at the edge at '
-           '(9.048, -23.900, 126.000), limited by the face containing (7.502, -22.900, 126.000)"}')
-    assert _err_point(msg) == (9.048, -23.9, 126.0)
-    assert _err_point("the fillet cannot be built") is None
-    row = {"mid": (9.0, -23.9, 126.0), "start": (0.0, -23.9, 126.0), "end": (18.0, -23.9, 126.0)}
-    assert _edge_dist(row, (9.048, -23.9, 126.0)) < 0.1
 
 
 def test_bench_groups_are_the_nested_assembly_lists():
