@@ -50,7 +50,8 @@ DIMS = [
     ("FEET_XF", -2.0, "front feet x"), ("FEET_XR", -132.0, "rear feet x"), ("FEET_Y", 38.0, "feet |y|"),
     ("FEET_D", 12.0, "feet diameter"),
     ("BAL_X0", -70.0, "ballast pockets x from"), ("BAL_X1", -8.0, "to"), ("BAL_YI", 7.0, "|y| from"),
-    ("BAL_YO", 43.0, "to"),
+    ("BAL_YO", 43.0, "to"), ("PLATE_R", 3.0, "ballast plate corner radius (laser-cut)"),
+    ("PLATE_FIT", 0.25, "ballast pocket clearance a side (the plate drops in)"),
 ]
 
 
@@ -104,15 +105,17 @@ def build(out_path, connect=False, log=False):
         d.cut(base, k)
     d.cut(base, d.box(None, (8.0, 9.0, "BASE_T + 2 mm"), (5.0, 0, "BASE_Z0 + BASE_T / 2")),     # cable slot,
           d.box(None, ("9 mm - BASE_X0 + 2 mm", 9.0, 4.01), ("(BASE_X0 + 9 mm) / 2", 0, "BASE_Z0 + 2 mm")))  # channel
-    d.cut(base, *[d.box(None, ("BAL_X1 - BAL_X0", "BAL_YO - BAL_YI", 8.02),
-                        ("(BAL_X0 + BAL_X1) / 2", f"{s} * (BAL_YI + BAL_YO) / 2", "BASE_Z0 + 4 mm - 0.01 mm"))
+    d.cut(base, *[d.rounded_rect(None, "BAL_X1 - BAL_X0 + 2 * PLATE_FIT", "BAL_YO - BAL_YI + 2 * PLATE_FIT",
+                                 "PLATE_R + PLATE_FIT", 8.01, ("(BAL_X0 + BAL_X1) / 2", f"{s} * (BAL_YI + BAL_YO) / 2"),
+                                 z0="BASE_Z0 - 0.01 mm")
                   for s in (1, -1)])
     d.edge_break(base, 2.0, keep=lambda e: e["mid"][2] < 3.0 + 0.05)   # the bed face's border stays sharp
 
     # ---- ballast plates, feet ---------------------------------------------------------------------------------
     for k, s in enumerate((1, -1)):
-        pl = d.box(f"ballast_{k}", ("BAL_X1 - BAL_X0", "BAL_YO - BAL_YI", 8.0),
-                   ("(BAL_X0 + BAL_X1) / 2", f"{s} * (BAL_YI + BAL_YO) / 2", "BASE_Z0 + 4 mm"))
+        pl = d.rounded_rect(f"ballast_{k}", "BAL_X1 - BAL_X0", "BAL_YO - BAL_YI", "PLATE_R", 8.0,
+                            ("(BAL_X0 + BAL_X1) / 2", f"{s} * (BAL_YI + BAL_YO) / 2"), z0="BASE_Z0")
+        d.edge_break(pl, 0.5, chamfer=True)                  # a cut steel plate: deburred, 0.5 x 45 all round
         d.cut(pl, *[d.cylinder(None, 3.2, 3.21, (f"(BAL_X0 + BAL_X1) / 2 + {dx} mm", f"{s} * (BAL_YI + BAL_YO) / 2",
                                                  "BASE_Z0 - 0.01 mm")) for dx in (-18, 18)])
     for k, (x, y) in enumerate((("FEET_XF", "FEET_Y"), ("FEET_XF", "-FEET_Y"), ("FEET_XR", "FEET_Y"),
