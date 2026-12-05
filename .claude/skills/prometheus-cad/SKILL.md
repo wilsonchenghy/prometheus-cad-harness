@@ -53,7 +53,9 @@ for the idiom, never copy their numbers):
    - what SolidCraft has no feature for (`spoked_ring`, `helmet_shell`, freeform blends, `boards.board(...)`) and
      every bought part (pcad / catalogue: motors, bearings, screws, boards) as a body with `d.pcad_part(name, fn,
      ...)` / `d.shape(name, shape)`: the same models, sizes and colours as plain Prometheus;
-   - joints as parameters (`ABAD`, `HIP`, `KNEE` deg) driving `move` features, child first, about each joint's axis.
+   - joints as parameters (`ABAD`, `HIP`, `KNEE` deg) driving `move` features, child first, about each joint's axis,
+     and these pose moves LAST in the timeline, after every bought part and finished body: a parameter change
+     recomputes every feature from the first it touches, so each MOTION pose costs the moves alone, not the design.
 2. `NAME_sc.py` is a normal harness program: `parts = scraft.parts(SC_DESIGN, **pose)`, dimensions from
    `scraft.values(SC_DESIGN)`, and every declaration (MOTION, ACTUATORS, REQUIRE, CHOICES, ASSEMBLY, COLORS ...);
    cables are routed here from the pose. Rounds: `agent_build NAME_sc.py out/`.

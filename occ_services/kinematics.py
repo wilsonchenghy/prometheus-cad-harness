@@ -1574,6 +1574,39 @@ def support_margin(parts, masses_g: Dict[str, float], feet: Sequence[str], conta
             "support_area_mm2": round(float(hull.area), 0)}
 
 
+def _clip_to(shape, other, margin: float):
+    """``shape`` cut down to the box round ``other`` grown by ``margin`` (None when it already fits in it, or the cut
+    fails): a gear's partner is often a whole jaw, carrier or rack bar, and only its teeth can meet the gear."""
+    try:
+        import build123d as bd
+        bb, bo = shape.bounding_box(), other.bounding_box()
+        lo = np.array([bo.min.X, bo.min.Y, bo.min.Z]) - margin
+        hi = np.array([bo.max.X, bo.max.Y, bo.max.Z]) + margin
+        if (np.array([bb.min.X, bb.min.Y, bb.min.Z]) >= lo).all() and (np.array([bb.max.X, bb.max.Y, bb.max.Z]) <= hi).all():
+            return None
+        box = bd.Pos(*((lo + hi) / 2)) * bd.Box(*(hi - lo))
+        cut = shape & box
+        return cut if cut.solids() else None
+    except Exception:
+        return None
+
+
+def _gear_manifold(shape, other):
+    """``shape`` finely tessellated where it can meet ``other``: clipped to a box 2 mm round the other part (the
+    teeth that mesh, not the whole jaw or carrier the gear is part of, whose fillets and far features are what
+    fails to close at GEAR_TOL, and most of the cost), at GEAR_TOL, then the whole part, each also at a coarser
+    tolerance (still well under the flank gaps) before giving up. The overlap and the closest gap are the same:
+    both lie inside the other part's box. (Dec 5: a gripper jaw with its rack printed on came out non-manifold at
+    5 um from a cove 40 mm away from the pinion, and the pair was reported as not meshing.)"""
+    clipped = _clip_to(shape, other, 2.0)
+    for s in ([clipped] if clipped is not None else []) + [shape]:
+        for tol in (GEAR_TOL, 2 * GEAR_TOL, 4 * GEAR_TOL):
+            m = _manifold(s, tol=tol)
+            if m is not None:
+                return m
+    return None
+
+
 def gear_mesh(parts, pairs) -> List[Dict]:
     """Meshing gears in one pose: for each declared pair (GEAR_PAIRS = [("sun", "planet_1"), ...]) the overlap of
     finely tessellated teeth (any real overlap means they jam: printed gears cannot squeeze past each other) and the
@@ -1587,7 +1620,7 @@ def gear_mesh(parts, pairs) -> List[Dict]:
         if a not in cur or b not in cur:
             out.append({"a": a, "b": b, "error": "unknown part"})
             continue
-        ma, mb = _manifold(cur[a], tol=GEAR_TOL), _manifold(cur[b], tol=GEAR_TOL)
+        ma, mb = _gear_manifold(cur[a], cur[b]), _gear_manifold(cur[b], cur[a])
         if ma is None or mb is None:
             out.append({"a": a, "b": b, "error": "does not mesh (non-manifold)"})
             continue

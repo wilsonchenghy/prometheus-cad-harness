@@ -27,6 +27,7 @@ import math
 import os
 import re
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence
 
@@ -44,6 +45,20 @@ def _v(x: Num):
 
 def _p3(p: Sequence[Num]):
     return [_v(c) for c in p]
+
+
+def _pt2(x: Num, y: Num) -> list:
+    """a sketch point: both coordinates numbers (fixed after the line is drawn) or both expressions (each driven by
+    its own). One of each left the number's coordinate loose: SolidCraft fixes a point only as a whole, and a
+    profile mixing (20, "FH") corners came out with free degrees of freedom (Dec 5). The number becomes an
+    expression of its own, "20.0 mm", which drives that coordinate just as a parameter would."""
+    vx, vy = _v(x), _v(y)
+    if isinstance(vx, str) != isinstance(vy, str):
+        if not isinstance(vx, str):
+            vx = f"{vx!r} mm"
+        else:
+            vy = f"{vy!r} mm"
+    return [vx, vy]
 
 
 class Design(Library):
@@ -151,7 +166,7 @@ class Design(Library):
         corner, 0 = sharp), extruded ``height`` along the sketch normal. Default plane: XY at z = ``z0``.
         ``plane``: {origin, x_dir, y_dir} (numbers) for any other."""
         name = name or self.tmp("prof")
-        pts = [[_v(x), _v(y)] for x, y in points]          # expressions: the point follows its parameters
+        pts = [_pt2(x, y) for x, y in points]              # expressions: the point follows its parameters
         n = len(pts)
         rr = list(radii) if isinstance(radii, (list, tuple)) else [radii] * n
         if plane is None:
@@ -167,10 +182,7 @@ class Design(Library):
         made = self.run("sketch.line", points=pts, closed=True)
         # a corner given as plain numbers is not held by them (SolidCraft: only an expression naming a parameter fixes
         # a point): fix those, or a later parameter change lets the solver move them (the profile goes skew)
-        ids = ((made or {}).get("created") or {}).get("points") or []
-        loose = [ids[i] for i, (x, y) in enumerate(pts) if i < len(ids) and isinstance(x, float) and isinstance(y, float)]
-        if loose:
-            self.run("sketch.constraint.fix", entities=loose, fixed=True)
+        self._fix_loose(made)
         # corner i is where line i-1 (l{i}) meets line i (l{i+1}); sketch.line numbers lines l1..ln from point 0
         groups: dict = {}
         for i in range(n):
@@ -190,16 +202,26 @@ class Design(Library):
                  sketch=sk)
         return name
 
+    def _fix_loose(self, made) -> list:
+        """Fix every point the polyline just drawn left free. SolidCraft lists a polyline's points with the
+        expression-driven ones (already fixed, following their parameters) first and the plain-number ones after,
+        not in the order given, so a profile mixing (20, "FH") corners with numbers had its fixes land on the wrong
+        points and kept free degrees of freedom (Dec 5): the sketch itself says which points are still loose."""
+        ids = set(((made or {}).get("created") or {}).get("points") or [])
+        if not ids:
+            return []
+        insp = self.s.execute("sketch.inspect")
+        loose = [p["id"] for p in ((insp or {}).get("points") or []) if p.get("id") in ids and not p.get("fixed")]
+        if loose:
+            self.run("sketch.constraint.fix", entities=loose, fixed=True)
+        return loose
+
     def _closed_sketch(self, plane, pts, offset=None) -> str:
         """a closed polyline sketch, every plain-number corner fixed; returns the sketch's name"""
         sk = self.tmp("sk")
         self.run("sketch.create", plane=plane, offset=offset, name=sk)
-        made = self.run("sketch.line", points=[[_v(x), _v(y)] for x, y in pts], closed=True)
-        ids = ((made or {}).get("created") or {}).get("points") or []
-        loose = [ids[i] for i, (x, y) in enumerate(pts) if i < len(ids) and isinstance(x, (int, float))
-                 and isinstance(y, (int, float))]
-        if loose:
-            self.run("sketch.constraint.fix", entities=loose, fixed=True)
+        made = self.run("sketch.line", points=[_pt2(x, y) for x, y in pts], closed=True)
+        self._fix_loose(made)
         return sk
 
     def revolve(self, name: Optional[str], rz_points: Sequence[Sequence[float]], angle: Num = 360.0,
@@ -951,6 +973,10 @@ class Design(Library):
 
     def move(self, bodies, translate: Sequence[Num] = None, axis: Sequence[float] = None, angle: Num = None,
              origin: Sequence[Num] = None, copy: bool = False, body_name: Optional[str] = None, feature=None):
+        """A Move feature. One driven by a pose parameter (a MOTION angle, a jaw's travel) belongs at the END of the
+        timeline, after every bought part and every finished body: a parameter change recomputes each feature from
+        the first one it touches to the last, so a pose move placed before the bought parts' imports and fillets
+        had SolidCraft recompute 47 features (5.5 s) a pose where the four moves alone take well under a second."""
         bodies = self._expand(bodies) if not copy else ([bodies] if isinstance(bodies, str) else list(bodies))
         ang = (f"{float(angle)!r} deg" if isinstance(angle, (int, float)) else angle)
         r = self.run("solid.move", bodies=bodies, translate=_p3(translate) if translate is not None else None,
@@ -1096,58 +1122,154 @@ class Design(Library):
 
     # ---- the harness's finishing rule ---------------------------------------------------------------------------
     def edge_break(self, body: str, size: float, keep: Optional[Callable[[dict], bool]] = None,
-                   chamfer: bool = False, max_len: float = 0.0) -> dict:
+                   chamfer: bool = False, max_len: float = 0.0, budget_s: float = 30.0) -> dict:
         """pcad.edge_break on a SolidCraft body: the same edges (the exposed convex outer edges whose faces turn
         >= 60 deg, found by the harness's ``form_check.outer_edges`` on the body as SolidCraft built it), rounded
         in SolidCraft as one Fillet feature (editable: its radius, its edges). ``keep(edge)`` -> True leaves an edge
         sharp; ``edge`` is {"mid", "start", "end", "length", "edge" (build123d)}. When the whole set will not take
         the size at once, chains that will are found by halving, then the rest at half the size, as pcad does."""
-        solid = self.body_shape(body)
         try:
             from form_check import outer_edges
         except ImportError:
             from .form_check import outer_edges
-        rows = []
-        for r in (outer_edges(solid) or []):
-            if not r["sharp"] or (max_len > 0 and r["length"] > max_len):
-                continue
-            e = r["edge"]
-            p0, p1, pm = e.position_at(0), e.position_at(1), e.position_at(0.5)
-            d = {"edge": e, "length": r["length"], "mid": (pm.X, pm.Y, pm.Z), "start": (p0.X, p0.Y, p0.Z),
-                 "end": (p1.X, p1.Y, p1.Z)}
-            if keep is not None and keep(d):
-                continue
-            rows.append(d)
+
+        def candidates(solid):
+            """the body's sharp outer edges that ``keep`` and ``max_len`` leave to round, as it is now, each with
+            ``picks``: the mid points of SolidCraft's own edges that lie on it. SolidCraft resolves a pick to the
+            nearest of ITS edges, and its body is not split as the OCCT copy is (a face left in two along a seam):
+            a pick at the OCCT edge's mid point landed on a neighbouring smooth seam ("the edge is smooth"), and
+            13 of a gripper jaw's 37 edges stayed raw (Dec 5)."""
+            from build123d import Vector as _V
+            try:
+                sc_edges = self.edges(body) or []
+            except scraft.SolidCraftError:
+                sc_edges = []
+            out = []
+            for r in (outer_edges(solid) or []):
+                if not r["sharp"] or (max_len > 0 and r["length"] > max_len):
+                    continue
+                e = r["edge"]
+                p0, p1, pm = e.position_at(0), e.position_at(1), e.position_at(0.5)
+                row = {"edge": e, "length": r["length"], "mid": (pm.X, pm.Y, pm.Z), "start": (p0.X, p0.Y, p0.Z),
+                       "end": (p1.X, p1.Y, p1.Z)}
+                if keep is not None and keep(row):
+                    continue
+                picks = []
+                for se in sc_edges:                # SolidCraft's edges on this one (all of it, or its pieces)
+                    m = se.get("mid")
+                    if m and float(se.get("length") or 0) <= r["length"] + 0.05:
+                        try:
+                            if e.distance_to(_V(*m)) < 0.02:
+                                picks.append(tuple(map(float, m)))
+                        except Exception:
+                            pass
+                row["picks"] = picks or [row["mid"]]
+                out.append(row)
+            return out
+
+        solid = self.body_shape(body)
+        rows = candidates(solid)
         if not rows or size <= 0:
             return {"edges": 0, "applied": 0}
         do = self.chamfer if chamfer else self.fillet
+        t0 = time.time()                           # ``budget_s``: a SolidCraft fillet that fails takes 5-20 s to
+        #   say so (SMLib tries hard), and a body it will not round at all ran 82 s of refusals (Dec 5): past the
+        #   budget the rest is left sharp and noted
 
         def attempt(es, r):
+            if time.time() - t0 > budget_s:
+                return False
             try:
-                do(body, [e["mid"] for e in es], r)
+                do(body, [p for e in es for p in e.get("picks") or [e["mid"]]], r)
                 return True
             except scraft.SolidCraftError:
                 return False
 
         if attempt(rows, size):
             return {"edges": len(rows), "applied": len(rows), "size": size}
-        applied, left = 0, rows
-        for r in (size, size * 0.5):
-            stack, nxt = [left], []
-            budget = 48
+
+        def halve(es, r, ok, budget):
+            """the largest groups of ``es`` that take ``r`` under ``ok``, by halving; the rest"""
+            groups, rest, stack = [], [], [es]
             while stack and budget > 0:
                 g = stack.pop()
                 budget -= 1
-                if attempt(g, r):
-                    applied += len(g)
+                if ok(g, r):
+                    groups.append(g)
                 elif len(g) > 1:
                     stack += [g[len(g) // 2:], g[:len(g) // 2]]
                 else:
-                    nxt += g
-            left = nxt + [e for g in stack for e in g]
-            if not left:
-                break
-        note = {"body": body, "asked": size, "edges": len(rows), "applied": applied, "left_sharp": len(left)}
+                    rest += g
+            return groups, rest + [e for g in stack for e in g]
+
+        # The whole set refused: edge by edge, each picked again from the body AS IT IS NOW (a fillet trims the
+        # edges beside it, and a pick at a stale mid point lands on the new fillet's own smooth edge: "the edge is
+        # smooth" refusals, Dec 5), each first tried on the OCCT copy (milliseconds) so SolidCraft is only asked for
+        # rounds that can exist. A refused single costs SolidCraft about 2 s, a refused group of 18 edges 22 s: the
+        # old halving spent 100 s of a 113 s design build refusing groups on one gripper jaw.
+        n0, applied = len(rows), 0
+        refused: list = []                         # (size, mid) of edges not to ask again at that size
+        for r in (size, size * 0.5):
+            # what neither kernel rounds alone often rounds together (a face's whole border loop, a chain of
+            # tangent edges, a rim that needs both its sides): the groups OCCT takes, found by halving on the OCCT
+            # copy, each then asked of SolidCraft once (a jaw's inner-face loop, Dec 5)
+            if time.time() - t0 < budget_s:
+                solid = self.body_shape(body)
+                rest = candidates(solid)
+
+                def occt_ok(es, rr, sol=solid):
+                    try:
+                        o = (sol.chamfer if chamfer else sol.fillet)(rr, [e["edge"] for e in es])
+                        return o is not None and o.is_valid
+                    except Exception:
+                        return False
+
+                for grp in (_loops(rest) + [rest] if len(rest) > 1 else []):
+                    if time.time() - t0 >= budget_s:
+                        break
+                    groups, _ = halve(grp, r, occt_ok, 32)
+                    for g in groups:
+                        if len(g) > 1 and attempt(g, r):
+                            applied += len(g)
+            progress = True
+            while progress and time.time() - t0 < budget_s:
+                progress = False
+                solid = self.body_shape(body)
+                for e in candidates(solid):
+                    if any(fr == r and math.dist(e["mid"], fm) < 0.5 for fr, fm in refused):
+                        continue
+                    try:
+                        o = (solid.chamfer if chamfer else solid.fillet)(r, [e["edge"]])
+                        occt = o is not None and o.is_valid
+                    except Exception:
+                        occt = False
+                    if occt and attempt([e], r):
+                        applied += 1
+                        progress = True
+                        break                      # the body changed: pick again from it
+                    refused.append((r, e["mid"]))
+        chamfered = 0
+        if not chamfer:                            # SolidCraft's fillet (SMLib) refuses some edges OCCT rounds
+            refused_c: list = []                   # (a rim beside a pocket, the end of a sketch arc): a 45 deg
+            progress = True                        # break of the same size there, edge by edge, not left raw
+            while progress and time.time() - t0 < budget_s:
+                progress = False
+                for e in candidates(self.body_shape(body)):
+                    if any(math.dist(e["mid"], fm) < 0.5 for fm in refused_c):
+                        continue
+                    try:
+                        self.chamfer(body, e["picks"], size * 0.5)
+                        chamfered += 1
+                        progress = True
+                        break
+                    except scraft.SolidCraftError:
+                        refused_c.append(e["mid"])
+        left = candidates(self.body_shape(body))
+        note = {"body": body, "asked": size, "edges": n0, "applied": applied, "left_sharp": len(left)}
+        if chamfered:
+            note["chamfered"] = chamfered
+        if time.time() - t0 > budget_s:
+            note["note"] = f"stopped after {budget_s:g} s of refused fillets; the rest is left sharp"
         if left:
             self.notes.append(note)
         return note
@@ -1212,6 +1334,27 @@ class Design(Library):
 
     def __exit__(self, *a):
         self.close()
+
+
+def _loops(rows) -> list:
+    """edge rows (start / end points) grouped into connected chains, largest first"""
+    n = len(rows)
+    parent = list(range(n))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    for i in range(n):
+        for j in range(i + 1, n):
+            if any(math.dist(p, q) < 1e-3 for p in (rows[i]["start"], rows[i]["end"])
+                   for q in (rows[j]["start"], rows[j]["end"])):
+                parent[find(i)] = find(j)
+    groups: dict = {}
+    for i in range(n):
+        groups.setdefault(find(i), []).append(rows[i])
+    return sorted([g for g in groups.values() if len(g) > 1], key=len, reverse=True)
 
 
 def _step_round_trips(shape) -> bool:
