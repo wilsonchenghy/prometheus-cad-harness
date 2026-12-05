@@ -78,7 +78,10 @@ def lathe(pts):
 
 import os
 import scraft
-SC_DESIGN = os.path.join(os.path.dirname(scraft.__file__), "..", "cad_bench", "projects", "solidcraft", "glass_bottle.sc")
+import scdesign
+_SC_DIR = os.path.join(os.path.dirname(scraft.__file__), "..", "cad_bench", "projects", "solidcraft")
+SC_DESIGN = scdesign.from_script(os.path.join(_SC_DIR, "glass_bottle_build.py"),          # rebuilt when the script, or
+                                 inputs=[os.path.join(_SC_DIR, "..", "glass_bottle.py")])   # the program it reads, changed
 parts = scraft.parts(SC_DESIGN, CAP_TURN=f"{float(CAP_TURN)} deg")
 LIFT = CAP_TURN / 360.0 * THREAD_P
 GAP0 = H_TOTAL - CAP_TOP - Z_LIP                                  # lip to the cap's underside when tight (0.5)

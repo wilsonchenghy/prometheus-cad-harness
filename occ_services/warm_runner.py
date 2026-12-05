@@ -1127,6 +1127,11 @@ def stop_all() -> int:
                 n += 1
         except Exception:                              # noqa: BLE001
             pass
+    try:                                               # and the warm SolidCraft servers (scraft.daemon)
+        import scraft
+        n += scraft.stop_daemons()
+    except Exception:                                  # noqa: BLE001
+        pass
     return n
 
 

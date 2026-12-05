@@ -31,16 +31,14 @@ from scdesign import Design                                            # noqa: E
 
 
 def program():
-    """the program run once at INPUT_ANGLE 0: its numbers, profiles and the bought parts' shapes"""
-    ns = {"__name__": "__prometheus_occ__"}
-    src = open(os.path.join(PROJECTS, "cycloidal_actuator.py")).read()
-    exec(compile(src, "cycloidal_actuator.py", "exec"), ns, ns)
-    return type("P", (), ns)
+    """the program run once (kept while its file is unchanged): its numbers, profiles and the bought parts' shapes"""
+    import scdesign
+    return scdesign.program(os.path.join(PROJECTS, "cycloidal_actuator.py"))
 
 
 def build(out_path, connect=False, log=False):
     g = program()
-    d = Design(connect=connect, log=log)
+    d = Design(connect=connect, log=log, target=out_path)   # (its warm server and journal: a rebuild replays)
     d.param("INPUT_ANGLE", "0 deg", comment="motor / input shaft angle (the MOTION input)")
     d.param("LOBES", g.LOBES, unit="", comment="ring pins - 1: the reduction")
     d.param("ECC", g.ECC, comment="eccentricity")
