@@ -95,6 +95,28 @@ Beyond pcad, SolidCraft's own plastic features are there too: `boss` (a drafted,
 design) if it is not open, so every edit shows as it happens and the person can edit alongside; a save re-checks in
 the viewer. `scraft.Session(design=...)` runs headless: faster, nothing on screen.
 
+### With the person: saves, history, undo
+
+`python -m cad_bench.studio_view NAME_sc.py out/` (or `design.sc out/`) watches the design as it watches the
+program: a save in SolidCraft rebuilds (the geometry first, the checks after) and the version's label says what
+changed in the design (`scraft.describe_diff`: "parameter BASE_T: 12 mm -> 13 mm", a feature added or edited).
+Every version keeps the design as it was built from (`out/versions/vNNNN/solidcraft/`, one copy per distinct content
+under `out/designs/`, hard-linked), so the viewer's **History** tells versions of one program apart by the design:
+**Diff** says what changed in the design in words under the code diff, **Restore** / **Undo** (`u`) put the design
+back where the program reads it and rebuild once, and `studio_view wait out/` returns the verdict of the design as
+it is now, never that of a version built from an earlier save.
+
+### Speed: what a save costs
+
+A `.sc` carries SolidCraft's computed geometry. Written by another SolidCraft version, that cache is stale and every
+open recomputes the whole design (the gallery's robot dog: 24 s, in every process that opens it: the viewer's
+worker, each MOTION pose's worker, the drawings, the agent's own edit session). The first slow open saves the
+design again through the CLI in use under `~/.cache/prometheus/scraft/warm/` (keyed by the design's bytes and the
+CLI; the same document, its bodies export byte for byte alike) and every later open takes that copy: 0.4 s.
+`SCRAFT_WARM=0` turns it off. Bodies are cached by the content of their STEP export
+(`~/.cache/prometheus/scraft/bodies/`), across saves and processes: an edit to one body leaves the others to come
+back unread. A save of the robot dog's lid reaches the viewer's geometry in a few seconds, not 23.
+
 ### For an AI client (MCP)
 
 SolidCraft's MCP server reads and writes only where it is allowed: give it the library and your work folder, or it

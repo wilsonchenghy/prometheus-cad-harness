@@ -751,3 +751,72 @@ def test_build_script_rebuilds_only_when_the_script_changes(tmp_path):
     scdesign.build_script(script)
     assert os.stat(sc).st_mtime_ns != m0 and abs(scraft.values(sc)["T"] - 9.0) < 1e-9
     assert abs(scraft.parts(sc)["plate"].volume - 40 * 30 * 9) < 1.0
+
+
+def test_a_slow_open_leaves_a_warm_copy_every_later_open_takes(tmp_path, monkeypatch):
+    """A .sc whose geometry cache another SolidCraft version wrote recomputes on every open (the robot dog: 24 s in
+    every process that opens it). The first slow open saves the design again through this CLI under the cache;
+    later opens (sessions, eval, exports) take that copy: the same document, the same bodies, 0.4 s."""
+    monkeypatch.setattr(scraft, "WARM_AFTER_S", 0.0)       # (a small design opens fast: every open counts as slow)
+    monkeypatch.setattr(scraft, "CACHE", tmp_path / "cache")
+    monkeypatch.setattr(scraft, "BODIES", tmp_path / "cache" / "bodies")
+    sc = tmp_path / "two.sc"
+    with Design() as d:
+        d.param("L", 40)
+        d.box("plate", ("L", 20, 4))
+        d.cylinder("post", 3.0, 12.0, (50.0, 10.0, 0.0))
+        d.save(str(sc))
+    before = sc.read_bytes()
+    assert scraft.warm(sc) == sc.resolve()
+    with scraft.Session(design=sc) as s:
+        a = s.call("inspect_design", measure=True, sketches=False)
+    assert scraft.STATS["warmed"] >= 1
+    w = scraft.warm(sc)
+    assert w != sc.resolve() and w.parent == tmp_path / "cache" / "warm" and sc.read_bytes() == before
+    with scraft.Session(design=sc) as s:                   # (opens the warm copy)
+        b = s.call("inspect_design", measure=True, sketches=False)
+    assert {x["name"]: round(x["volume_mm3"], 6) for x in a["bodies"]} == {x["name"]: round(x["volume_mm3"], 6) for x in b["bodies"]}
+    assert scraft.values(sc) == {"L": 40.0} and set(scraft.parts(sc)) == {"plate", "post"}
+    sc.write_bytes(before + b"\0")                         # (other bytes: another design, no warm copy for it)
+    assert scraft.warm(sc) == sc.resolve()
+
+
+def test_a_save_reloads_only_the_bodies_it_changed(tmp_path, monkeypatch):
+    """bodies are cached by the content of their STEP export, across saves of the design and across processes: an
+    edit to one body leaves the others to come back from the cache, unread"""
+    monkeypatch.setattr(scraft, "CACHE", tmp_path / "cache")
+    monkeypatch.setattr(scraft, "BODIES", tmp_path / "cache" / "bodies")
+    monkeypatch.setattr(scraft, "_BY_HASH", {})            # (this process has not seen these bodies)
+    monkeypatch.setattr(scraft, "_REF", {})
+    sc = tmp_path / "two.sc"
+    with Design() as d:
+        d.param("L", 40)
+        d.box("plate", ("L", 20, 4))
+        d.cylinder("post", 3.0, 12.0, (50.0, 10.0, 0.0))
+        d.save(str(sc))
+    p1 = scraft.parts(sc)
+    n_loaded = scraft.STATS["loaded"]
+    with scraft.Session(design=sc) as s:                   # the person's edit, saved over the file
+        s.call("set_parameter", name="L", value="48 mm")
+        s.save(str(sc))
+    hits = scraft.STATS["hash"] + scraft.STATS["brep"]
+    p2 = scraft.parts(sc)
+    assert scraft.STATS["loaded"] == n_loaded + 1          # (the plate: read and checked again)
+    assert scraft.STATS["hash"] + scraft.STATS["brep"] == hits + 1    # (the post: from the cache)
+    assert abs(p2["plate"].volume - 48 * 20 * 4) < 1e-6 and abs(p2["post"].volume - p1["post"].volume) < 1e-9
+    assert sorted(f.suffix for f in (tmp_path / "cache" / "bodies").iterdir()) == [".brep", ".brep", ".brep", ".npy", ".npy", ".npy"]
+
+
+def test_a_placed_part_s_own_frame_shape_is_placed_once():
+    """a placed part whose solid keeps its placement as a Location (not baked into its geometry) comes back from its
+    own-frame shape where it was, not at twice its offset (the robot dog's battery read as "moved after board()")"""
+    import numpy as np
+    from build123d import Box, Compound, Location
+    L0 = [[1.0, 0.0, 0.0, -45.0], [0.0, 1.0, 0.0, 20.0], [0.0, 0.0, 1.0, 210.5]]
+    placed = Compound(children=[Box(10, 6, 4).moved(Location((-45, 20, 210.5)))])   # (its solid carries L0)
+    own = scraft._unplaced(placed, L0)
+    back = scraft._place_own(own, np.eye(4), L0)
+    a, b = placed.bounding_box(), back.bounding_box()
+    assert max(abs(x - y) for x, y in zip((a.min.X, a.min.Y, a.min.Z, a.max.X, a.max.Y, a.max.Z),
+                                          (b.min.X, b.min.Y, b.min.Z, b.max.X, b.max.Y, b.max.Z))) < 1e-9
+    assert tuple(back.location.position) == pytest.approx((-45, 20, 210.5))

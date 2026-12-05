@@ -1995,8 +1995,9 @@ def run_job(job: dict) -> dict:
         if whole is not None:
             if _export_step(whole, os.path.join(out_dir, "model.step")):
                 result["model_step"] = "model.step"
-            if _export_glb(whole, os.path.join(out_dir, "model.glb"), deflection):
-                result["model_glb"] = "model.glb"
+            if not job.get("skip_model_glb") and _export_glb(whole, os.path.join(out_dir, "model.glb"), deflection):
+                result["model_glb"] = "model.glb"     # (the viewer's checks skip it: it shows each part's own GLB,
+                #                                         and the whole model's was 10 of the robot dog's last 37 s)
             if from_parts:        # the model is its parts together: their stats already describe it (no second analysis)
                 lo = [min(c[0][k] for c in part_corners) for k in range(3)]
                 hi = [max(c[1][k] for c in part_corners) for k in range(3)]

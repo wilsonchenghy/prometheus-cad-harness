@@ -98,12 +98,44 @@ def _key(design: Path, params: dict, extra: str = "") -> str:
     return h.hexdigest()[:24]
 
 
+WARM = os.environ.get("SCRAFT_WARM", "1") != "0"
+WARM_AFTER_S = float(os.environ.get("SCRAFT_WARM_AFTER_S", "2"))
+
+
+def _warm_file(design: Path) -> Optional[Path]:
+    """where the warm copy of this design (these bytes, this CLI) lives, or None for a design that has none"""
+    if not WARM or design.suffix != ".sc" or not design.is_file():
+        return None
+    try:
+        if design.is_relative_to(CACHE / "warm"):      # (already one)
+            return None
+    except (AttributeError, ValueError):
+        pass
+    h = hashlib.sha256()
+    with open(design, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return CACHE / "warm" / f"{h.hexdigest()[:20]}-{hashlib.sha1(version().encode()).hexdigest()[:8]}.sc"
+
+
+def warm(design) -> Path:
+    """The design to open: a warm copy of it where one exists. A .sc carries SolidCraft's computed geometry; written
+    by another SolidCraft version that cache is stale and every open recomputes the whole design (the gallery's
+    robot dog: 24 s, in every process that opens it: the viewer's worker, each MOTION pose's worker, the drawings,
+    the agent's own edit). The first slow open saves the design again through the CLI in use (its cache fresh:
+    0.4 s to open) under the cache, keyed by the design's bytes and the CLI, and every later open takes that copy.
+    The document is the same (a save changes nothing but the cache): its bodies export byte for byte alike."""
+    design = Path(design).resolve()
+    w = _warm_file(design)
+    return w if w is not None and w.exists() else design
+
+
 def evaluate(design, **params) -> dict:
     """``solidcraft-cli eval``: the design's bodies measured (volume, area, centre of mass, bounding box ...), with
     the parameters set. A command script (.json) is run first."""
     design = Path(design).resolve()
     with tempfile.TemporaryDirectory(prefix="scraft_") as td:
-        args = ["eval", str(design), "--json-out", f"{td}/m.json", "--quiet"]
+        args = ["eval", str(warm(design)), "--json-out", f"{td}/m.json", "--quiet"]
         if params:
             Path(td, "p.json").write_text(json.dumps({k: _expr(v) for k, v in params.items()}))
             args += ["--params-file", f"{td}/p.json"]
@@ -136,7 +168,7 @@ def export_bodies(design, out_dir, params: Optional[dict] = None, names: Optiona
         cmds.append({"command": "file.export", "params": {"path": str(f), "format": "step", "bodies": [n]}})
     script = out_dir / "export.json"
     script.write_text(json.dumps({"commands": cmds}))
-    args = ["run", str(script), "--in", str(design), "--quiet"]
+    args = ["run", str(script), "--in", str(warm(design)), "--quiet"]
     if params:
         pf = out_dir / "params.json"
         pf.write_text(json.dumps({k: _expr(v) for k, v in params.items()}))
@@ -246,7 +278,7 @@ def _check_body(design, params, d: Path, name: str, shape, want):
         script = d / "fallback.json"
         script.write_text(json.dumps({"commands": [{"command": "file.export", "params": {
             "path": str(stl), "format": "stl", "bodies": [name], "chord": MESH_CHORD}}]}))
-        args = ["run", str(script), "--in", str(design), "--quiet"]
+        args = ["run", str(script), "--in", str(warm(design)), "--quiet"]
         if params:
             pf = d / "params.json"
             pf.write_text(json.dumps({k: _expr(v) for k, v in params.items()}))
@@ -427,14 +459,20 @@ def _load_body(design: Path, params: dict, d: Path, name: str, f: str, want):
     if ref is not None and ref[2] == h:                # the very same body: not even read
         STATS["same"] += 1
         return _detached(ref[1])
-    brep, vfile = d / (f + ".brep"), d / (f + ".pts.npy")
-    if ref is None and brep.exists() and vfile.exists():      # merged and checked by an earlier process: read back
-        import numpy as np                                     # (BREP: 0.02 s for the phone stand's 26 bodies,
-        from build123d import import_brep                      #  against 0.85 s to parse STEP and merge again)
-        try:
+    if ref is None and h in _BY_HASH:                  # the same body in an earlier version of the design (a save
+        V, shape = _BY_HASH[h]                         # that touched other bodies): not even read
+        STATS["hash"] += 1
+        _REF[k] = (V, shape, h)
+        return _detached(shape)
+    brep, vfile = BODIES / f"{h}.brep", BODIES / f"{h}.npy"   # (by content: a design saved again shares what an
+    if ref is None and brep.exists() and vfile.exists():      #  edit did not touch) merged and checked by an
+        import numpy as np                                     # earlier process: read back (BREP: 0.02 s for the
+        from build123d import import_brep                      # phone stand's 26 bodies, against 0.85 s to parse
+        try:                                                   # STEP and merge again)
             shape, V = import_brep(str(brep)), np.load(vfile)
             STATS["brep"] += 1
             _REF[k] = (V, _detached(shape), h)
+            _BY_HASH[h] = (V, _detached(shape))
             return shape
         except Exception:
             pass
@@ -458,20 +496,27 @@ def _load_body(design: Path, params: dict, d: Path, name: str, f: str, want):
     try:                                               # for the next process (atomic: MOTION's workers race)
         import numpy as np
         from build123d import export_brep
-        tmp = d / f".{f}.{os.getpid()}.brep"
+        _mk(BODIES)
+        tmp = BODIES / f".{h}.{os.getpid()}.brep"
         export_brep(shape, str(tmp))
-        np.save(d / f".{f}.{os.getpid()}.npy", V)
-        os.replace(d / f".{f}.{os.getpid()}.npy", vfile)
+        np.save(BODIES / f".{h}.{os.getpid()}.npy", V)
+        os.replace(BODIES / f".{h}.{os.getpid()}.npy", vfile)
         os.replace(tmp, brep)
     except Exception:
         pass
     if len(_REF) > 4000:
         _REF.clear()
+    if len(_BY_HASH) > 4000:
+        _BY_HASH.clear()
     _REF[k] = (V, _detached(shape), h)
+    _BY_HASH[h] = (V, _detached(shape))
     return shape
 
 
-STATS = {"rigid": 0, "loaded": 0, "same": 0, "brep": 0}
+STATS = {"rigid": 0, "loaded": 0, "same": 0, "brep": 0, "warmed": 0, "hash": 0}
+_BY_HASH: dict = {}                                # STEP data hash -> (vertices, shape): this process's bodies, across
+                                                   # saves of the design (an edit leaves most bodies as they were)
+BODIES = CACHE / "bodies"                          # the same across processes: <hash>.brep + <hash>.npy
 RIGID = os.environ.get("SCRAFT_RIGID", "1") != "0"
 
 
@@ -520,11 +565,13 @@ def parts(design, prefix: str = "", only: Optional[list] = None, rename: Optiona
     out, groups = {}, {}
     vols = json.loads((d / "volumes.json").read_text()) if (d / "volumes.json").exists() else {}
     probes = {n.split("#", 1)[0]: f for n, f in names.items() if n.endswith("#probe")}
-    exact = {}
+    exact, src_id = {}, {}
     for base, f in probes.items():                     # a bought part: the exact stored shape, placed by its probe
         if only is not None and base not in only:
             continue
         M = probe_transform(_load_step(d / f, unify=False))
+        L0 = (part_meta(design).get(base) or {}).get("location")
+        src_id[base] = f"{f}:{_data_hash(d / f)}:{L0}"   # (what its placement check is keyed by, with its export)
         src = stored_shape(design, base) if M is not None else None
         if src is not None and sidecar_file(design, f"{base}.brep") is None:
             # read back from the Import's STEP inside the design, with no BREP kept beside it (a fresh clone: the
@@ -562,9 +609,17 @@ def parts(design, prefix: str = "", only: Optional[list] = None, rename: Optiona
             continue
         groups.setdefault(base, []).append(_load_body(design, params, d, n, f, vols.get(n)))
     newly = []
+    vkeys = {}
     for base, ex in exact.items():                     # trust it only where it sits where SolidCraft has the body
         if base in verified:
             groups[base] = [ex]
+            continue
+        exports = [p for k, p in groups.get(base, []) if k == "export"]
+        vkeys[base] = hashlib.sha1((src_id.get(base, "") + "|" + "|".join(_data_hash(p) for p in exports))
+                                   .encode()).hexdigest()
+        if (CACHE / "verified" / vkeys[base]).exists():   # (the same probe, shape and export as in a version already
+            groups[base] = [ex]                           #  checked: a save that left this part alone, 34 STEP
+            newly.append(base)                            #  reads and boxes on the robot dog every save)
             continue
         loaded = [_load_step(p, unify=False) for k, p in groups.get(base, []) if k == "export"]
         from build123d import Compound as _C
@@ -585,6 +640,12 @@ def parts(design, prefix: str = "", only: Optional[list] = None, rename: Optiona
             groups[base] = [_check_body(design, params, d, base, there, None)]
     if newly:
         _verified(design, add=newly)
+        for base in newly:
+            if base in vkeys:
+                try:
+                    (_mk(CACHE / "verified") / vkeys[base]).touch()
+                except OSError:
+                    pass
     from build123d import Compound
     meta = part_meta(design)
     for base, shapes in groups.items():
@@ -883,9 +944,14 @@ def _derive_own(src, L0, own_brep) -> None:
         A[:3, :] = np.array(L0, dtype=float)
         t = gp_Trsf()
         t.SetValues(*[float(A[i][j]) for i in range(3) for j in range(4)])
+        from OCP.TopLoc import TopLoc_Location
         baked = BRepBuilderAPI_Transform(src.wrapped, t.Inverted(), True).Shape()
-        sol = Compound(baked).solids()
-        own = Solid(sol[0].wrapped) if len(sol) == 1 else Compound(children=[Solid(x.wrapped) for x in sol])
+        sol = []
+        for x in Compound(baked).solids():             # (each solid's own Location baked into its geometry too: a
+            w = x.wrapped                              #  solid that kept L0 as its Location came back placed twice,
+            tr = w.Location().Transformation()         #  the robot dog's battery at 2 x its position)
+            sol.append(Solid(BRepBuilderAPI_Transform(w.Located(TopLoc_Location()), tr, True).Shape()))
+        own = sol[0] if len(sol) == 1 else Compound(children=sol)
         own_brep.parent.mkdir(parents=True, exist_ok=True)
         tmp = own_brep.with_name(f".{own_brep.name}.{os.getpid()}")
         export_brep(own, str(tmp))
@@ -921,6 +987,13 @@ def _bbox_close(a, b, tol=1e-3) -> bool:
     ba, bb = a.bounding_box(), b.bounding_box()
     return max(abs(x - y) for x, y in zip((ba.min.X, ba.min.Y, ba.min.Z, ba.max.X, ba.max.Y, ba.max.Z),
                                           (bb.min.X, bb.min.Y, bb.min.Z, bb.max.X, bb.max.Y, bb.max.Z))) <= tol
+
+
+def _data_hash(path) -> str:
+    """a STEP file's content without its header (which carries the time it was written)"""
+    data = Path(path).read_bytes()
+    i = data.find(b"DATA;")
+    return hashlib.sha1(data[i:] if i >= 0 else data).hexdigest()
 
 
 def _verified(design: Path, add: Optional[list] = None) -> set:
@@ -1100,13 +1173,19 @@ class Session:
             args += ["--connect", connect]
         else:
             args += ["--headless"]
+        to_warm = None
         if design is not None:
-            args += ["--in", str(Path(design).resolve())]
+            design = Path(design).resolve()
+            opened = warm(design) if not connect else design
+            if opened == design and not connect:   # (no warm copy yet: a slow open writes one, see warm())
+                to_warm = _warm_file(design)
+            args += ["--in", str(opened)]
         for a in (allow or []):
             args += ["--allow-path", str(Path(a).resolve())]
         if not allow:
             args += ["--allow-any-path"]           # the harness's own folders (outputs, caches) are chosen by code
         self.timeout = timeout
+        t0 = time.time()
         self.p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                   text=True, bufsize=1)
         self._id = 0
@@ -1115,6 +1194,16 @@ class Session:
         self._rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
                                  "clientInfo": {"name": "prometheus-harness", "version": "1"}})
         self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        self.opened_in = round(time.time() - t0, 2)
+        if to_warm is not None and self.opened_in > WARM_AFTER_S and not to_warm.exists():
+            try:                                   # (atomic: MOTION's workers open the same design at once)
+                _mk(to_warm.parent)
+                tmp = to_warm.with_name(f".{to_warm.name}.{os.getpid()}")
+                self.save(tmp)
+                tmp.replace(to_warm)
+                STATS["warmed"] += 1
+            except Exception:
+                pass
 
     def _drain(self):
         for line in self.p.stderr:
