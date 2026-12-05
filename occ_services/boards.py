@@ -378,6 +378,16 @@ CATALOG: Dict[str, Dict] = {
         "color": "#37474f",
         "elec": {"kind": "battery", "cells": 3, "chem": "lipo", "capacity_mAh": 2200, "c_cont": 25, "c_burst": 50},
     },
+    "lipo_4s_1500": {
+        "title": "4S 1500 mAh 75C LiPo (soft pack, XT60 lead)", "verified": False,
+        "source": "common 4S 1500 size (75 x 35 x 34, ~175 g; CNHL / Tattu 4S 1500-1550 class); check the pack you buy",
+        "body": (75.0, 35.0, 34.0), "mount": "strap", "holes": [],
+        "ports": [_plug("leads", (0.0, 17.5, 17.0), NX, 14, 15, True,
+                        "main lead (XT60, 14 AWG) and balance lead: soft silicone wires, bendable ~15 mm from the pack")],
+        "heat_w": 0.0, "t_max_c": 60, "theta": {"bare": 0.0}, "mass_g": 175,
+        "color": "#37474f",
+        "elec": {"kind": "battery", "cells": 4, "chem": "lipo", "capacity_mAh": 1500, "c_cont": 75, "c_burst": 150},
+    },
     "lipo_6s_3000": {
         "title": "6S 3000 mAh 45C LiPo (hard-case-free soft pack, XT60 lead)", "verified": False,
         "source": "common 6S 3000 size (138 x 43 x 46, ~470 g); check the pack you buy",

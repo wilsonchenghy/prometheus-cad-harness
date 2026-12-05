@@ -32,29 +32,31 @@ plain boxes, raw edges, bought parts missing or hidden.
 4. `python -m cad_bench.studio_view done out/ fb_NNNN "what you changed"` closes the note.
 5. `python -m cad_bench.studio_view say out/ "text" --parts a,b` tells them something beside the parts.
 
-## Inside SolidCraft (its AI panel, or any `.sc` design)
+## Inside SolidCraft (SolidCraft + Prometheus mode, its AI panel, or any `.sc` design)
 
-Edit the design with SolidCraft's own tools and save; check it with the harness:
-`SOLIDCRAFT_CLI=<SolidCraft.app>/Contents/MacOS/solidcraft-cli python -m cad_bench.agent_build design.sc out/` (`--full`
-before calling it done; `studio_view design.sc out/` re-checks on every save). Bought parts come from the harness's
-library, installed as SolidCraft parts by `python -m cad_bench.sc_library build`: insert them by code (`SG90` with `SG90-HORN` as its own part so it turns,
-`NEMA17-40`, `BEARING-608`, `SHCS-M3X10`, `NUT-M3`; `sc_library list` names them all). `docs/solidcraft.md`.
+The same design loop and the same quality bar as plain Prometheus (`AGENTS.md`, `occ_services/agent_instructions.md`:
+requirements, CHOICES, rounds, looks, full tier clean). Only where the geometry lives changes. Two files, as the
+gallery's SolidCraft designs (`cad_bench/projects/solidcraft/phone_stand_build.py` + `phone_stand_sc.py`: read them
+for the idiom, never copy their numbers):
 
-Live (the person watching in the app) or headless (faster, nothing on screen), from Python:
+1. `NAME_build.py` writes `NAME.sc` with `scdesign.Design` (`occ_services/scdesign.py`; `Design(connect=True)` builds
+   in the app in front of the person, opening it if closed; plain `Design()` is headless and faster):
+   - designed parts as SolidCraft features with history: `profile` / `revolve` / `loft` / `sweep`, `fuse` / `cut`,
+     `fillet`, `edge_break` (the harness's rule), `shell`, `mirror`, `pattern_circular`; the sizes that matter as
+     `param`s so the person can edit them in the app;
+   - anything the harness's helpers draw better (pcad gears, pulleys, timing belts, cycloid discs, hubs, helmet
+     shells, `boards.board(...)`), and every bought part (pcad / catalogue: motors, bearings, screws, boards), as a
+     body with `d.shape(name, shape)`: the same models, sizes and colours as plain Prometheus;
+   - joints as parameters (`ABAD`, `HIP`, `KNEE` deg) driving `move` features, child first, about each joint's axis.
+2. `NAME_sc.py` is a normal harness program: `parts = scraft.parts(SC_DESIGN, **pose)`, dimensions from
+   `scraft.values(SC_DESIGN)`, and every declaration (MOTION, ACTUATORS, REQUIRE, CHOICES, ASSEMBLY, COLORS ...);
+   cables are routed here from the pose. Rounds: `agent_build NAME_sc.py out/`.
 
-```python
-import sys; sys.path.insert(0, "occ_services"); import scraft
-with scraft.Session(connect=True, design="out/design.sc") as s:   # live: opens SolidCraft if it is closed
-# with scraft.Session(design="out/design.sc") as s:               # headless
-    s.call("call_command", id="generator.insert", params={"generator": "prometheus-sg90", "code": "SG90"})
-    s.batch([{"command": "solid.box", "params": {"length": 40, "width": 30, "height": 4}}])
-    s.save("out/design.sc")
-```
-
-In this mode the harness is the only judge and the only parts source. Never call a design done on SolidCraft's own
-checks (`inspect_design`, `measure`) or its assistant: done is `agent_build design.sc out/ --full` with no blocking
-items. Never use SolidCraft's own parts (`parts.insert`) or a drawn box / cylinder for a bought part: the build blocks
-on any ("Not from the parts library").
+Never hand-write SolidCraft command lists for a whole design (a raw `generator.insert` / `solid.box` batch): that is
+what made plain boxes. The harness is the only judge: done is the full tier clean, never SolidCraft's own checks or
+its assistant. A bought part drawn as a box or cylinder, or SolidCraft's own `parts.insert`, blocks the build ("Not
+from the parts library"). In the app by hand, the same parts are SolidCraft parts by code (`SG90`, `SHCS-M3X10`;
+`python -m cad_bench.sc_library list`). `docs/solidcraft.md`.
 
 ## Rules
 
