@@ -2305,6 +2305,10 @@ def _step_interference(c):
                                                    joined=joined)
         except Exception:
             result["interference"] = _interference(parts, budget_s=float(job.get("interference_budget_s", 20)))
+    if result.get("interference"):
+        from kinematics import soldered_leads_ok
+        result["interference"] = soldered_leads_ok(result["interference"], dict(parts), ns.get("JOINS") or [])
+
 
 
 def _step_floating(c):

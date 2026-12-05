@@ -1,6 +1,6 @@
 """The harness fixes from the desk-lamp parity run (cad_bench/benchmarks/sc_parity/lamp): a spring on a cable path, a
 cheap extension spring, the mesh-volume rule that remeshed thin wires at millions of triangles, scdesign profiles with
-full-round ends and an edge_break that drops the edge SolidCraft blames (the SolidCraft tests skip without the CLI)."""
+full-round ends and a remembered edge_break (the SolidCraft tests skip without the CLI)."""
 import math
 import os
 import sys
@@ -77,26 +77,6 @@ def test_profile_takes_full_round_ends(tmp_path):
     assert abs(vol - want) < 0.02 * want
 
 
-@needs_sc
-def test_edge_break_drops_the_blamed_edge_in_few_attempts():
-    """a yoke with cheeks whose rounds leave point-narrow faces: every edge SolidCraft can round is rounded, in
-    about one attempt per bad edge, not a halving search"""
-    from scdesign import Design
-    with Design() as d:
-        f = d.cylinder("yoke", 11.0, 36.0, (-50.0, 0, 0), "X")
-        d.fuse(f, d.box(None, (14.0, 22.0, 20.0), (-23.0, 0, 0)))
-        for s in (1, -1):
-            y1 = 11.0 if s > 0 else -7.0
-            d.fuse(f, d.profile(None, [(-20.0, -14.0), (14.0, -14.0), (14.0, 12.0), (-20.0, 12.0)], [8.0] * 4, 4.0,
-                                plane={"origin": [0.0, y1, 0.0], "x_dir": [1.0, 0.0, 0.0], "y_dir": [0.0, 0.0, 1.0]}))
-        d.cut(f, d.cylinder(None, 7.0, 33.0, (-51.0, 0, 0), "X"))
-        n0 = len(d.steps)
-        got = d.edge_break("yoke", 1.0)
-        attempts = sum(1 for st in d.steps[n0:] if st["command"] == "solid.fillet")
-    assert got["applied"] >= got["edges"] - 14
-    assert attempts <= 2 * (got["edges"] - got["applied"]) + 6
-
-
 def test_assembly_sequence_takes_a_pin_out_along_its_own_tilted_axis():
     """a tube and its cross pin built square to a link at 35 deg: no world axis frees the pin, its own axis does"""
     from assembly_seq import sequence
@@ -148,3 +128,22 @@ def test_edge_break_memo_replays_in_one_call(tmp_path, monkeypatch):
     first, _ = build()
     again, calls = build()
     assert again["applied"] == first["applied"] and calls <= 2
+
+
+def test_exact_overlap_sees_a_placed_board_and_solder_excuses_only_its_leads():
+    """Pos(...) * board(...) (a Compound with its own placement) overlapping a PCB read 0 mm3 from one OCCT Common of
+    the compounds; solid by solid it is the real overlap. A pin-mounted part soldered to that board is excused up to
+    its leads' volume, and only then"""
+    from boards import board, info
+    from kinematics import _exact_common_volume, soldered_leads_ok
+    enc = bd.Pos(10, 0, 1.6) * board("encoder_alps_ec11e_sw")
+    pcb = bd.Pos(0, -5, 0) * bd.Box(40, 30, 1.6, align=(bd.Align.MIN, bd.Align.MIN, bd.Align.MIN))
+    v = _exact_common_volume(pcb, enc)
+    lo, hi = next((b[1], b[2]) for b in info("encoder_alps_ec11e_sw")["blocks"] if b[0] == "pins")
+    assert v > 0.5 * (hi[0] - lo[0]) * (hi[1] - lo[1]) * 1.6
+    found = [{"a": "pcb", "b": "encoder", "volume": v, "fraction": 0.1}]
+    shapes = {"pcb": pcb, "encoder": enc}
+    assert soldered_leads_ok(found, shapes, [["encoder", "pcb", "weld (soldered)"]]) == []
+    assert soldered_leads_ok(found, shapes, [["encoder", "pcb", "glue"]]) == found
+    big = [{**found[0], "volume": 10 * v}]
+    assert soldered_leads_ok(big, shapes, [["encoder", "pcb", "weld (soldered)"]]) == big

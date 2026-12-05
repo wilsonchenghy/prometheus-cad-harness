@@ -9,8 +9,9 @@
 #   budget     : about 45 GBP of bought parts a lamp.
 #   owned      : nothing; every part bought or made.
 #
-# CAD: SolidCraft (desk_lamp.sc, written by desk_lamp_build.py; open and edit it in SolidCraft: every designed part has
-# its history and the sizes that matter are parameters). This program holds the function: the pose, the springs and
+# CAD: SolidCraft (desk_lamp.sc, written by desk_lamp_build.py, which this program runs itself when it changed:
+# scdesign.build_script, one command per iteration). Open and edit the .sc in SolidCraft: every designed part has
+# its history and the sizes that matter are parameters. This program holds the function: the pose, the springs and
 # cables and the LED wire (built here from the pose, FLEX), the balance, every declaration and requirement; it reads
 # the dimensions from the design (scraft.values) and its parts from the design posed by the same parameters.
 # World: Z up, desk z = 0, the arm reaches toward +X, every joint axis runs along Y (see the build123d program's header
@@ -94,9 +95,11 @@ def at(loc, p):
 
 
 # ---- every dimension lives in the SolidCraft design (edit it there: the parts and these values follow) ----------------
+import scdesign
 import scraft
-SC_DESIGN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "desk_lamp.sc") if "__file__" in globals() else \
-    os.path.join(os.path.dirname(scraft.__file__), "..", "cad_bench", "benchmarks", "sc_parity", "lamp", "solidcraft", "desk_lamp.sc")
+HERE = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else \
+    os.path.join(os.path.dirname(scraft.__file__), "..", "cad_bench", "benchmarks", "sc_parity", "lamp", "solidcraft")
+SC_DESIGN = scdesign.build_script(os.path.join(HERE, "desk_lamp_build.py"))   # rebuilt here whenever the build script changed
 _POSE = dict(SHOULDER=f"{float(SHOULDER)} deg", ELBOW=f"{float(ELBOW)} deg", HEAD=f"{float(HEAD)} deg")
 V = scraft.values(SC_DESIGN, **_POSE)
 BASE_R, SHELL_T, Z_FOOT, DISC_T, DISC_R, Z_TOP = V["BASE_R"], V["SHELL_T"], V["Z_FOOT"], V["DISC_T"], V["DISC_R"], V["Z_TOP"]
