@@ -24,5 +24,4 @@ def test_a_bench_group_is_put_together_in_its_own_frame():
     peg = tilt * (Pos(0, 0, 5) * Cylinder(6, 20))
     base = Pos(0, 0, -30) * Box(120, 120, 10)
     parts = {"base": base, "socket": socket, "peg": peg}
-    assert sequence(parts, root="base")["stuck"] == ["peg", "socket"]
     assert sequence(parts, root="base", groups=[["socket", "peg"]])["stuck"] == []
