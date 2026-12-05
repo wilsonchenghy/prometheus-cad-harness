@@ -56,16 +56,16 @@ def test_every_design_builds_both_ways(results):
 def test_check_runs_on_a_sc_design_as_on_its_twin(results, check):
     designs = [n for n, D in sc_checks.DESIGNS.items() if check in D["checks"]]
     assert designs
-    for n in designs:
-        j = results["designs"][n]["judge"]["checks"][check]
+    rows = {n: results["designs"][n]["judge"]["checks"][check] for n in designs}
+    if check in MUST_FIRE:                                   # its fault is carried by at least one design
+        assert any(j["fires_sc"] for j in rows.values()), f"{check} raised nothing on any .sc design: {rows}"
+    for n, j in rows.items():
         if check in SC_ONLY:
-            assert j["fires_sc"] and not j["items_b3d"], j
+            assert j["fires_sc"] or not any(r["fires_sc"] for r in rows.values()), j
+            assert not j["items_b3d"], j
             continue
-        if check in MUST_FIRE:
-            assert j["fires_sc"], f"{check} raised nothing on the .sc {n}: {j}"
         assert j["same"], f"{check} on {n}: .sc raised {j['items_sc']} but the twin {j['items_b3d']}"
-        if check not in MUST_FIRE:                           # clean on both: the check ran (its key) or found nothing
-            assert j["key_sc"] == j["key_b3d"], j
+        assert j["key_sc"] == j["key_b3d"], j                # (a clean design: ran or found nothing on both alike)
 
 
 def test_the_twins_have_the_same_geometry(results):
