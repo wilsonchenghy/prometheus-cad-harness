@@ -714,4 +714,4 @@ def test_a_design_is_whole_without_its_sidecar(tmp_path):
         want = (Rot(0, 0, a) * cam).location.position
         assert (c.location.position - want).length < 1e-6, (c.location.position, want)
         assert abs(c.volume - cam.volume) < 1e-6 * cam.volume
-    assert (side / "bearing_x.brep").exists() and (side / "camera.own.brep").exists()   # the cache, refilled
+    assert (side / "bearing_x.brep").exists()   # the cache, refilled (a placed part needs no own-frame file: taken back in memory)

@@ -543,11 +543,12 @@ def parts(design, prefix: str = "", only: Optional[list] = None, rename: Optiona
                 src = None
         if src is not None:
             L0 = (part_meta(design).get(base) or {}).get("location")
-            own = sidecar_file(design, f"{base}.own.brep") if L0 else None
-            if L0 and own is None:                     # the own-frame shape, derived from the placed one and kept
-                own = sidecar(design) / f"{base}.own.brep"   # beside the design for the next run (a fresh clone)
-                _derive_own(src, L0, own)
-            exact[base] = _place(src, M) if not (L0 and own is not None and own.exists()) else _place_own(own, M, L0)
+            if not L0:
+                exact[base] = _place(src, M)
+            else:                                      # its own-frame shape: the stored (exact) shape taken back
+                exact[base] = _place_own(_unplaced(src, L0), M, L0)   # through its placement, in memory (a saved
+                #   own-frame BREP derived on an earlier run came back mis-placed: the drone's camera / battery read
+                #   as moved after board() on the released SolidCraft)
     verified = _verified(design)
     for n, f in names.items():
         if n.endswith("#probe"):
@@ -789,8 +790,29 @@ def stored_shape(design: Path, name: str):
                     shape = import_step(t.name)
                 finally:
                     os.unlink(t.name)
+    if shape is None:                                  # a copy of another inserted part (scdesign.shape's twins: a
+        src = (part_meta(design).get(name) or {}).get("copy_of")   # SolidCraft copy, no Import feature of its own)
+        if src and src != name:
+            shape = stored_shape(design, src)
     _BLOBS[key] = shape
     return shape
+
+
+def _unplaced(shape, L0):
+    """``shape`` (a part as inserted, its placement L0 applied) brought back to its own frame, the geometry rewritten
+    and its Location the identity: what <name>.own.brep holds"""
+    import numpy as np
+    from build123d import Compound, Solid
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
+    from OCP.gp import gp_Trsf
+    A = np.eye(4)
+    A[:3, :] = np.array(L0, dtype=float)
+    Ai = np.linalg.inv(A)
+    t = gp_Trsf()
+    t.SetValues(*[float(Ai[i][j]) for i in range(3) for j in range(4)])
+    out = BRepBuilderAPI_Transform(shape.wrapped, t, True).Shape()
+    return Compound(children=[Solid(x.wrapped) for x in Compound(out).solids()])   # (a Compound at the identity,
+    #  its solids baked: what a board's own.brep reads back as)
 
 
 def _place(shape, M):
@@ -839,7 +861,8 @@ def _place_own(own_brep, M, L0):
     total = np.asarray(M, dtype=float) @ A
     t = gp_Trsf()
     t.SetValues(*[float(total[i][j]) for i in range(3) for j in range(4)])
-    return import_brep(str(own_brep)).moved(Location(t))
+    own = import_brep(str(own_brep)) if isinstance(own_brep, (str, Path)) else own_brep
+    return own.moved(Location(t))
 
 
 def _diag(a) -> float:
