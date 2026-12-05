@@ -27,6 +27,14 @@ apply.
 4. `python -m cad_bench.studio_view done out/ fb_NNNN "what you changed"` closes the note.
 5. `python -m cad_bench.studio_view say out/ "text" --parts a,b` tells them something beside the parts.
 
+## Inside SolidCraft (its AI panel, or any `.sc` design)
+
+Edit the design with SolidCraft's own tools and save; check it with the harness:
+`SOLIDCRAFT_CLI=<SolidCraft.app>/Contents/MacOS/solidcraft-cli python -m cad_bench.agent_build design.sc out/` (`--full`
+before calling it done; `studio_view design.sc out/` re-checks on every save). Bought parts come from the harness's
+library, installed as SolidCraft parts by `python -m cad_bench.sc_library build`: insert them by code (`SG90`,
+`NEMA17-40`, `BEARING-608`, `SHCS-M3X10`, `NUT-M3`; `sc_library list` names them all). `docs/solidcraft.md`.
+
 ## Rules
 
 - Requirements before parts: ask how they make parts, who it is for, the budget. Write `CHOICES` with the part you

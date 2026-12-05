@@ -50,6 +50,29 @@ def catalogue() -> dict:
         cat[f"rod_end_{k}"] = (f"Rod end {k}", lambda k=k: pcad.rod_end(size=k), STEEL)
     for k in pcad.MGN:
         cat[f"{k.lower()}_carriage"] = (f"{k} linear guide carriage", lambda k=k: pcad.mgn_carriage(k), STEEL)
+    import drawn_parts
+    for L in (34, 40, 48):
+        cat[f"nema17_{L}"] = (f"NEMA 17 stepper, {L} mm body", lambda L=L: pcad.nema17(L), BLACK)
+    for p in ("stator", "rotor"):
+        cat[f"gl30_{p}"] = (f"CubeMars GL30 gimbal motor ({p})", lambda p=p: pcad.gl30(p), BLACK)
+    cat["sg90_horn"] = ("SG90 single-arm horn", lambda: pcad.sg90_horn(), "#f2f2f0")
+    cat["rpi5_active_cooler"] = ("Raspberry Pi 5 Active Cooler", lambda: drawn_parts.rpi5_active_cooler(), ALU)
+    cat["rpi5_heatsink"] = ("Raspberry Pi 5 SoC heatsink", lambda: drawn_parts.rpi5_heatsink(), ALU)
+    for od, w in ((65, 26), (85, 32)):
+        cat[f"rc_wheel_{od}"] = (f"RC wheel {od} mm", lambda od=od, w=w: [
+            (s, c) for s, c in zip(pcad.rc_wheel(od, w, rim_d=od * 0.8).values(), ("#d9dadc", BLACK))], BLACK)
+    for t in (16, 20, 36):
+        cat[f"gt2_pulley_{t}t"] = (f"GT2 timing pulley {t}T, 5 mm bore",
+                                   lambda t=t: pcad.timing_pulley(t, flange_d=t * 0.64 + 4, hub_d=t * 0.64, hub_l=7,
+                                                                  setscrew_d=3), ALU)
+    for d_in in (3, 5):
+        cat[f"prop_{d_in}in"] = (f"{d_in} inch 3-blade propeller",
+                                 lambda d_in=d_in: pcad.propeller(d_in, d_in, bore=1.6 if d_in < 4 else 5), "#2b2d33")
+    for L in (100, 200, 300, 500):
+        cat[f"extrusion_2020_{L}"] = (f"2020 aluminium extrusion, {L} mm", lambda L=L: pcad.extrusion_2020(L), ALU)
+    for k in pcad.MGN:
+        for L in (100, 200, 300):
+            cat[f"{k.lower()}_rail_{L}"] = (f"{k} linear rail, {L} mm", lambda k=k, L=L: pcad.mgn_rail(L, k), STEEL)
     # fasteners: the common hobby / printer sizes, in common lengths (SHCS-M3X10, BHCS-M3X8, NUT-M3, WASHER-M3)
     lengths = (4, 6, 8, 10, 12, 16, 20, 25, 30, 40)
     for s in ("M2", "M2.5", "M3", "M4", "M5", "M6", "M8"):
