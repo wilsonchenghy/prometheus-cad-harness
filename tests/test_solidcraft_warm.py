@@ -70,7 +70,7 @@ def test_warm_server_is_shared_and_the_journal_replays(cache, tmp_path):
         _plate(d, boss_r=7.0)
         d.save(str(target))
         s3 = dict(d.j.stats)
-    assert not s3["cold"] and 0 < s3["ran"] < s1["ran"], s3
+    assert not s3["cold"] and s3["ran"] < s1["ran"], s3     # (the boss edited in place, or the rest run for real)
     got = scraft.parts(target)["plate"]
     fresh = tmp_path / "fresh.sc"
     with Design(target=fresh) as d:
@@ -256,8 +256,8 @@ def test_a_build_longer_than_the_undo_history_goes_back_by_checkpoint(cache, tmp
 def test_a_changed_feature_is_edited_in_place(cache, tmp_path):
     """a box's size changed, many steps after it unchanged: the build replays them all and edits the box's feature
     in place at save (SolidCraft rebuilds the box and what depends on it); the result is a fresh build's. With an
-    edge search after the change, the build goes back and runs the rest for real instead (its edges would be
-    another body's)."""
+    edge search after the change, its reads are made for real with the history rolled back to there, and the rounds
+    it picks edited in place; the result is still a fresh build's."""
     target = tmp_path / "feat.sc"
 
     def steps(d, w, rounded=False):
@@ -286,8 +286,8 @@ def test_a_changed_feature_is_edited_in_place(cache, tmp_path):
     build(60.0, path=tmp_path / "fresh60.sc")
     same(target, tmp_path / "fresh60.sc")
     build(60.0, rounded=True)
-    st = build(70.0, rounded=True)                           # an edge search after the change: for real
-    assert st["ran"] > 0 and not st.get("features_edited"), st
+    st = build(70.0, rounded=True)                           # an edge search after the change: its reads made for
+    assert not st["cold"] and st.get("read_here"), st        # real at that step, the rounds it picks edited in place
     build(70.0, rounded=True, path=tmp_path / "fresh70.sc")
     same(target, tmp_path / "fresh70.sc")
 
@@ -317,3 +317,52 @@ def test_a_design_saved_before_stamps_is_kept_when_its_script_no_longer_builds(c
     (scraft.sidecar(sc) / "build.key").write_text("stale\n")
     with pytest.raises(scraft.SolidCraftError):
         scdesign.from_script(script)
+
+
+def test_a_changed_part_is_swapped_in_place_and_other_bodies_replay(cache, tmp_path):
+    """a build123d part (d.shape) changed mid-script, with an edge search on another body after it: the part's STEP is
+    swapped in its import feature and every other step replays (the other body's edges are unchanged); a box changed
+    the same way with the rounded body built from it goes back and runs for real. The result is a fresh build's."""
+    from build123d import Box as _Box
+    target = tmp_path / "swap.sc"
+
+    def build(w, path=target, cut_from_plate=False):
+        with Design(target=path) as d:
+            plate = d.box("plate", (40, 30, 6), (0, 0, 3))
+            d.shape("bracket", _Box(w, 10, 10))
+            other = d.box("other", (20, 20, 5), (80, 0, 2.5))
+            if cut_from_plate:
+                d.cut(plate, d.box(None, (w / 4, 5, 20), (0, 0, 0)))
+            d.edge_break(other, 1.0)
+            d.save(str(path))
+            return dict(d.j.stats)
+    build(20.0)
+    st = build(26.0)
+    assert st["ran"] == 0 and st.get("features_edited") == 1 and not st["cold"], st
+    build(26.0, path=tmp_path / "fresh.sc")
+    A, B = scraft.parts(target), scraft.parts(tmp_path / "fresh.sc")
+    assert sorted(A) == sorted(B)
+    for n in A:
+        assert abs(A[n].volume - B[n].volume) < 1e-6 * max(1.0, B[n].volume), n
+    assert A["bracket"].bounding_box().size.X == pytest.approx(26.0)
+
+
+def test_a_moved_part_is_moved_in_place(cache, tmp_path):
+    """a placed part (its STEP in its own frame, then a matrix move) placed elsewhere: the move feature is edited in
+    place (SolidCraft keeps it as a translation and an axis-angle), not every step after it re-run"""
+    from build123d import Box as _Box, Pos as _Pos, Rot as _Rot
+    target = tmp_path / "moved.sc"
+
+    def build(x, path=target):
+        with Design(target=path) as d:
+            d.shape("bracket", _Pos(x, 5, 0) * _Rot(0, 30, 90) * _Box(20, 10, 10))
+            for k in range(20):
+                d.box(f"pin{k}", (1, 1, 4), (100 + 3 * k, 0, 2))
+            d.save(str(path))
+            return dict(d.j.stats)
+    build(0.0)
+    st = build(7.5)
+    assert st["ran"] == 0 and st.get("features_edited") == 1 and not st["cold"], st
+    build(7.5, path=tmp_path / "fresh.sc")
+    A, B = scraft.parts(target)["bracket"], scraft.parts(tmp_path / "fresh.sc")["bracket"]
+    assert (A - B).volume < 1e-6 and (B - A).volume < 1e-6

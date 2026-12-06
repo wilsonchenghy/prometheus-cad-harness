@@ -55,6 +55,8 @@ REGISTRY: Tuple[Check, ...] = (
     Check("harness", "validity", ("check_errors",), "no check crashed"),
     Check("interference", "fit", ("interference",), "no two parts in the same space", flag="interference"),
     Check("floating", "fit", ("floating_parts",), "every part touches the assembly"),
+    Check("loose_screws", "fastening", ("loose_screws",), "every screw clamps a part"),
+    Check("thin_parts", "validity", ("thin_parts",), "no part is a paper-thin skin"),
     Check("motion", "motion", ("motion",), "MOTION poses: collisions, near misses, gears, linkages"),
     Check("joints", "motion", ("joints",), "JOINTS swept over their range"),
     Check("motion_load", "motion", ("motion_load",), "MOTION holds against gravity / springs"),
