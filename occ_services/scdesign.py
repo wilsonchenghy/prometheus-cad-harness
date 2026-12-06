@@ -1227,15 +1227,16 @@ class Design(Library):
                        "end": (p1.X, p1.Y, p1.Z)}
                 if keep is None or not keep(row):
                     rows0.append(r)
-            key = _edge_break_key(solid0, rows0, size, chamfer, (max_len,))
-        except Exception:                              # noqa: BLE001
-            key = None
+            off = _corner(solid0)                       # (where the body sits: the memory is kept relative to it, so a
+            key = _edge_break_key(solid0, rows0, size, chamfer, (max_len, "rel"), off)   # body moved by a layout
+        except Exception:                              # noqa: BLE001      edit gets the same rounds, moved)
+            key, off = None, (0.0, 0.0, 0.0)
         memo = _EB_MEMO.get(key) if key else None
         if memo:
             n0 = len(self.steps)
             try:
                 for kind, picks, r in memo["calls"]:
-                    getattr(self, kind)(body, [tuple(p) for p in picks], r)
+                    getattr(self, kind)(body, [tuple(c + o for c, o in zip(p, off)) for p in picks], r)
                 note = dict(memo["note"])
                 if note.get("left_sharp"):
                     self.notes.append(note)
@@ -1250,7 +1251,7 @@ class Design(Library):
             def call(b, edges, r, *a, **k):
                 out = fn(b, edges, r, *a, **k)
                 if b == body:
-                    calls.append((kind, [[float(c) for c in p] for p in edges], r))
+                    calls.append((kind, [[float(c) - o for c, o in zip(p, off)] for p in edges], r))
                 return out
             return call
         self.fillet, self.chamfer = rec("fillet", f0), rec("chamfer", c0)
@@ -1636,16 +1637,27 @@ class _DiskMemo:
 _EB_MEMO = _DiskMemo("edge_break_memo2.jsonl")
 
 
-def _edge_break_key(solid, rows, size, chamfer, extra=()) -> Optional[str]:
+def _corner(solid) -> tuple:
+    """a body's bounding-box corner, rounded: where it sits (the edge-rounding memory is kept relative to it)"""
+    b = solid.bounding_box()
+    return tuple(round(float(v), 4) for v in (b.min.X, b.min.Y, b.min.Z))
+
+
+def _edge_break_key(solid, rows, size, chamfer, extra=(), off=None) -> Optional[str]:
     """the body's geometry (pcad.geom_key), its sharp outer edges, the size, the kind, ``extra`` and SolidCraft's
-    version: the same body asked the same again gets the same answer"""
+    version: the same body asked the same again gets the same answer. ``off``: the body's geometry and edges taken
+    relative to that point (a body moved, not changed, gets the same key)"""
     try:
         import hashlib
         try:
             from pcad import geom_key
         except ImportError:
             from .pcad import geom_key
-        mids = sorted(tuple(round(c, 4) for c in tuple(r["edge"].position_at(0.5))) for r in rows)
+        o = off or (0.0, 0.0, 0.0)
+        if off is not None:
+            from build123d import Location
+            solid = solid.moved(Location(tuple(-v for v in o)))
+        mids = sorted(tuple(round(c - oo, 4) for c, oo in zip(tuple(r["edge"].position_at(0.5)), o)) for r in rows)
         raw = repr((geom_key(solid), mids, round(float(size), 6), bool(chamfer), extra, scraft.version()))
         return hashlib.sha1(raw.encode()).hexdigest()
     except Exception:                                  # noqa: BLE001
@@ -1761,8 +1773,8 @@ _FEATURE_FIELDS = {                                 # command -> {its parameter:
     "solid.cylinder": {"radius": "radius", "height": "height", "base": "base"},   # values timeline.edit can change
     "solid.sphere": {"radius": "radius", "center": "center"},
     "solid.move": {"translate": "translate", "angle": "angle", "origin": "origin"},
-    "solid.fillet": {"radius": "radius"},
-    "solid.chamfer": {"distance": "distance"},
+    "solid.fillet": {"radius": "radius", "edges": "edges"},   # (edges by points: picked again on a moved body)
+    "solid.chamfer": {"distance": "distance", "edges": "edges"},
     "solid.extrude": {"distance": "distance"},
 }
 
@@ -1771,6 +1783,41 @@ def _geometry_read(q: dict) -> bool:
     """a request whose reply depends on the bodies' geometry (not their names): an edge list, a measurement, a
     body's shape"""
     return any(k in q for k in ("e", "m", "s"))
+
+
+_NO = object()                                      # (_Journal._read_here: not made here)
+
+
+def _move_fields(m) -> dict:
+    """a 3x4 row-major placement as a move feature's fields (SolidCraft keeps a matrix move so: the translation, and
+    the rotation as an angle about an axis through the origin)"""
+    import numpy as np
+    M = np.asarray(m, float).reshape(3, 4)
+    R, tr = M[:, :3], M[:, 3]
+    c = max(-1.0, min(1.0, (np.trace(R) - 1) / 2))
+    ang = float(np.arccos(c))
+    v = np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]])
+    if ang < 1e-12:
+        axis = np.array([0.0, 0.0, 1.0])
+    elif np.pi - ang < 1e-6:                        # (a half turn: the axis from the diagonal)
+        k = int(np.argmax(np.diag(R)))
+        axis = (R[:, k] + np.eye(3)[k]) / np.sqrt(2 * (1 + R[k, k]))
+    else:
+        axis = v / (2 * np.sin(ang))
+    axis = axis / np.linalg.norm(axis)
+    return {"translate": [f"{float(x)!r} mm" for x in tr], "angle": f"{ang!r} rad",
+            "rotate_axis": [float(x) for x in axis], "origin": ["0 mm", "0 mm", "0 mm"]}
+
+
+def _names(x) -> set:
+    """every string in a request (body names among them): what a pending feature edit may change"""
+    if isinstance(x, str):
+        return {x}
+    if isinstance(x, dict):
+        return set().union(*(_names(v) for v in x.values())) if x else set()
+    if isinstance(x, (list, tuple)):
+        return set().union(*(_names(v) for v in x)) if x else set()
+    return set()
 
 
 def _plain(q):
@@ -1800,6 +1847,7 @@ class _Journal:
         self.prev: list = []
         self.new: list = []
         self.i = 0                                  # the next journal entry to match
+        self.tainted: set = set()                   # names in the pending feature edits and the steps built on them
         self.live = False                           # following the journal until the first step that differs
         self.stats = {"replayed": 0, "ran": 0, "cold": False}
         self.lock = scraft._daemon_lock(self.dir.name)
@@ -1823,8 +1871,12 @@ class _Journal:
         self.base: dict = {}                        # parameter -> the expression its parameters.add step holds
         self.now: dict = {}                         # parameter -> the expression the engine's design holds now
         self.script: dict = {}                      # parameter -> the expression this build asked (in order)
+        self.bodies: set = set()                    # every body name the last build listed (what taints spread by)
         if ok:
             self.prev = list(prev.get("entries") or [])
+            for e in self.prev:
+                if e.get("q") == {"b": 1} and isinstance(e.get("r"), list):
+                    self.bodies.update(x for x in e["r"] if isinstance(x, str))
             self.base = dict(prev.get("base") or {})
             self.now = dict(prev.get("now") or {})
             scraft._daemon_state(scraft.daemon_key(target), params={})   # (a pose's parameters: restored away)
@@ -1833,6 +1885,10 @@ class _Journal:
             self.stats["cold"] = True
         self.changes = 0                            # changes run for real in this build (checkpoint spacing)
         self.patches: list = []                     # (entry index, {"feature", "set"}): feature edits pending
+        self.applied: list = []                     # edits already made in the engine (a read of an edited body)
+        self.marker: Optional[int] = None           # the history rolled back to here (features kept), else at its end
+        self.last_ref = None                        # the feature the latest step made: its id, or ("name", n) (an import)
+        self.before_names: Optional[list] = None    # the design's bodies before the first edit was made
         if not ok:
             self._start()
         elif self.prev and "start" in (self.prev[0].get("q") or {}):
@@ -1849,8 +1905,11 @@ class _Journal:
     def io(self, q: dict, do: Callable, mutating: bool):
         q = _plain(q)
         self._note_param(q)
-        if not self.live and self.patches and _geometry_read(q):
-            self._go_live()                         # (a read of geometry a pending feature edit changes: for real)
+        if not self.live and (self.patches or self.applied) and _geometry_read(q) and _names(q) & self.tainted:
+            r = self._read_here(q, do)              # (a read of geometry an edit changes: made for real with the
+            if r is not _NO:                        #  history rolled to this step; another body's reads stand,
+                return r                            #  their replies unchanged)
+            self._go_live()
         if not self.live:
             fp = self._feature_patch(q) if self.i < len(self.prev) and self.prev[self.i].get("q") != q else None
             if self.i < len(self.prev) and (self.prev[self.i].get("q") == q or self._patchable(q) or fp):
@@ -1859,7 +1918,11 @@ class _Journal:
                 self.i += 1                         #  is set on the finished design: parametric, as in the app;
                 if fp:                              #  a feature's new values: edited in place at save)
                     self.patches.append((len(self.new), fp))
+                    self.tainted |= _names(q.get("p")) & self.bodies
+                elif self.patches and mutating and _names(q.get("p")) & self.tainted:
+                    self.tainted |= _names(q.get("p")) & self.bodies   # (built from an edited body: changed too)
                 self.new.append(e)
+                self._track(e)
                 self.stats["replayed"] += 1
                 if "err" in e:
                     raise scraft.SolidCraftError(e["err"])
@@ -1874,6 +1937,7 @@ class _Journal:
             raise
         e["r"] = r
         self.new.append(e)
+        self._track(e)
         self.stats["ran"] += 1
         if mutating:
             self._after_change(e)
@@ -1931,11 +1995,13 @@ class _Journal:
         """a group of exchanges as one entry (edge_break): replayed as a whole (its inner entries skipped) when
         ``q`` matches, else run for real with its inner entries journaled inside it"""
         q = _plain(q)
-        if not self.live and self.patches:
-            self._go_live()
+        if not self.live and (self.patches or self.applied) and _names(q) & self.tainted:
+            self._go_live()                         # (an edited body's group: for real; another body's stands)
         if not self.live and self.i < len(self.prev) and self.prev[self.i].get("q") == q:
             n = int(self.prev[self.i].get("n") or 0)
             self.new.extend(dict(e) for e in self.prev[self.i:self.i + 1 + n])
+            for e in self.prev[self.i:self.i + 1 + n]:
+                self._track(e)
             e = self.prev[self.i]
             self.i += 1 + n
             self.stats["replayed"] += 1 + n
@@ -1973,6 +2039,20 @@ class _Journal:
         pe = self.prev[self.i]
         pq = pe.get("q") or {}
         c = q.get("c")
+        if c == "file.insert_step" and pq.get("c") == c and "err" not in pe:     # the same part, new geometry (a
+            a, b = dict(q.get("p") or {}), dict(pq.get("p") or {})             #  d.shape whose solid changed): its
+            if a.pop("path", None) and b.pop("path", None) and a == b and a.get("name"):   # STEP swapped in place,
+                try:                                                          #  not every step after it re-run
+                    return {"feature": a["name"], "set": {"step": Path(q["p"]["path"]).read_text()}}
+                except OSError:
+                    return None
+        if c == "solid.move" and pq.get("c") == c and "err" not in pe and isinstance(pe.get("r"), dict):
+            a, b = dict(q.get("p") or {}), dict(pq.get("p") or {})
+            m = a.pop("matrix", None)
+            if m is not None and b.pop("matrix", None) is not None and a == b:   # a placement moved: the feature
+                res = (pe["r"].get("results") or [None])[-1] if "results" in pe["r"] else pe["r"]   # keeps it as
+                fid = res.get("feature") if isinstance(res, dict) else None                       # axis-angle
+                return {"feature": fid, "set": _move_fields(m)} if isinstance(fid, int) else None
         if c not in _FEATURE_FIELDS or pq.get("c") != c or "err" in pe or not isinstance(pe.get("r"), dict):
             return None
         res = (pe["r"].get("results") or [None])[-1] if "results" in pe["r"] else pe["r"]   # (a batch's reply)
@@ -1994,33 +2074,119 @@ class _Journal:
         """the pending feature edits made in the engine (timeline.edit: each feature and what depends on it rebuilt,
         nothing else), checked: no feature newly failing and the same bodies as before. False: not applied (the
         caller goes back to before the first one and runs the rest for real)"""
-        if not self.patches:
+        if not self.patches and not self.applied:
             return True
-        before = sorted(b["name"] for b in (self._inspect().get("bodies") or []))
         try:
-            for _, fp in self.patches:
-                got = self.s.execute("timeline.edit", feature=fp["feature"], set=fp["set"])
-                if isinstance(got, dict) and got.get("failing"):
-                    raise scraft.SolidCraftError(f"timeline.edit {fp}: {got['failing']}")
+            ins = self._inspect()
+            before = self.before_names if self.before_names is not None else \
+                sorted(b["name"] for b in (ins.get("bodies") or []))
+            tl = ins.get("timeline") or []
+            edits = self._resolve(tl, self.patches)
+            order = {f.get("id"): k for k, f in enumerate(tl)}
+            rolled = self.marker is not None or (len(edits) > 1 and all(f in order for f, _ in edits))
+            if rolled and self.marker is None:          # several edits: the history rolled back to before the first,
+                self.s.execute("timeline.rollback", position=min(order[f] for f, _ in edits))   # so what follows
+            try:                                                                                # rebuilds once
+                for fid, fp in edits:
+                    got = self.s.execute("timeline.edit", feature=fid, set=fp["set"])
+                    if isinstance(got, dict) and got.get("failing"):
+                        raise scraft.SolidCraftError(f"timeline.edit {fp}: {got['failing']}")
+            finally:
+                if rolled:
+                    got = self.s.execute("timeline.roll_to_end")
+                    self.marker = None
+            if rolled and isinstance(got, dict) and got.get("failing"):
+                raise scraft.SolidCraftError(f"rebuild after the edits: {got['failing']}")
         except scraft.SolidCraftError:
             return False
         after = sorted(b["name"] for b in (self._inspect().get("bodies") or []))
         if after != before:
             return False
-        first = self.patches[0][0]
+        first = min(k for k, _ in self.applied[:1] + self.patches[:1])
         for e in self.new[first:]:                  # (checkpoints after the first edit hold the old geometry)
             e.pop("cp", None)
-        self.stats["features_edited"] = len(self.patches)
-        self.patches = []
+        self.stats["features_edited"] = len(self.patches) + len(self.applied)
+        self.patches, self.tainted, self.applied, self.before_names = [], set(), [], None
         return True
+
+    def _resolve(self, tl: list, patches: list) -> list:
+        """(feature id, edit) for each pending edit: an imported part's feature found by its name"""
+        byname = {f.get("name"): f.get("id") for f in tl}
+        out = []
+        for _, fp in patches:
+            fid = fp["feature"]
+            if isinstance(fid, str):                    # (an import's reply names its component, not its feature)
+                fid = byname.get(fid)
+                if not isinstance(fid, int):
+                    raise scraft.SolidCraftError(f"no feature named {fp['feature']!r}")
+            out.append((fid, fp))
+        return out
+
+    def _track(self, e: dict) -> None:
+        """the feature the latest step made (where a read of an edited body rolls the history to)"""
+        q, r = e.get("q") or {}, e.get("r")
+        if q.get("c") == "file.insert_step" and (q.get("p") or {}).get("name"):
+            self.last_ref = ("name", q["p"]["name"])
+            return
+        res = (r.get("results") or [None])[-1] if isinstance(r, dict) and "results" in r else r
+        if isinstance(res, dict) and isinstance(res.get("feature"), int):
+            self.last_ref = res["feature"]
+
+    def _read_here(self, q: dict, do: Callable):
+        """a read of a body an edit changed, made for real: the pending edits made in the engine with the history
+        rolled back to this step (what follows is not rebuilt; a later such read rolls it on, the save rolls it to
+        the end), the read answered by the engine as it is here. The steps after it still replay. _NO if the step's
+        place in the history is not known or an edit fails (the caller runs the rest for real)."""
+        try:
+            ins = self._inspect()
+            tl = ins.get("timeline") or []
+            ref = self.last_ref
+            if isinstance(ref, tuple):
+                ids = [f.get("id") for f in tl if f.get("name") == ref[1]]
+                ref = ids[-1] if ids else None
+            pos = next((k + 1 for k, f in enumerate(tl) if f.get("id") == ref), None)
+            if pos is None:
+                return _NO
+            if self.before_names is None:
+                self.before_names = sorted(b["name"] for b in (ins.get("bodies") or []))
+            edits = self._resolve(tl, self.patches)
+            if self.marker is None:
+                self.s.execute("timeline.rollback", position=pos)
+                self.marker = pos
+            for fid, fp in edits:
+                got = self.s.execute("timeline.edit", feature=fid, set=fp["set"])
+                if isinstance(got, dict) and got.get("failing"):
+                    return _NO
+            if pos != self.marker:
+                self.s.execute("timeline.rollback", position=pos)
+                self.marker = pos
+        except scraft.SolidCraftError:
+            return _NO
+        self.applied += self.patches
+        self.patches = []
+        e = {k: v for k, v in self.prev[self.i].items()}
+        e["q"] = q
+        self.i += 1
+        try:
+            e["r"] = do()
+        except scraft.SolidCraftError as ex:
+            e.pop("r", None)
+            e["err"] = str(ex)
+            self.new.append(e)
+            raise
+        e.pop("err", None)
+        self.new.append(e)
+        self.stats["read_here"] = self.stats.get("read_here", 0) + 1
+        return e["r"]
 
     def _go_live(self):
         """the first step that differs from the journal: the engine back to the state after the matched steps (the
         last checkpoint among them restored, the matched changes after it run again), then on for real. With
         feature edits pending, from the last checkpoint before the first of them (they run as steps instead)."""
         self.live = True
-        lim = self.patches[0][0] if self.patches else len(self.new)
-        self.patches = []
+        firsts = [k for k, _ in self.applied[:1] + self.patches[:1]]
+        lim = min(firsts) if firsts else len(self.new)
+        self.patches, self.tainted, self.applied, self.marker = [], set(), [], None
         c = next((k for k in range(min(lim, len(self.new)) - 1, -1, -1) if "cp" in self.new[k]), None)
         if c is None:
             return self._cold()
@@ -2448,6 +2614,10 @@ def from_script(build_py, out=None, inputs: Iterable = (), **kw) -> str:
     stamp.write_text(key + "\n")
     BUILD_NOTES[str(path)] = list(notes or []) if isinstance(notes, (list, tuple)) else []
     BUILD_SECONDS[str(path)] = round(time.time() - t0, 2)
+    try:                                             # open in the person's SolidCraft tab: shown there now
+        scraft.show_built(path)
+    except Exception:
+        pass
     return str(path)
 
 

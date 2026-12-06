@@ -770,6 +770,35 @@ def paint(design, colors: Optional[dict] = None, bought=(), session=None) -> int
     return sum(len(v) for v in by_colour.values())
 
 
+def live_key(design, colors: Optional[dict] = None) -> str:
+    """the design's file and the colours it is shown in: what the open tab last showed (occ_runner, from_script)"""
+    return hashlib.sha1(Path(design).read_bytes()
+                        + json.dumps(sorted((colors or {}).items())).encode()).hexdigest()
+
+
+def live_colors_file(design) -> Path:
+    """the colours a round last painted the design's open tab in (the cache, not beside the design: no repo noise)"""
+    return _mk(CACHE / "live") / (daemon_key(Path(design).resolve()) + ".json")
+
+
+def show_built(design) -> bool:
+    """right after a build wrote ``design``: shown in the person's SolidCraft tab if it is open there, in the colours
+    the last round painted it (kept beside the design), before the program and the checks run: the geometry on
+    screen in the build's time. The round's own paint then finds it current."""
+    if live_design() != os.path.realpath(design):
+        return False
+    try:
+        got = json.loads(live_colors_file(design).read_text())
+        cols = {k: tuple(v) for k, v in (got.get("colors") or {}).items()}
+        bought = got.get("bought") or ()
+    except (OSError, ValueError, AttributeError):
+        cols, bought = {}, ()
+    if not show_live(design, cols, bought):
+        return False
+    live_colors_file(design).with_suffix(".key").write_text(live_key(design, cols))
+    return True
+
+
 def live_design(port: int = int(os.environ.get("SOLIDCRAFT_PORT", 7878))) -> Optional[str]:
     """The file of the design the person's SolidCraft window shows (the app open with its control port), else None."""
     if not _port_open(port):

@@ -320,7 +320,8 @@ COLORS = {"box": "#ececea"}
 # ---- looks: the form checks (off-library, stand-ins, raw edges, stacked plates, pass-through, coaxial, radii, ledge) --
 def looks_design(d):
     """a servo drawn as a box; two raw plates a millimetre apart with bores 0.4 mm off one axis; a bought shaft poking
-    out of the lower plate; a knob with five unrelated radii; a block with a near-flush step; a part in two pieces"""
+    out of the lower plate; a knob with five unrelated radii; a block with a near-flush step; a part in two pieces;
+    a 0.3 mm hood on the step and a screw standing on a post with nothing under its head"""
     d.box("servo_fake", (23, 12, 23), (-20, 30, 11.5))
     a = d.box_corner("plate_a", (60, 40, 4), (20, -20, 30))                      # the two plates on top: their gap
     d.cut(a, d.cylinder(None, 2.0, 6.0, (40, 0, 29)))                              # reaches the assembly's outside
@@ -333,6 +334,10 @@ def looks_design(d):
     step = d.box_corner("step", (30, 30, 10), (-80, -15, 0))
     d.fuse(step, d.box_corner(None, (29.4, 14, 4), (-79.7, -15, 10)))
     d.shape("two_piece", Pos(0, 60, 5) * (Box(10, 10, 10) + Pos(20, 0, 0) * Box(10, 10, 10)))
+    d.box_corner("hood", (12, 12, 0.3), (-78, 1, 10))                             # a skin, not a part, on the step
+    d.cylinder("post", 4.0, 8.0, (-58, 8, 10))                                      # a screw standing on a post: its
+    d.shape("screw_post", Pos(-58, 8, 18) * (Pos(0, 0, 1.5) * Cylinder(2.75, 3)     #  head clamps nothing
+                                             + Pos(0, 0, -3) * Cylinder(1.5, 6)))
 
 
 LOOKS_CONSTS = {}
@@ -504,7 +509,7 @@ DESIGNS: Dict[str, Dict[str, Any]] = {
                   "decls": ["ELECTRICAL", "BOARDS", "THERMAL", "CONNECTORS", "PCBS", "HIDDEN_OK"]},
     "looks": {"fn": looks_design, "consts": LOOKS_CONSTS, "pose": {}, "decl": LOOKS_DECL, "full": True,
               "checks": ["off_library", "stand_ins", "edge_breaks", "stacked_faces", "pass_through", "near_coaxial",
-                         "radius_families", "ledges", "seams", "solids", "floating"],
+                         "radius_families", "ledges", "seams", "solids", "floating", "loose_screws", "thin_parts"],
               "decls": ["INTENT", "CHECKS", "FINISHES"]},
     "walker": {"fn": walker_design, "consts": WALKER_CONSTS, "pose": {"G": "deg"}, "decl": WALKER_DECL,
                "checks": ["stance", "support", "wheels", "ball_joints", "motion", "joint_torque"],

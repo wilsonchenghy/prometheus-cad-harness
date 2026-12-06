@@ -472,6 +472,15 @@ def check_feedback(res: Dict[str, Any], looks: bool = False) -> List[str]:
         problems.append(f"{len(fi)} screw hole(s) face the outside with nothing modelled on them (mounting holes?): " +
                         "; ".join(f["why"] for f in fi[:3]) + (" ..." if len(fi) > 3 else "") +
                         " Declare each interface (FEATURE_PURPOSE) so a reviewer knows what it is for, or remove it.")
+    if res.get("loose_screws"):
+        ls = res["loose_screws"]
+        problems.append(f"{len(ls)} screw(s) clamp nothing (each touches fewer than two parts: a head bearing on one, the "
+                        f"thread in another or a nut): " + "; ".join(f"{r['part']} at {tuple(r['at'])}" for r in ls[:4]) +
+                        (" ..." if len(ls) > 4 else "") + ". Give each a part to clamp (counterbored into it) or remove it.")
+    if res.get("thin_parts"):
+        problems.append("Paper-thin parts (mean wall under 0.6 mm, a skin, not a part): " +
+                        ", ".join(f"{r['part']} ({r['thickness']} mm)" for r in res["thin_parts"][:6]) +
+                        ". Make each a closed shell 1.5-2.5 mm thick, joined to what holds it.")
     if res.get("floating_parts"):
         problems.append(f"Floating parts: {', '.join(repr(n) for n in res['floating_parts'])} do not touch the rest of the "
                         f"assembly (nothing within 0.5 mm). Add the support/pin/boss they sit on, or move them into contact.")

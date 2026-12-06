@@ -94,7 +94,7 @@ NODES: Tuple[Node, ...] = (
     Node("cnc_bed_fit", writes=("cnc", "bed_fit", "process_missing", "choices_missing", "choices"), est_s=1.0,
          checks=("cnc", "bed_fit", "process", "choices")),
     Node("interference", writes=("interference",), view="mirrored", est_s=2.0, occ=True, checks=("interference",)),
-    Node("floating", writes=("floating_parts",), view="mirrored", est_s=1.0, checks=("floating",)),
+    Node("floating", writes=("floating_parts", "loose_screws", "thin_parts"), view="mirrored", est_s=1.0, checks=("floating", "loose_screws", "thin_parts")),
     Node("stance", writes=("stance",), reads=("mass",), est_s=0.2, checks=("stance",)),
     Node("attachment", ctx_out=("att",), est_s=1.0, step="_graph_attachment"),
     Node("motion", writes=("motion", "tendons"), reads=("mass", "stance"),

@@ -31,7 +31,8 @@ MUST_FIRE = {"spec", "solids", "size_limit", "harness", "interference", "floatin
              "actuators", "play", "require", "tendons", "drive", "wheels", "ball_joints", "stance", "support", "balance",
              "fastening", "bolts", "screw_access", "structure", "joint_loads", "electrical", "pcbs", "boards", "thermal",
              "connectors", "bed_fit", "cnc", "process", "choices", "feature_audit", "stacked_faces", "pass_through",
-             "edge_breaks", "off_library", "stand_ins", "ledges", "radius_families", "near_coaxial"}
+             "edge_breaks", "off_library", "stand_ins", "ledges", "radius_families", "near_coaxial", "loose_screws",
+             "thin_parts"}
 SC_ONLY = sc_checks.SC_ONLY                      # a check that only exists for SolidCraft designs
 
 

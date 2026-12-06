@@ -27,7 +27,8 @@
   "overnight/bt_speaker.py": "Bluetooth speaker",
   "overnight/macropad.py": "Macropad",
   "chair.py": "Beech chair",
-  "teapot/teapot.py": "Teapot"
+  "teapot/teapot.py": "Teapot",
+  "solidcraft/quadruped_qdd_sc.py": "QDD quadruped (SolidCraft)"
  },
  "hide": [
   "social_wheelbot/tether_frame.py"
@@ -35,6 +36,7 @@
  "thumbs": {},
  "about": {
   "rc_basher.py": "1/10 off-road RC basher for under $100: laser-cut POM deck, printed double wishbones and shocks, brushed 540, 27 mm clearance.",
-  "overnight/generalist_style_gripper.py": "A one-DoF cobot gripper matched to Generalist AI's photos: two geared single-pivot fingers (V opening, 2-110 mm) on one STS3250 servo, a wrist camera on a bar, yellow claw fingertips swapped with 3 screws."
+  "overnight/generalist_style_gripper.py": "A one-DoF cobot gripper matched to Generalist AI's photos: two geared single-pivot fingers (V opening, 2-110 mm) on one STS3250 servo, a wrist camera on a bar, yellow claw fingertips swapped with 3 screws.",
+  "solidcraft/quadruped_qdd_sc.py": "12-actuator QDD quadruped built in SolidCraft + Prometheus mode: two-tone shell with motor pods, machined thigh trays with enclosed belts, tapered shins and rubber boots, a Raspberry Pi 5 and 4S pack inside; editable in SolidCraft."
  }
 }
