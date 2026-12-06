@@ -22,6 +22,7 @@ The CLI is found as ``$SOLIDCRAFT_CLI``, then ``solidcraft-cli`` on PATH, then a
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -730,15 +731,16 @@ def parts(design, prefix: str = "", only: Optional[list] = None, rename: Optiona
     return out
 
 
-def paint(design, colors: Optional[dict] = None, bought=()) -> int:
+def paint(design, colors: Optional[dict] = None, bought=(), session=None) -> int:
     """Give every body of a design the colour the harness's viewer shows it in, saved into the design (so it opens
     coloured in SolidCraft): the program's COLORS ({part: (r, g, b)}), a bought part's own colour (scdesign.shape's
     meta), bought parts dark, the rest the renderer's palette in turn. Bodies "name#k" take name's colour; probes are
-    left alone. Returns the number of bodies painted."""
+    left alone. Returns the number of bodies painted. ``session``: paint through it (the person's open window,
+    show_live) instead of a headless one, and save it to its own file."""
     from render_mesh import PALETTE, PURCHASED_RGB
     colors, meta, bought = dict(colors or {}), part_meta(design), set(bought)
     hexc = lambda c: "#%02x%02x%02x" % tuple(int(round(float(v) * (255 if max(c) <= 1 else 1))) for v in tuple(c)[:3])
-    with Session(design=str(design)) as s:
+    with (contextlib.nullcontext(session) if session is not None else Session(design=str(design))) as s:
         by_colour: dict = {}
         k = 0
         for b in s.call("inspect_design")["bodies"]:
@@ -761,8 +763,37 @@ def paint(design, colors: Optional[dict] = None, bought=()) -> int:
             by_colour.setdefault(hexc(c), []).append(name)
         for col, bodies in by_colour.items():
             s.call("call_command", id="appearance.assign", params={"bodies": bodies, "color": col})
-        s.save(str(design))
+        if session is not None:
+            s.call("call_command", id="file.save", params={})
+        else:
+            s.save(str(design))
     return sum(len(v) for v in by_colour.values())
+
+
+def live_design(port: int = int(os.environ.get("SOLIDCRAFT_PORT", 7878))) -> Optional[str]:
+    """The file of the design the person's SolidCraft window shows (the app open with its control port), else None."""
+    if not _port_open(port):
+        return None
+    try:
+        with Session(connect=f"127.0.0.1:{port}", timeout=20) as s:
+            p = s.call("inspect_design").get("path")
+        return os.path.realpath(p) if p else None
+    except Exception:
+        return None
+
+
+def show_live(design, colors: Optional[dict] = None, bought=(), port: int = int(os.environ.get("SOLIDCRAFT_PORT", 7878))) -> bool:
+    """If the person's SolidCraft window shows ``design``: read it again from disk (a rebuild wrote it) and paint it
+    there, in their own tab, saved; no copy to open. False if the window shows something else (or has unsaved
+    edits of theirs, which a reload would lose)."""
+    if live_design(port) != os.path.realpath(design):
+        return False
+    with Session(connect=f"127.0.0.1:{port}") as s:
+        if s.call("inspect_design").get("dirty"):
+            return False
+        s.call("call_command", id="file.revert_saved", params={})
+        paint(design, colors, bought, session=s)
+    return True
 
 
 BOUGHT_WORDS = ("servo", "motor", "stepper", "nema", "screw", "bolt", "nut", "washer", "bearing", "insert", "shcs",
@@ -1341,6 +1372,25 @@ def launch(design=None, port: int = int(os.environ.get("SOLIDCRAFT_PORT", 7878))
     raise SolidCraftError(f"SolidCraft did not open its control port {port} within {wait:.0f} s")
 
 
+def _glow():
+    """The glow round the SolidCraft window (sc_glow.swift, built once with swiftc into the cache): a process that
+    lives while its stdin is open. None off macOS, without swiftc, or with SOLIDCRAFT_GLOW=0."""
+    if sys.platform != "darwin" or os.environ.get("SOLIDCRAFT_GLOW") == "0":
+        return None
+    try:
+        src = Path(__file__).with_name("sc_glow.swift")
+        exe = CACHE / "glow" / ("sc_glow-" + hashlib.sha1(src.read_bytes()).hexdigest()[:12])
+        if not exe.exists():
+            _mk(exe.parent)
+            tmp = exe.with_suffix(".tmp")
+            subprocess.run(["swiftc", "-O", str(src), "-o", str(tmp)], check=True, capture_output=True, timeout=300)
+            os.replace(tmp, exe)
+        return subprocess.Popen([str(exe)], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, start_new_session=True)
+    except Exception:
+        return None
+
+
 # ---- MCP client -----------------------------------------------------------------------------------------------------
 
 class Session:
@@ -1358,6 +1408,7 @@ class Session:
         self._id = 0
         self._err: list = []
         self.p = None
+        self._glow = None
         self.http = http                           # (url, token): a warm server (daemon) over Streamable HTTP
         self._sid = None
         self._conn = None
@@ -1373,6 +1424,7 @@ class Session:
                 connect = launch(design)
                 design = design if was_open else None      # (a launched app opened it already)
             args += ["--connect", connect]
+            self._glow = _glow()               # (a glow round the window while the harness edits it)
         else:
             args += ["--headless"]
         to_warm = None
@@ -1530,6 +1582,12 @@ class Session:
         return self.call("save", path=str(path), overwrite=overwrite)
 
     def close(self):
+        if self._glow is not None:
+            try:
+                self._glow.stdin.close()
+            except Exception:
+                pass
+            self._glow = None
         if self.http is not None:                  # (the server lives on: the daemon's design is shared)
             try:
                 if self._conn is not None:

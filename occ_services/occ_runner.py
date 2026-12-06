@@ -1753,6 +1753,16 @@ def run_job(job: dict) -> dict:
                             _fh.write(_key)
                     except Exception as _e:          # an uncoloured copy is still the design
                         result.setdefault("check_errors", []).append({"check": "solidcraft_paint", "error": str(_e)[:300]})
+                _lstamp = _f + ".live"               # the person has this design open in SolidCraft: rebuilt and
+                _lkey = _hl.sha1(open(_f, "rb").read() + json.dumps(sorted(_cols.items())).encode()).hexdigest()
+                if not (os.path.exists(_lstamp) and open(_lstamp).read() == _lkey):   # painted in their own tab
+                    try:
+                        if _sc.show_live(_f, _cols, ns.get("PURCHASED") or ()):
+                            with open(_lstamp, "w") as _fh:   # (keyed on the painted file: the next round skips it)
+                                _fh.write(_hl.sha1(open(_f, "rb").read()
+                                                   + json.dumps(sorted(_cols.items())).encode()).hexdigest())
+                    except Exception as _e:
+                        result.setdefault("check_errors", []).append({"check": "solidcraft_live", "error": str(_e)[:300]})
                 _row = {"design": os.path.basename(_f), "file": f"solidcraft/{os.path.basename(_f)}", "source": _f}
                 _mesh = sorted({str(w.get("body")) for w in getattr(_sc, "WARNINGS", []) or []
                                 if w.get("design") == _f and w.get("loaded") == "mesh"})
