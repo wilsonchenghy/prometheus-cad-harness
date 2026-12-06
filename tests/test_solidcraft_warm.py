@@ -27,13 +27,14 @@ from scdesign import Design                                  # noqa: E402
 def cache(tmp_path_factory):
     """an empty cache of its own: the servers it starts are stopped at the end"""
     d = tmp_path_factory.mktemp("scraft_cache")
-    old = scraft.CACHE, scdesign._STEPS
+    old = scraft.CACHE, scdesign._STEPS, scraft.BODIES
     scraft.CACHE = d
+    scraft.BODIES = d / "bodies"                             # (else a body an earlier run cached comes back from it)
     scdesign._STEPS = d / "steps"
     os.environ["SCRAFT_CACHE"] = str(d)                      # (the keeper processes read it)
     yield d
     scraft.stop_daemons()
-    scraft.CACHE, scdesign._STEPS = old
+    scraft.CACHE, scdesign._STEPS, scraft.BODIES = old
     os.environ.pop("SCRAFT_CACHE", None)
 
 
