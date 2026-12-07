@@ -79,6 +79,30 @@ def material_density(material) -> Optional[float]:
     return next((rho for word, rho in MATERIAL_DENSITY if word in m), None) if m else None
 
 
+def _paint_later(copy, cols, bought, stamp, key) -> None:
+    """scraft.paint(copy, cols, bought) in a detached process, then the stamp written: the round does not wait for
+    SolidCraft to open and recompute the copy. A paint of the same copy still running is left to finish."""
+    import subprocess
+    import tempfile
+    lock = copy + ".painting"
+    try:
+        if os.path.exists(lock) and time.time() - os.path.getmtime(lock) < 300:
+            return
+        open(lock, "w").close()
+    except OSError:
+        return
+    fd, args = tempfile.mkstemp(suffix=".json", prefix="paint_")
+    with os.fdopen(fd, "w") as fh:
+        json.dump({"copy": copy, "cols": {k: list(v) for k, v in cols.items()}, "bought": [str(b) for b in bought],
+                   "stamp": stamp, "key": key, "lock": lock}, fh)
+    code = ("import json, os, sys; sys.path.insert(0, %r); import scraft; a = json.load(open(%r)); os.unlink(%r)\n"
+            "try:\n    scraft.paint(a['copy'], {k: tuple(v) for k, v in a['cols'].items()}, a['bought'])\n"
+            "    open(a['stamp'], 'w').write(a['key'])\n"
+            "finally:\n    os.path.exists(a['lock']) and os.unlink(a['lock'])\n") % (os.path.dirname(__file__), args, args)
+    subprocess.Popen([sys.executable, "-c", code], start_new_session=True, stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def _mass_properties(parts, ns, keep: Optional[dict] = None) -> dict:
     """Mass, centre of gravity and inertia of the model. Masses: MASSES = {part: grams} for what the designer knows
     (motors, batteries, servos), DENSITY = {part: g/cm3} (or one number) for printed or stock parts, else printed
@@ -1747,12 +1771,11 @@ def run_job(job: dict) -> dict:
                 _stamp = _copy + ".painted"
                 if not (os.path.exists(_copy) and os.path.exists(_stamp) and open(_stamp).read() == _key):
                     _sh.copyfile(_f, _copy)
-                    try:
-                        _sc.paint(_copy, _cols, ns.get("PURCHASED") or ())
-                        with open(_stamp, "w") as _fh:
-                            _fh.write(_key)
-                    except Exception as _e:          # an uncoloured copy is still the design
+                    try:                             # painted in the background: opening the copy headless
+                        _paint_later(_copy, _cols, ns.get("PURCHASED") or (), _stamp, _key)   # recomputes its whole
+                    except Exception as _e:          # timeline (26 s of a 75 s round, Dec 7) and nothing in the
                         result.setdefault("check_errors", []).append({"check": "solidcraft_paint", "error": str(_e)[:300]})
+                        #   round reads the colours; an uncoloured copy is still the design until it lands
                 _lstamp = str(_sc.live_colors_file(_f).with_suffix(".key"))   # open in SolidCraft: rebuilt and
                 try:                                 # painted in their own tab (from_script shows a rebuild there at
                     _bt = list(ns.get("PURCHASED") or ()) if isinstance(ns.get("PURCHASED"), (list, tuple, set)) else []

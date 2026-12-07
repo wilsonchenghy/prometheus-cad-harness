@@ -140,6 +140,24 @@ def test_parts_export_from_the_build_server_without_reopening(cache, tmp_path):
     assert scraft.values(target, A="45 deg")["A"] == pytest.approx(45.0)
 
 
+def test_reading_the_parts_of_a_design_with_bought_parts_keeps_the_next_build_warm(cache, tmp_path):
+    """a design with a bought part: its save writes the exact shape into the .sc after SolidCraft's save (the file
+    changes again). Reading its parts must still find the build's document on the server, not open the file
+    there again: that replaced the document, and the next build replayed nothing (38 s instead of 3, Dec 7)."""
+    target = tmp_path / "bought.sc"
+
+    def build(w):
+        with Design(target=target) as d:
+            d.box("plate", (w, 20, 4), (0, 0, 2))
+            d.shape("bolt", bd.Pos(0, 0, 4) * bd.Cylinder(1.5, 8))
+            d.save(str(target))
+            return dict(d.j.stats)
+    build(40)
+    assert set(scraft.parts(target)) >= {"plate", "bolt"}
+    s2 = build(42)
+    assert not s2["cold"] and s2["replayed"] > 0, s2
+
+
 def test_from_script_rebuilds_only_when_the_script_changed(cache, tmp_path):
     script = tmp_path / "widget_build.py"
     script.write_text(

@@ -1248,8 +1248,9 @@ class Design(Library):
         if memo:
             n0 = len(self.steps)
             try:
-                for kind, picks, r in memo["calls"]:
-                    getattr(self, kind)(body, [tuple(c + o for c, o in zip(p, off)) for p in picks], r)
+                for kind, picks, r, *kw in memo["calls"]:   # (kw: the call's options, tangent_chain=False...)
+                    getattr(self, kind)(body, [tuple(c + o for c, o in zip(p, off)) for p in picks], r,
+                                        **(kw[0] if kw else {}))
                 note = dict(memo["note"])
                 if note.get("left_sharp"):
                     self.notes.append(note)
@@ -1263,8 +1264,9 @@ class Design(Library):
         def rec(kind, fn):
             def call(b, edges, r, *a, **k):
                 out = fn(b, edges, r, *a, **k)
-                if b == body:
-                    calls.append((kind, [[float(c) - o for c, o in zip(p, off)] for p in edges], r))
+                if b == body:                          # (with its options: a tangent_chain=False round replayed
+                    calls.append((kind, [[float(c) - o for c, o in zip(p, off)] for p in edges], r, dict(k)))
+                    #   as a chained one was refused, and every rebuild searched that body again: 30 s each, Dec 7)
                 return out
             return call
         self.fillet, self.chamfer = rec("fillet", f0), rec("chamfer", c0)
@@ -1608,6 +1610,13 @@ class Design(Library):
                         z.writestr(f"{scraft.IN_DESIGN}/notes.json", _json.dumps(self.notes, indent=1, default=str))
             except Exception as e:                  # noqa: BLE001  (the sidecar still holds them)
                 self.notes.append(f"exact parts not written into the design: {e}")
+        if self.j is not None and self.target is not None and Path(path).resolve() == self.target:
+            try:                                    # the warm server holds this very file now: a read of its parts
+                key = scraft.daemon_key(self.target)   # (scraft.parts) exports from it instead of opening the file
+                scraft._daemon_state(key, design=str(self.target), mtime_ns=self.target.stat().st_mtime_ns,
+                                     params={})     # again, which replaced the build's document and the next build
+            except OSError:                         # replayed nothing: 38 s instead of 3, every round (Dec 7)
+                pass
         return got
 
     def adopt(self, path):

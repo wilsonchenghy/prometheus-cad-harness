@@ -53,7 +53,7 @@ __all__ = [
     "ROD_END", "extrusion_2020", "print_fit",
     # orientation + mechanisms
     "along", "timing_pulley", "hinge_knuckles", "curved_blades",
-    "sts3215", "STS3215", "sg90", "sg90_horn", "SG90", "sg90_holder", "sg90_u_bracket", "SG90_ARM_T", "SG90_HOLDER_WALL", "SG90_HOLDER_FACE", "SG90_HOLDER_Z0", "SG90_IDLER_Z1", "SG90_HORN_Z", "SG90_MID_Z", "microswitch", "MICROSWITCH", "header_socket", "IMPERIAL_D", "std_servo", "STD_SERVO", "spline_cut", "joint_frame", "nema17", "nema17_shaft", "fin_ray_finger", "cycloid_disc", "cycloid_outline", "tapered_link", "sts3215_fork", "sts3215_holder", "sts3215_seat", "sts3215_holder_cap", "holder_cap_pilots", "AK60_6", "ak60_6", "ak60_holes", "GL30", "gl30", "gl30_holes",
+    "sts3215", "STS3215", "xl330", "xl330_horn", "XL330", "sg90", "sg90_horn", "SG90", "sg90_holder", "sg90_u_bracket", "SG90_ARM_T", "SG90_HOLDER_WALL", "SG90_HOLDER_FACE", "SG90_HOLDER_Z0", "SG90_IDLER_Z1", "SG90_HORN_Z", "SG90_MID_Z", "microswitch", "MICROSWITCH", "header_socket", "IMPERIAL_D", "std_servo", "STD_SERVO", "spline_cut", "joint_frame", "nema17", "nema17_shaft", "fin_ray_finger", "cycloid_disc", "cycloid_outline", "tapered_link", "sts3215_fork", "sts3215_holder", "sts3215_seat", "sts3215_holder_cap", "holder_cap_pilots", "AK60_6", "ak60_6", "ak60_holes", "GL30", "gl30", "gl30_holes",
     "QDD", "QDD_LOOK", "solid_colors", "C_STEEL", "C_ALU", "C_BLACK", "C_BRASS", "C_COPPER", "C_XT30", "C_JST", "C_LABEL", "C_TERMINAL",
     "qdd_actuator", "qdd_holes", "qdd_mount_face", "AK70_10", "ak70_10", "AK80_9", "ak80_9", "AK10_9", "ak10_9",
     "GO_M8010_6", "go_m8010_6", "RMD_X8", "rmd_x8", "RMD_X6", "rmd_x6", "GIM8108_8", "gim8108_8", "zip_tie", "strap", "MGN", "mgn_rail", "mgn_carriage",
@@ -2658,6 +2658,53 @@ def _official_sg90():
             print(f"[pcad] SG90 STEP unavailable ({e}); drawn box used")
             _OFFICIAL_CACHE["sg90"] = None
     return _OFFICIAL_CACHE["sg90"]
+
+
+XL330 = {
+    # ROBOTIS Dynamixel XL330-M288-T / -M077-T: 20 x 34 x 26 mm, 18 g (e-Manual). In a joint frame like STS3215:
+    # output axis +Z, horn face z = 0, the case toward -X. The horn's place on the 20 x 34 face and its screw circle
+    # follow the X series' layout (the drawing is an image only): check against ROBOTIS's drawing before cutting.
+    "case_x": (-24.0, 10.0),        # case length 34: the axis 10 mm from one end
+    "half_y": 10.0,                 # case width 20
+    "case_z": (-27.8, -1.8),        # case depth 26 under the horn
+    "horn_r": 8.0, "horn_t": 1.8,   # plastic horn, z -1.8..0
+    "horn_holes": [(3.5, 3.5), (-3.5, 3.5), (-3.5, -3.5), (3.5, -3.5)],   # M2
+    "idler_r": 4.0, "idler_t": 1.0,  # rear idler boss, z -28.8..-27.8
+    "case_holes": [(-20.0, -5.0), (-20.0, 5.0)],   # M2 tapped, on the horn face's far end (frame screws)
+    "mass_g": 18.0, "stall_Nm": 0.52, "speed_rpm": 103,   # M288 at 5 V
+}
+
+
+def xl330(clearance: float = 0.0, horn: bool = True) -> Part:
+    """Dynamixel XL330 in its joint frame (see XL330); ``clearance`` > 0 grows it for cutting pockets; ``horn=False``
+    leaves the horn off (xl330_horn(): it turns with the link screwed to it)"""
+    c = clearance
+    x0, x1 = XL330["case_x"]
+    z0, z1 = XL330["case_z"]
+    case = Pos((x0 + x1) / 2, 0, (z0 + z1) / 2) * Box(x1 - x0 + 2 * c, 2 * XL330["half_y"] + 2 * c, z1 - z0 + 2 * c)
+    idler = Pos(0, 0, z0 - XL330["idler_t"] / 2) * Cylinder(XL330["idler_r"] + c, XL330["idler_t"] + 0.02 + c)
+    if c == 0:
+        case = safe_fillet(case, case.edges().filter_by(Axis.Z), 1.5)
+        for y in (-5.0, 5.0):                                         # the two JST EH bus sockets on the far end
+            case = case - Pos(x0 + 2.0, y, (z0 + z1) / 2) * Box(4.02, 7.6, 4.6)
+        case = case + idler
+        for x, y in XL330["case_holes"]:                              # the frame screws' tapped holes
+            case = case - Pos(x, y, z1 - 2.0) * Cylinder(0.8, 4.02)
+        case = case - Pos(0, 0, z0 - 0.5) * Cylinder(0.8, 3.02)        # the idler's screw
+    else:
+        case = case + idler
+    return case + xl330_horn(c) if horn else case
+
+
+def xl330_horn(clearance: float = 0.0) -> Part:
+    """the XL330's horn alone (z -1.8..0, four M2 holes and the centre one), in the joint frame"""
+    c = clearance
+    h = Pos(0, 0, -XL330["horn_t"] / 2) * Cylinder(XL330["horn_r"] + c, XL330["horn_t"] + c)
+    if c == 0:
+        h = h - Pos(0, 0, -XL330["horn_t"] / 2) * Cylinder(1.1, XL330["horn_t"] + 0.02)
+        for hx, hy in XL330["horn_holes"]:
+            h = h - Pos(hx, hy, -XL330["horn_t"] / 2) * Cylinder(0.8, XL330["horn_t"] + 0.02)
+    return h
 
 
 def sg90(horn: bool = True, clearance: float = 0.0, horn_angle: float = 0.0, official: bool = True) -> Part:
