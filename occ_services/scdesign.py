@@ -101,6 +101,7 @@ class Design(Library):
         self._n = 0
         self.log = log
         self.steps: list = []                       # every command sent, in order (the design's recipe)
+        self._placed = False                        # linked parts placed in it (an assembly)
         self.notes: list = []                       # what did not come out as asked (edge_break fallbacks)
         self.kernel_ms = 0.0                        # sum of the features' own times (SolidCraft's "ms")
         self.exact: dict = {}                       # bought parts written beside the design as BREP on save
@@ -1519,20 +1520,26 @@ class Design(Library):
             build(sub, **kw)
             sub.save(path)
             self.notes += [n for n in sub.notes if n not in self.notes]
+            self.meta.update(sub.meta)                # (bought parts' labels, colours: kept beside the assembly,
+            self.exact.update(sub.exact)              #  where scraft.parts reads them)
+            self.own.update(sub.own)
         return str(path)
 
     def place(self, path, name: str, translate: Sequence = (0.0, 0.0, 0.0), axis: Optional[Sequence] = None,
-              angle: Num = 0.0, origin: Optional[Sequence] = None, parameters: Optional[dict] = None) -> str:
+              angle: Num = 0.0, origin: Optional[Sequence] = None, parameters: Optional[dict] = None,
+              keep_names: bool = False) -> str:
         """A linked part (``linked``'s path, or any saved .sc) placed here as the component ``name``, moved by
-        ``translate`` and turned ``angle`` about ``axis`` through ``origin``. A part file that changed since the last
+        ``translate`` and turned ``angle`` about ``axis`` through ``origin``. Its bodies are named ``name`` (one body)
+        or ``<body>_<name>``; ``keep_names``: as the part file names them (placed once, names already unique). A part file that changed since the last
         build is read again at ``save`` (component.update_links: milliseconds), not placed again."""
         path = str(Path(path).resolve())
         p = {"path": path, "name": name, "translate": [_v(c) for c in translate]}
         if parameters:
             p["parameters"] = {k: str(v) for k, v in parameters.items()}
         got = self.run("component.insert_design", **p)
+        self._placed = True
         made = list((got or {}).get("created_bodies") or []) if isinstance(got, dict) else []
-        for b in made:                                # (the harness's names: a one-body part takes the placement's
+        for b in ([] if keep_names else made):        # (the harness's names: a one-body part takes the placement's
             base = re.sub(r" \(\d+\)$", "", b)        #  name, a part file of several bodies names each
             self.run("body.rename", body=b, name=name if len(made) == 1 else f"{base}_{name}")   # <body>_<name>)
         if axis is not None and angle:
@@ -1551,9 +1558,11 @@ class Design(Library):
                 self.j._go_live()
             self.j._apply_params()                    # (parameters the script changed: set on the finished design)
             self.j._update_links()                    # (linked part files that changed: read again)
-            if self.j.unchanged() and Path(path).exists() and not (self.exact or self.own):
-                return {"unchanged": True}            # (replayed whole, nothing edited: the file holds it already)
-        got = self.s.save(str(Path(path).resolve()), overwrite=overwrite)
+            side_ok = not (self.exact or self.own or self.meta) or scraft.sidecar(path).exists()
+            if self.j.unchanged() and Path(path).exists() and side_ok:
+                return {"unchanged": True}            # (and its sidecar: the bought parts' shapes, as written)            # (replayed whole, nothing edited: the file holds it already)
+        kw = {"linked_bodies": False} if self._placed else {}   # (an assembly keeps its links, not its parts' bodies:
+        got = self.s.save(str(Path(path).resolve()), overwrite=overwrite, **kw)   # its parts' files hold them)
         # SolidCraft leaves its model cache (every feature's result: an open then reads the bodies instead of
         # evaluating the whole timeline) out of a save made while a background check still runs (an imported bought
         # part's STEP being checked): the file still opens, but each open - every round's scraft.parts, every MOTION
@@ -1563,7 +1572,7 @@ class Design(Library):
         wait_s = float(os.environ.get("SCDESIGN_CACHE_WAIT_S", "300"))
         while isinstance(got, dict) and _cache_pending(got) and time.time() - t0 < wait_s:
             time.sleep(0.5)
-            got = self.s.save(str(Path(path).resolve()), overwrite=True)
+            got = self.s.save(str(Path(path).resolve()), overwrite=True, **kw)
         if isinstance(got, dict) and got.get("cache_not_saved"):
             self.notes.append({"save": str(path), "cache_not_saved": got["cache_not_saved"]})
         if self.j is not None:
@@ -1600,6 +1609,22 @@ class Design(Library):
             except Exception as e:                  # noqa: BLE001  (the sidecar still holds them)
                 self.notes.append(f"exact parts not written into the design: {e}")
         return got
+
+    def adopt(self, path):
+        """take a linked design's bought parts (exact and in their own frame), labels and notes from its sidecar (what
+        its save wrote), for one built in another process (in_processes: shapes do not pickle)"""
+        import json as _json
+        from build123d import import_brep
+        side = scraft.sidecar(path)
+        if (side / "meta.json").exists():
+            self.meta.update(_json.loads((side / "meta.json").read_text()))
+        if (side / "notes.json").exists():
+            self.notes += [n for n in _json.loads((side / "notes.json").read_text()) if n not in self.notes]
+        for f in side.glob("*.brep"):
+            if f.name.endswith(".own.brep"):
+                self.own[f.name[:-9]] = import_brep(str(f))
+            else:
+                self.exact[f.name[:-5]] = import_brep(str(f))
 
     def close(self):
         if self.j is not None:
@@ -2738,6 +2763,31 @@ def from_script(build_py, out=None, inputs: Iterable = (), **kw) -> str:
     except Exception:
         pass
     return str(path)
+
+
+def in_processes(fn, jobs, workers: int | None = None) -> list:
+    """``[fn(j) for j in jobs]``, each in a process of its own (all the cores: the edge search is Python geometry
+    work, which threads run one at a time). ``fn`` is a top-level function of a build script (from_script loads
+    the script under no importable name, so each process loads it again by its path); every job and result is
+    pickled. A build script builds each leg's linked designs this way:
+
+        done = scdesign.in_processes(build_leg, legs)"""
+    jobs = list(jobs)
+    import multiprocessing as mp
+    from concurrent.futures import ProcessPoolExecutor
+    n = workers or int(os.environ.get("SC_JOBS", "0")) or min(len(jobs), os.cpu_count() or 1)
+    with ProcessPoolExecutor(max_workers=n, mp_context=mp.get_context("spawn")) as ex:
+        return list(ex.map(_call_in_script, [(fn.__globals__["__file__"], fn.__name__, j) for j in jobs]))
+
+
+def _call_in_script(job):
+    path, name, arg = job
+    import types
+    mod = types.ModuleType(f"_scjob_{Path(path).stem}")
+    mod.__file__ = path
+    sys.path.insert(0, str(Path(path).parent))
+    exec(compile(Path(path).read_text(), path, "exec"), mod.__dict__)
+    return getattr(mod, name)(arg)
 
 
 BUILD_SECONDS: dict = {}                             # from_script: how long each design's last build took

@@ -842,6 +842,13 @@ def off_library(design) -> dict:
         if not isinstance(f, dict):
             continue
         src = str(f.get("file") or "")
+        if src.endswith(".sc"):                                  # a linked design: its own bodies, checked in it
+            sub = next((p for p in (Path(src), Path(design).parent / src, sidecar(design) / "linked" / src)
+                        if p.is_file()), None)
+            if sub is not None and Path(sub).resolve() != Path(design).resolve():
+                out.update(off_library(sub))
+                ok.update(n.split("#")[0] for n in f.get("body_names") or [])
+                continue
         mine = f.get("type") == "import" and src.startswith(("prometheus-", "scd"))
         if f.get("type") == "move" and f.get("copy"):           # a copy of a library body is a library body
             mine = all(str(b).split("#")[0] in ok for b in (f.get("bodies") or []))   # (scdesign.shape's twins)
@@ -1065,6 +1072,11 @@ def stored_shape(design: Path, name: str):
         src = (part_meta(design).get(name) or {}).get("copy_of")   # SolidCraft copy, no Import feature of its own)
         if src and src != name:
             shape = stored_shape(design, src)
+    if shape is None:                                  # inserted in one of its linked designs (scdesign.place)
+        for sub in sorted((sidecar(design) / "linked").glob("*.sc")):
+            shape = stored_shape(sub, name)
+            if shape is not None:
+                break
     _BLOBS[key] = shape
     return shape
 
@@ -1607,7 +1619,9 @@ class Session:
     def export(self, path, **kw):
         return self.call("export", path=str(path), **kw)
 
-    def save(self, path, overwrite: bool = True):
+    def save(self, path, overwrite: bool = True, **kw):
+        if kw:                                      # (file.save's other options: the save tool takes path, format,
+            return self.execute("file.save", path=str(path), overwrite=overwrite, **kw)   # overwrite only)
         return self.call("save", path=str(path), overwrite=overwrite)
 
     def close(self):
