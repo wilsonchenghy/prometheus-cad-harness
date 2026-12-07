@@ -1951,6 +1951,8 @@ def run_job(job: dict) -> dict:
             _part_put(pk, exported_parts[i], part_corners[i], out_dir, t_glb + t_stats)
     part_corners = [c for c in part_corners if c is not None]
     result["parts"] = exported_parts
+    if isinstance(ns.get("PURCHASED"), (list, tuple)):   # (now, not at the end: the early mesh verdict reads it,
+        result["purchased"] = [str(x) for x in ns["PURCHASED"]]   # or calls a bought motor's solids a broken part)
     _tensors: dict = {}
     try:                                                 # mass properties (balance, CG, inertia) for the designer
         result["mass"] = _mass_properties(parts, ns, _tensors)

@@ -194,7 +194,9 @@ def leg(d, sx, sy, tag, ak, ak_out):
     xz(br, [(XA + 5.0, -26.0), (XA + 11.0, -26.0), (XH, -R_HIP_PLATE), (XH, R_HIP_PLATE), (XA + 11.0, 26.0),
             (XA + 5.0, 26.0)], 0.0, yp0, yp1)                         # flush with the hub plate's top and bottom
     d.fuse(br, cy(R_HIP_PLATE, yp0, yp1, XH, 0.0))
-    d.fuse(br, yz(None, [(yp0, -26.0), (Y_HIP - 1.5, -26.0), (Y_HIP - 1.5, 26.0), (yp0, 26.0)], [0, 10, 10, 0],
+    yt = Y_HIP - 0.5                    # the plate's top 1 mm past the hub's rim (a round ending on the rim took
+    #                                     SolidCraft 6 s on every rebuild, and left its edges sharp), 0.5 mm off the thigh
+    d.fuse(br, yz(None, [(yp0, -26.0), (yt, -26.0), (yt, 26.0), (yp0, 26.0)], [0, 10, 10, 0],
                   XA + 5.0, XA + 11.0),
            cx(13.0, XA, XA + 5.0 + 0.5, YA, 0.0))
     d.cut(br, cy(AK60_6["driver_r"] + 1.0, yp0 - 1, yp1 + 1, XH, 0.0),          # the driver section passes through
@@ -207,7 +209,9 @@ def leg(d, sx, sy, tag, ak, ak_out):
     for hx, hy in outp:                                              # 6 x M3 into the abad output boss, counterbored
         d.cut(br, hole(wp(F_abad, (hx, hy, 0.0)), (sx, 0, 0), 1.7, 12.0))
         d.cut(br, hole(wp(F_abad, (hx, hy, 11.0 - 3.2)), (sx, 0, 0), 3.1, 4.0))
-    d.edge_break(br, 1.0)
+    # the plate's face on the abad motor (5 mm off it, hidden) keeps its edges: a round there runs 1 mm from where the
+    # hub meets that face, and SolidCraft took 6-17 s to compute it on every rebuild
+    d.edge_break(br, 1.0, keep=lambda e: abs(abs(e["mid"][0]) - (XA + 5.0)) < 0.05)
     d.shape(n("screw_abad_hub"), screws("M3", 12, [(wp(F_abad, (hx, hy, 11.0 - 3.2)), (sx, 0, 0)) for hx, hy in outp]))
     d.shape(n("screw_abad_mount"), screws("M3", 5, [(wp(F_abad, (hx, hy, ff + 2.0)), (sx, 0, 0)) for hx, hy in house]))
     d.shape(n("screw_hip_mount"), screws("M3", 6, [(wp(F_hip, (hx, hy, cr - 3.0)), wd(F_hip, (0, 0, -1)))
