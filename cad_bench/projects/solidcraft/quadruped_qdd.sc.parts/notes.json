@@ -1,0 +1,33 @@
+[
+ {
+  "body": "hip_bracket_front_left",
+  "asked": 1.0,
+  "edges": 16,
+  "applied": 9,
+  "left_sharp": 6,
+  "chamfered": 1,
+  "note": "stopped after 30 s of refused fillets; the rest is left sharp"
+ },
+ {
+  "body": "hip_bracket_front_right",
+  "asked": 1.0,
+  "edges": 16,
+  "applied": 12,
+  "left_sharp": 5
+ },
+ {
+  "body": "hip_bracket_rear_left",
+  "asked": 1.0,
+  "edges": 16,
+  "applied": 11,
+  "left_sharp": 6,
+  "note": "stopped after 30 s of refused fillets; the rest is left sharp"
+ },
+ {
+  "body": "hip_bracket_rear_right",
+  "asked": 1.0,
+  "edges": 16,
+  "applied": 14,
+  "left_sharp": 5
+ }
+]

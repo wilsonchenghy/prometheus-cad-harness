@@ -1753,16 +1753,17 @@ def run_job(job: dict) -> dict:
                             _fh.write(_key)
                     except Exception as _e:          # an uncoloured copy is still the design
                         result.setdefault("check_errors", []).append({"check": "solidcraft_paint", "error": str(_e)[:300]})
-                _lstamp = _f + ".live"               # the person has this design open in SolidCraft: rebuilt and
-                _lkey = _hl.sha1(open(_f, "rb").read() + json.dumps(sorted(_cols.items())).encode()).hexdigest()
-                if not (os.path.exists(_lstamp) and open(_lstamp).read() == _lkey):   # painted in their own tab
-                    try:
-                        if _sc.show_live(_f, _cols, ns.get("PURCHASED") or ()):
+                _lstamp = str(_sc.live_colors_file(_f).with_suffix(".key"))   # open in SolidCraft: rebuilt and
+                try:                                 # painted in their own tab (from_script shows a rebuild there at
+                    _bt = list(ns.get("PURCHASED") or ()) if isinstance(ns.get("PURCHASED"), (list, tuple, set)) else []
+                    with open(_sc.live_colors_file(_f), "w") as _fh:   # once, in these colours)
+                        json.dump({"colors": {k: list(v) for k, v in _cols.items()}, "bought": _bt}, _fh)
+                    if not (os.path.exists(_lstamp) and open(_lstamp).read() == _sc.live_key(_f, _cols)):
+                        if _sc.show_live(_f, _cols, _bt):
                             with open(_lstamp, "w") as _fh:   # (keyed on the painted file: the next round skips it)
-                                _fh.write(_hl.sha1(open(_f, "rb").read()
-                                                   + json.dumps(sorted(_cols.items())).encode()).hexdigest())
-                    except Exception as _e:
-                        result.setdefault("check_errors", []).append({"check": "solidcraft_live", "error": str(_e)[:300]})
+                                _fh.write(_sc.live_key(_f, _cols))
+                except Exception as _e:
+                    result.setdefault("check_errors", []).append({"check": "solidcraft_live", "error": str(_e)[:300]})
                 _row = {"design": os.path.basename(_f), "file": f"solidcraft/{os.path.basename(_f)}", "source": _f}
                 _mesh = sorted({str(w.get("body")) for w in getattr(_sc, "WARNINGS", []) or []
                                 if w.get("design") == _f and w.get("loaded") == "mesh"})
@@ -1950,6 +1951,8 @@ def run_job(job: dict) -> dict:
             _part_put(pk, exported_parts[i], part_corners[i], out_dir, t_glb + t_stats)
     part_corners = [c for c in part_corners if c is not None]
     result["parts"] = exported_parts
+    if isinstance(ns.get("PURCHASED"), (list, tuple)):   # (now, not at the end: the early mesh verdict reads it,
+        result["purchased"] = [str(x) for x in ns["PURCHASED"]]   # or calls a bought motor's solids a broken part)
     _tensors: dict = {}
     try:                                                 # mass properties (balance, CG, inertia) for the designer
         result["mass"] = _mass_properties(parts, ns, _tensors)
@@ -2336,6 +2339,16 @@ def _step_floating(c):
                 result["floating_parts"] = fl
         except Exception as e:
             _check_error('floating', e)
+        try:                                         # screws that clamp nothing, parts drawn as a paper-thin skin
+            from kinematics import loose_and_thin
+            _skip = [str(x) for x in ns.get("PURCHASED") or ()] if isinstance(ns.get("PURCHASED"), (list, tuple, set)) else []
+            _lo, _th = loose_and_thin(parts_all, skip=_skip)
+            if _lo:
+                result["loose_screws"] = _lo
+            if _th:
+                result["thin_parts"] = _th
+        except Exception as e:
+            _check_error('loose_thin', e)
     _mark("interference_floating")
 
 

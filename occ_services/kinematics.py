@@ -814,6 +814,77 @@ def floating_parts(parts: List[Tuple[str, object]], touch: float = 0.5, budget_s
     return sorted(n for c in comps.values() if c is not main for n in c)
 
 
+_SCREW_WORDS = ("screw", "bolt", "shcs", "bhcs", "fhcs")
+_THIN_OK = ("wire", "cable", "lead", "label", "sticker", "film", "tape", "silk", "belt", "spring", "shim", "foil",
+            "decal", "membrane", "gasket", "mesh", "fabric", "strap", "tie", "lens", "window", "glass")
+
+
+def loose_and_thin(parts: List[Tuple[str, object]], skip: Sequence[str] = (), touch: float = 0.5, min_t: float = 0.6,
+                   budget_s: float = 15.0) -> Tuple[List[Dict], List[Dict]]:
+    """(screws that clamp nothing, paper-thin parts). A screw clamps when it touches two things: the part under its
+    head and the one its thread holds in (or a nut / insert); one standing on a post with nothing under its head
+    touches one. A designed part (at most 3 solids, not in ``skip``, not a wire / belt / label...) whose solid is
+    thinner on average than ``min_t`` mm (2 x volume / area) and over 8 mm across is a sheet, not a part: an open
+    hood drawn as a skin. Each list stops when the budget runs out."""
+    t0 = time.process_time()
+    skip = set(skip)
+    boxes = {}
+    for n, s in parts:
+        b = s.bounding_box(optimal=False)
+        boxes[n] = (np.array([b.min.X, b.min.Y, b.min.Z]), np.array([b.max.X, b.max.Y, b.max.Z]))
+    loose, thin = [], []
+    for n, s in parts:
+        low = n.lower()
+        if not any(w in low for w in _SCREW_WORDS) or time.process_time() - t0 > budget_s:
+            continue
+        sols = list(s.solids())
+        for i, sol in enumerate(sols):
+            b = sol.bounding_box(optimal=False)
+            box = (np.array([b.min.X, b.min.Y, b.min.Z]), np.array([b.max.X, b.max.Y, b.max.Z]))
+            ms = _manifold(sol)
+            hits = 0
+            others = [(m, o) for m, o in parts if m != n and _box_overlap(box, boxes[m], pad=touch)]
+            others += [(n, o) for k, o in enumerate(sols) if k != i]
+            if ms is None:
+                continue                            # (no mesh: unknown, not loose; exact distances can take minutes)
+            for m, o in others:
+                if time.process_time() - t0 > budget_s:
+                    hits = 2                        # (out of time: not judged)
+                    break
+                try:
+                    mo = _manifold(o)
+                    near = mo is None or ms.min_gap(mo, touch + 0.2) <= touch + 0.05
+                except Exception:
+                    near = True
+                if near:
+                    hits += 1
+                    if hits >= 2:
+                        break
+            if hits < 2:
+                c = sol.center()
+                loose.append({"part": n, "solid": i, "at": [round(c.X, 1), round(c.Y, 1), round(c.Z, 1)],
+                              "touches": hits})
+    for n, s in parts:
+        low = n.lower()
+        if n in skip or any(w in low for w in _THIN_OK) or time.process_time() - t0 > budget_s:
+            continue
+        sols = list(s.solids())
+        if not sols or len(sols) > 3:
+            continue
+        for sol in sols:
+            try:
+                v, a = abs(sol.volume), sol.area
+                b = sol.bounding_box(optimal=False)
+            except Exception:
+                continue
+            if a <= 0 or max(b.size.X, b.size.Y, b.size.Z) < 8:
+                continue
+            if 2 * v / a < min_t:
+                thin.append({"part": n, "thickness": round(2 * v / a, 2)})
+                break
+    return loose, thin
+
+
 _NUM = r"-?\d+(?:\.\d*)?(?:[eE]-?\d+)?"
 
 
