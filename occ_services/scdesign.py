@@ -1505,12 +1505,54 @@ class Design(Library):
         finally:
             os.unlink(path)
 
+    # ---- linked parts: a part in a design file of its own, placed in this one (an assembly) ---------------------------
+    def linked(self, name: str, build: Callable, **kw) -> str:
+        """A part built in a design of its own (``build(sub_design, **kw)``), saved beside this design
+        (``<design>.sc.parts/linked/<name>.sc``) and returned as its path, for ``place``. It has its own warm server
+        and journal: an edit to one part's build re-runs that part's steps only, never the rest of the robot's (one
+        design's history re-runs everything after the step edited: a foot edit re-ran the QDD's other legs). An
+        unchanged part is replayed and not saved again."""
+        base = self.target or Path(tempfile.mkdtemp(prefix="scd_link_")) / "design.sc"
+        path = scraft.sidecar(base) / "linked" / f"{name}.sc"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with Design(target=path, log=self.log) as sub:
+            build(sub, **kw)
+            sub.save(path)
+            self.notes += [n for n in sub.notes if n not in self.notes]
+        return str(path)
+
+    def place(self, path, name: str, translate: Sequence = (0.0, 0.0, 0.0), axis: Optional[Sequence] = None,
+              angle: Num = 0.0, origin: Optional[Sequence] = None, parameters: Optional[dict] = None) -> str:
+        """A linked part (``linked``'s path, or any saved .sc) placed here as the component ``name``, moved by
+        ``translate`` and turned ``angle`` about ``axis`` through ``origin``. A part file that changed since the last
+        build is read again at ``save`` (component.update_links: milliseconds), not placed again."""
+        path = str(Path(path).resolve())
+        p = {"path": path, "name": name, "translate": [_v(c) for c in translate]}
+        if parameters:
+            p["parameters"] = {k: str(v) for k, v in parameters.items()}
+        got = self.run("component.insert_design", **p)
+        made = list((got or {}).get("created_bodies") or []) if isinstance(got, dict) else []
+        for b in made:                                # (the harness's names: a one-body part takes the placement's
+            base = re.sub(r" \(\d+\)$", "", b)        #  name, a part file of several bodies names each
+            self.run("body.rename", body=b, name=name if len(made) == 1 else f"{base}_{name}")   # <body>_<name>)
+        if axis is not None and angle:
+            mv = {"occurrence": f"{name}:1", "axis": [float(c) for c in axis], "angle": _v(angle)}
+            if origin is not None:
+                mv["origin"] = [_v(c) for c in origin]
+            self.run("occurrence.move", **mv)
+        if self.j is not None:
+            self.j.link(name, path)
+        return name
+
     def save(self, path, overwrite: bool = True):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         if self.j is not None:
             if not self.j._apply_patches():           # (features the script changed: edited in place; else for real)
                 self.j._go_live()
             self.j._apply_params()                    # (parameters the script changed: set on the finished design)
+            self.j._update_links()                    # (linked part files that changed: read again)
+            if self.j.unchanged() and Path(path).exists() and not (self.exact or self.own):
+                return {"unchanged": True}            # (replayed whole, nothing edited: the file holds it already)
         got = self.s.save(str(Path(path).resolve()), overwrite=overwrite)
         # SolidCraft leaves its model cache (every feature's result: an open then reads the bodies instead of
         # evaluating the whole timeline) out of a save made while a background check still runs (an imported bought
@@ -1862,6 +1904,8 @@ class _Journal:
         self.tainted: set = set()                   # names in the pending feature edits and the steps built on them
         self.live = False                           # following the journal until the first step that differs
         self.replayed_group = False                 # the last group() was replayed whole
+        self.links: dict = {}                       # placed linked part -> its file's content hash
+        self.prev_links: dict = {}
         self.stats = {"replayed": 0, "ran": 0, "cold": False}
         self.lock = scraft._daemon_lock(self.dir.name)
         self.lock.acquire()
@@ -1891,6 +1935,7 @@ class _Journal:
                 if e.get("q") == {"b": 1} and isinstance(e.get("r"), list):
                     self.bodies.update(x for x in e["r"] if isinstance(x, str))
             self.base = dict(prev.get("base") or {})
+            self.prev_links = dict(prev.get("links") or {})
             self.now = dict(prev.get("now") or {})
             scraft._daemon_state(scraft.daemon_key(target), params={})   # (a pose's parameters: restored away)
         else:                                       # from nothing: an empty design, every step for real
@@ -2294,7 +2339,7 @@ class _Journal:
         st = scraft._daemon_state(key)
         rec = {"entries": self.new, "revision": ins.get("revision"), "undo": ins.get("undo"), "checkpoint": cp,
                "server": st.get("started"), "cli": scraft.version(), "saved": str(path), "stats": self.stats,
-               "base": self.base, "now": self.now}
+               "base": self.base, "now": self.now, "links": self.links}
         tmp = self.file.with_suffix(".tmp%d" % os.getpid())
         tmp.write_text(json.dumps(rec))
         tmp.replace(self.file)
@@ -2309,6 +2354,33 @@ class _Journal:
                     f.unlink()
                 except OSError:
                     pass
+
+    def link(self, name: str, path: str) -> None:
+        h = hashlib.sha1()
+        try:
+            with open(path, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    h.update(chunk)
+        except OSError:
+            pass
+        self.links[name] = h.hexdigest()
+
+    def _update_links(self) -> None:
+        """the placed part files that changed since the journal's build, read again (a part placed for real in this
+        build read its file then)"""
+        stale = [n for n, h in self.links.items() if n in self.prev_links and self.prev_links[n] != h]
+        if stale and not self.stats.get("cold"):
+            got = self.s.execute("component.update_links", components=stale)
+            bad = (got or {}).get("failed") if isinstance(got, dict) else None
+            if bad:
+                raise scraft.SolidCraftError(f"component.update_links: {bad}")
+            self.stats["links_updated"] = len(stale)
+
+    def unchanged(self) -> bool:
+        """replayed whole: no step for real, no feature or parameter edited, no part file read again"""
+        st = self.stats
+        return not st.get("cold") and not st.get("ran") and not st.get("features_edited") \
+            and not st.get("params_set") and not st.get("links_updated") and self.i == len(self.prev)
 
     def close(self):
         try:

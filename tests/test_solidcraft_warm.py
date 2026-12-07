@@ -366,3 +366,36 @@ def test_a_moved_part_is_moved_in_place(cache, tmp_path):
     build(7.5, path=tmp_path / "fresh.sc")
     A, B = scraft.parts(target)["bracket"], scraft.parts(tmp_path / "fresh.sc")["bracket"]
     assert (A - B).volume < 1e-6 and (B - A).volume < 1e-6
+
+
+def _foot(d, r):
+    b = d.cylinder("foot", r, 20.0, (0.0, 0.0, 0.0))
+    d.fuse(b, d.box(None, (10.0, 10.0, 12.0), (0.0, 0.0, 25.0)))
+
+
+def _feet(target, r):
+    with Design(target=target) as d:
+        d.box("plate", (200.0, 80.0, 8.0), (0.0, 0.0, 40.0))
+        f = d.linked("foot", _foot, r=r)
+        d.place(f, "foot_left", translate=(-60.0, 0.0, 0.0))
+        d.place(f, "foot_right", translate=(60.0, 0.0, 0.0))
+        d.save(str(target))
+        return dict(d.j.stats)
+
+
+def test_a_linked_part_edited_is_read_again_not_rebuilt(cache, tmp_path):
+    """a part in a design file of its own, placed twice: an edit to its build re-runs that part alone and the
+    assembly reads the file again (component.update_links), both places under their own names; nothing changed:
+    replayed and not saved"""
+    target = tmp_path / "feet.sc"
+    _feet(target, 13.0)
+    v13 = scraft.parts(target)["foot_left"].volume
+    s2 = _feet(target, 13.0)
+    assert s2["ran"] == 0 and not s2.get("links_updated"), s2
+    s3 = _feet(target, 16.0)
+    assert s3["ran"] == 0 and s3.get("links_updated") == 2, s3
+    P = scraft.parts(target)
+    assert set(P) == {"plate", "foot_left", "foot_right"}
+    assert P["foot_left"].volume > v13 * 1.3
+    assert abs(P["foot_left"].volume - P["foot_right"].volume) < 1e-6 * P["foot_left"].volume
+    assert P["foot_right"].bounding_box().min.X - P["foot_left"].bounding_box().min.X == pytest.approx(120.0, abs=1e-6)
