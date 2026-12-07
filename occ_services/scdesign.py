@@ -1221,7 +1221,7 @@ class Design(Library):
         The call is queued and made when the body is next used (or the design saved): the searches of every queued
         body that is not remembered run at once, each in a SolidCraft process of its own (all the cores: a cold
         build's searches were 125 of its 143 s, one body after another), and their rounds are then replayed here in
-        order. ``SC_EB_PARALLEL=0``: each made at once, here."""
+        order (``SC_EB_PARALLEL=1``: not yet the default, see _flush_eb)."""
         self._eb_pending.append((body, size, keep, chamfer, max_len, budget_s))
         return {"body": body, "queued": True}
 
@@ -1252,7 +1252,9 @@ class Design(Library):
         if not self._eb_pending:
             return
         todo = [p for p in self._eb_pending if p[0] not in self._eb_searched]
-        if len(todo) > 1 and os.environ.get("SC_EB_PARALLEL", "1") != "0":
+        if len(todo) > 1 and os.environ.get("SC_EB_PARALLEL", "0") == "1":   # (off: a body brought into a worker's
+            #   engine by STEP rounds worse there than in the design - the Microduck's head 0 of 19 edges, its thigh
+            #   16 left sharp for 3 - and that was remembered; the worker needs the design's own body first)
             try:
                 self._eb_prefetch(todo)
             except Exception as e:                  # noqa: BLE001  (the searches then run here, one by one)
@@ -1263,7 +1265,10 @@ class Design(Library):
         self._eb_pending = [p for p in self._eb_pending if not (only is None or p[0] in only)]
         for args in now:
             self._eb_searched.discard(args[0])
+            t1 = time.time()
             self._edge_break_now(*args)
+            if os.environ.get("SCDESIGN_DEBUG"):
+                print(f"edge_break made {args[0]}: {time.time() - t1:.1f} s", file=sys.stderr)
 
     def _eb_prefetch(self, pend):
         """the searches of the queued bodies the memory does not hold, at once in worker processes; their rounds
@@ -1459,7 +1464,17 @@ class Design(Library):
                 err[0] = str(e)
                 return False
 
-        if attempt(rows, size):
+        # OCCT first (milliseconds): when it will not round the whole set, SolidCraft is not asked for it either -
+        # each refusal costs SolidCraft 5-20 s, 96 % of a leg's rounding time (Dec 7); the groups OCCT takes are
+        # found by halving below and asked of SolidCraft one by one
+        def occt_all(es, rr):
+            try:
+                o = (solid.chamfer if chamfer else solid.fillet)(rr, [e["edge"] for e in es])
+                return o is not None and o.is_valid
+            except Exception:
+                return False
+        whole_ok = os.environ.get("SC_EB_OCCT_FIRST", "1") == "0" or occt_all(rows, size)
+        if whole_ok and attempt(rows, size):
             return {"edges": len(rows), "applied": len(rows), "size": size}
 
         def halve(es, r, ok, budget):
@@ -1489,11 +1504,15 @@ class Design(Library):
         for _ in range(min(24, len(rows))):
             if len(group) < 2 or time.time() - t0 > budget_s:
                 break
+            t1 = time.time()
             try:                                   # (each edge by its mid point: the place SolidCraft names is
                 do(body, [e["mid"] for e in group], size)   # then on an edge asked for; the per-edge passes below
                 applied += len(group)              #  pick SolidCraft's own edges)
                 break
             except scraft.SolidCraftError as ex:
+                if not whole_ok and time.time() - t1 > 3.0:
+                    break                          # (a set OCCT will not round either, and SolidCraft slow to say
+                    #                                no: 10 s a refusal on the QDD-like thigh; the halving below)
                 m = re.search(r"at \((-?[\d.]+),\s*(-?[\d.]+),\s*(-?[\d.]+)\)", str(ex))
                 if not m:
                     if os.environ.get("SCDESIGN_DEBUG"):
@@ -1556,9 +1575,19 @@ class Design(Library):
             progress = True                        # break of the same size there, edge by edge, not left raw
             while progress and time.time() - t0 < budget_s:
                 progress = False
-                for e in candidates(self.body_shape(body)):
+                sol_c = self.body_shape(body)
+                for e in candidates(sol_c):
                     if any(math.dist(e["mid"], fm) < 0.5 for fm in refused_c):
                         continue
+                    if os.environ.get("SC_EB_OCCT_FIRST", "1") != "0":
+                        try:                       # (OCCT first, as above)
+                            oc = sol_c.chamfer(size * 0.5, [e["edge"]])
+                            oc_ok = oc is not None and oc.is_valid
+                        except Exception:
+                            oc_ok = False
+                        if not oc_ok:
+                            refused_c.append(e["mid"])
+                            continue
                     try:
                         self.chamfer(body, e["picks"], size * 0.5)
                     except scraft.SolidCraftError:
@@ -2907,7 +2936,10 @@ def _eb_search_job(job):
                 return call
             d.fillet, d.chamfer = rec("fillet", f0), rec("chamfer", c0)
             keep = (lambda row: any(math.dist(row["mid"], m) < 1e-3 for m in skip)) if skip else None
+            t0 = time.time()
             note = d._edge_break_search(body, size, keep, chamfer, max_len, budget_s)
+            if os.environ.get("SCDESIGN_DEBUG"):
+                print(f"edge_break worker {body}: {time.time() - t0:.1f} s, {len(calls)} rounds, {note}", file=sys.stderr)
             if isinstance(note, dict):
                 note = {**note, "body": body} if "body" in note else note
             return {"calls": calls, "note": note}
