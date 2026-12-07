@@ -1209,7 +1209,19 @@ class Design(Library):
         refuses costs it 1-20 s: 110 of a desk lamp's 150 s). The rounds it made (fillets and chamfers, their picks
         and sizes, in order) are kept on disk per body geometry, the edges asked for, the size, the kind and
         SolidCraft's version, so building the same body again replays them in one call each. A replay SolidCraft
-        refuses (a picked edge no longer there) falls back to the search."""
+        refuses (a picked edge no longer there) falls back to the search. In a journal replay of a body no edit
+        reached, the whole call is replayed without reading the body (its edges' mesh and key: most of a late edit's
+        rebuild)."""
+        if self.j is not None:
+            q = {"g": "edge_break", "body": body, "size": float(size), "chamfer": bool(chamfer),
+                 "max_len": float(max_len), "budget_s": float(budget_s), "keep": _code_sig(keep)}
+            note = self.j.group(q, lambda: self._edge_break_memo(body, size, keep, chamfer, max_len, budget_s))
+            if self.j.replayed_group and isinstance(note, dict) and note.get("left_sharp"):
+                self.notes.append(note)
+            return note
+        return self._edge_break_memo(body, size, keep, chamfer, max_len, budget_s)
+
+    def _edge_break_memo(self, body, size, keep, chamfer, max_len, budget_s) -> dict:
         try:
             from form_check import outer_edges
         except ImportError:
@@ -1849,6 +1861,7 @@ class _Journal:
         self.i = 0                                  # the next journal entry to match
         self.tainted: set = set()                   # names in the pending feature edits and the steps built on them
         self.live = False                           # following the journal until the first step that differs
+        self.replayed_group = False                 # the last group() was replayed whole
         self.stats = {"replayed": 0, "ran": 0, "cold": False}
         self.lock = scraft._daemon_lock(self.dir.name)
         self.lock.acquire()
@@ -2021,6 +2034,40 @@ class _Journal:
         self.new[at]["r"] = r
         self.new[at]["n"] = len(self.new) - at - 1
         self.stats["ran"] += 1
+        return r
+
+    def group(self, q: dict, do: Callable):
+        """a group of steps under one marker entry (edge_break): replayed as a whole when ``q`` matches and no edit
+        reached its bodies; else its steps run one by one through the gate (replayed, edited in place or for real,
+        as any step), the marker recorded around them"""
+        q = _plain(q)
+        self.replayed_group = False
+        pq = (self.prev[self.i].get("q") or {}) if self.i < len(self.prev) else {}
+        if not self.live and pq == q and not ((self.patches or self.applied) and _names(q) & self.tainted):
+            n = int(self.prev[self.i].get("n") or 0)
+            for e in self.prev[self.i:self.i + 1 + n]:
+                self.new.append(dict(e))
+                self._track(e)
+            e = self.prev[self.i]
+            self.i += 1 + n
+            self.stats["replayed"] += 1 + n
+            self.replayed_group = True
+            if "err" in e:
+                raise scraft.SolidCraftError(e["err"])
+            return e.get("r")
+        self.stats["replayed" if not self.live and pq == q else "ran"] += 1
+        if not self.live and "g" in pq:
+            self.i += 1                             # (the old marker: its steps follow, matched one by one)
+        at = len(self.new)
+        self.new.append({"q": q})
+        try:
+            r = do()
+        except scraft.SolidCraftError as ex:
+            self.new[at]["err"] = str(ex)
+            self.new[at]["n"] = len(self.new) - at - 1
+            raise
+        self.new[at]["r"] = r
+        self.new[at]["n"] = len(self.new) - at - 1
         return r
 
     def _start(self) -> None:
