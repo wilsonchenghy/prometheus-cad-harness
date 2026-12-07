@@ -123,7 +123,9 @@ def test_edge_break_memo_replays_in_one_call(tmp_path, monkeypatch):
             p = d.profile("plate", [(0, 0), (60, 0), (60, 40), (0, 40)], 5.0, 8.0)
             d.fuse(p, d.cylinder(None, 6.0, 10.0, (30.0, 20.0, 8.0)))
             n0 = len(d.steps)
-            got = d.edge_break("plate", 1.0)
+            d.edge_break("plate", 1.0)
+            got = d.measure("plate") and d.notes                 # (edge_break is made when the body is next used)
+            got = scdesign._EB_MEMO.get(next(iter(scdesign._EB_MEMO._load())))["note"]
             return got, sum(1 for st in d.steps[n0:] if st["command"] == "solid.fillet")
     first, _ = build()
     again, calls = build()

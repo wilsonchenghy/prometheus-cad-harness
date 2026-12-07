@@ -102,6 +102,8 @@ class Design(Library):
         self.log = log
         self.steps: list = []                       # every command sent, in order (the design's recipe)
         self._placed = False                        # linked parts placed in it (an assembly)
+        self._eb_pending: list = []                 # edge_break calls not made yet (made in parallel: edge_break)
+        self._eb_searched: set = set()             # queued bodies whose search already ran (their rounds remembered)
         self.notes: list = []                       # what did not come out as asked (edge_break fallbacks)
         self.kernel_ms = 0.0                        # sum of the features' own times (SolidCraft's "ms")
         self.exact: dict = {}                       # bought parts written beside the design as BREP on save
@@ -120,6 +122,8 @@ class Design(Library):
     # ---- plumbing ----------------------------------------------------------------------------------------------
     def run(self, command: str, **params):
         params = {k: v for k, v in params.items() if v is not None}
+        if self._eb_pending:
+            self._need(params)
         if self.log:
             print("sc>", command, {k: v for k, v in params.items() if k != "points"})
         got = self._io({"c": command, "p": params},
@@ -1212,7 +1216,16 @@ class Design(Library):
         SolidCraft's version, so building the same body again replays them in one call each. A replay SolidCraft
         refuses (a picked edge no longer there) falls back to the search. In a journal replay of a body no edit
         reached, the whole call is replayed without reading the body (its edges' mesh and key: most of a late edit's
-        rebuild)."""
+        rebuild).
+
+        The call is queued and made when the body is next used (or the design saved): the searches of every queued
+        body that is not remembered run at once, each in a SolidCraft process of its own (all the cores: a cold
+        build's searches were 125 of its 143 s, one body after another), and their rounds are then replayed here in
+        order. ``SC_EB_PARALLEL=0``: each made at once, here."""
+        self._eb_pending.append((body, size, keep, chamfer, max_len, budget_s))
+        return {"body": body, "queued": True}
+
+    def _edge_break_now(self, body, size, keep, chamfer, max_len, budget_s) -> dict:
         if self.j is not None:
             q = {"g": "edge_break", "body": body, "size": float(size), "chamfer": bool(chamfer),
                  "max_len": float(max_len), "budget_s": float(budget_s), "keep": _code_sig(keep)}
@@ -1221,6 +1234,95 @@ class Design(Library):
                 self.notes.append(note)
             return note
         return self._edge_break_memo(body, size, keep, chamfer, max_len, budget_s)
+
+    def _need(self, params: dict):
+        """make the queued edge_breaks of the bodies ``params`` name (all queued searches start then: the rest stay
+        queued with their rounds already found)"""
+        names = set()
+        for v in params.values():
+            for x in (v if isinstance(v, (list, tuple)) else [v]):
+                if isinstance(x, str):
+                    names.add(x)
+        if names & {p[0] for p in self._eb_pending}:
+            self._flush_eb(only=names)
+
+    def _flush_eb(self, only=None):
+        """make the queued edge_breaks (those of the bodies in ``only``, else all), after searching every queued
+        body the memory does not hold at once"""
+        if not self._eb_pending:
+            return
+        todo = [p for p in self._eb_pending if p[0] not in self._eb_searched]
+        if len(todo) > 1 and os.environ.get("SC_EB_PARALLEL", "1") != "0":
+            try:
+                self._eb_prefetch(todo)
+            except Exception as e:                  # noqa: BLE001  (the searches then run here, one by one)
+                if os.environ.get("SCDESIGN_DEBUG"):
+                    print(f"edge_break prefetch: {type(e).__name__}: {e}", file=sys.stderr)
+            self._eb_searched |= {p[0] for p in todo}
+        now = [p for p in self._eb_pending if only is None or p[0] in only]
+        self._eb_pending = [p for p in self._eb_pending if not (only is None or p[0] in only)]
+        for args in now:
+            self._eb_searched.discard(args[0])
+            self._edge_break_now(*args)
+
+    def _eb_prefetch(self, pend):
+        """the searches of the queued bodies the memory does not hold, at once in worker processes; their rounds
+        stored in the memory (so the calls made next replay them). Only on an engine that holds the design as built
+        so far (no journal, or one running for real): a replay's engine still holds the last build's design."""
+        if self.j is not None and not self.j.live:
+            return
+        try:
+            from form_check import outer_edges
+        except ImportError:
+            from .form_check import outer_edges
+        jobs = []
+        for body, size, keep, chamfer, max_len, budget_s in pend:
+            fd, path = tempfile.mkstemp(suffix=".step", prefix="scd_eb_")
+            os.close(fd)
+            self.s.export(path, format="step", bodies=[body])
+            solid0 = scraft._load_step(path)
+            rows0, skip = [], []
+            for r in (outer_edges(solid0) or []):
+                if not r["sharp"] or (max_len > 0 and r["length"] > max_len):
+                    continue
+                e = r["edge"]
+                p0, p1, pm = e.position_at(0), e.position_at(1), e.position_at(0.5)
+                row = {"edge": e, "length": r["length"], "mid": (pm.X, pm.Y, pm.Z), "start": (p0.X, p0.Y, p0.Z),
+                       "end": (p1.X, p1.Y, p1.Z)}
+                if keep is not None and keep(row):
+                    skip.append(row["mid"])
+                else:
+                    rows0.append(r)
+            off = _corner(solid0)
+            key = _edge_break_key(solid0, rows0, size, chamfer, (max_len, "rel"), off)
+            if not key or _EB_MEMO.get(key):
+                os.unlink(path)
+                continue
+            jobs.append((key, (path, body, float(size), bool(chamfer), float(max_len), float(budget_s), skip, off)))
+        if os.environ.get("SCDESIGN_DEBUG"):
+            print(f"edge_break prefetch: {len(pend)} queued, {len(jobs)} not remembered", file=sys.stderr)
+        if len(jobs) < 2:                            # (one search: here, as before)
+            for _, a in jobs:
+                os.unlink(a[0])
+            return
+        import multiprocessing as mp
+        from concurrent.futures import ProcessPoolExecutor
+        n = min(len(jobs), int(os.environ.get("SC_JOBS", "0")) or (os.cpu_count() or 2))
+        t0 = time.time()
+        try:
+            with ProcessPoolExecutor(max_workers=n, mp_context=mp.get_context("spawn")) as ex:
+                for (key, _), got in zip(jobs, ex.map(_eb_search_job, [a for _, a in jobs])):
+                    if got:
+                        _EB_MEMO.put(key, got)
+            if os.environ.get("SCDESIGN_DEBUG"):
+                print(f"edge_break prefetch: {len(jobs)} searches on {n} processes: {time.time() - t0:.1f} s "
+                      f"({sum(1 for k, _ in jobs if _EB_MEMO.get(k))} found)", file=sys.stderr)
+        finally:
+            for _, a in jobs:
+                try:
+                    os.unlink(a[0])
+                except OSError:
+                    pass
 
     def _edge_break_memo(self, body, size, keep, chamfer, max_len, budget_s) -> dict:
         try:
@@ -1488,15 +1590,21 @@ class Design(Library):
             self.s.call("inspect_design", measure=False, sketches=False).get("bodies") or [])]))
 
     def measure(self, body: Optional[str] = None) -> dict:
+        if self._eb_pending:
+            self._flush_eb()
         m = self._io({"m": body}, lambda: self.s.measure(summary=False) if body is None else self.s.measure(body=body))
         return {b["name"]: b for b in (m.get("bodies") or [])}
 
     def edges(self, body: str) -> list:
+        if self._eb_pending:
+            self._need({"body": body})
         got = self._io({"e": body}, lambda: self.s.execute("model.edges", body=body))
         return got.get("edges", []) if isinstance(got, dict) else got
 
     def body_shape(self, body: str):
         """The body as SolidCraft has it now, as a build123d Solid (through STEP)."""
+        if self._eb_pending:
+            self._need({"body": body})
         if self.j is not None:                        # (the STEP kept in the journal: a replay reads it back)
             path = self._io({"s": body}, lambda: self.j.export_step(body))
             return scraft._load_step(path)
@@ -1554,6 +1662,7 @@ class Design(Library):
         return name
 
     def save(self, path, overwrite: bool = True):
+        self._flush_eb()
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         if self.j is not None:
             if not self.j._apply_patches():           # (features the script changed: edited in place; else for real)
@@ -1636,6 +1745,10 @@ class Design(Library):
                 self.exact[f.name[:-5]] = import_brep(str(f))
 
     def close(self):
+        try:
+            self._flush_eb()
+        except Exception:                           # noqa: BLE001  (closing: the engine goes either way)
+            pass
         if self.j is not None:
             self.j.close()
         self.s.close()
@@ -2773,6 +2886,33 @@ def from_script(build_py, out=None, inputs: Iterable = (), **kw) -> str:
         pass
     return str(path)
 
+
+def _eb_search_job(job):
+    """a worker process's edge search (Design._eb_prefetch): the body as STEP into an engine of its own, searched as
+    edge_break searches, its rounds returned as the memory holds them ({"calls", "note"}), relative to the body's
+    corner ``off``; None when it failed"""
+    path, body, size, chamfer, max_len, budget_s, skip, off = job
+    try:
+        shape = scraft._load_step(path)
+        with Design() as d:
+            d.shape(body, shape, probe=False)
+            calls: list = []
+            f0, c0 = d.fillet, d.chamfer
+
+            def rec(kind, fn):
+                def call(b, edges, r, *a, **k):
+                    out = fn(b, edges, r, *a, **k)
+                    calls.append((kind, [[float(c) - o for c, o in zip(p, off)] for p in edges], r, dict(k)))
+                    return out
+                return call
+            d.fillet, d.chamfer = rec("fillet", f0), rec("chamfer", c0)
+            keep = (lambda row: any(math.dist(row["mid"], m) < 1e-3 for m in skip)) if skip else None
+            note = d._edge_break_search(body, size, keep, chamfer, max_len, budget_s)
+            if isinstance(note, dict):
+                note = {**note, "body": body} if "body" in note else note
+            return {"calls": calls, "note": note}
+    except Exception:                               # noqa: BLE001  (the caller searches it itself)
+        return None
 
 def in_processes(fn, jobs, workers: int | None = None) -> list:
     """``[fn(j) for j in jobs]``, each in a process of its own (all the cores: the edge search is Python geometry
