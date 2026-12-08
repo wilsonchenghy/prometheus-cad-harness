@@ -229,9 +229,74 @@ def main(prog: str, out: str, drawings: bool = False, render: bool = True, log: 
         print(json.dumps(summary, indent=1))
         _log(log, summary, t_wall, failed=True)            # a failed round is a round too
         return 1
+    if quick and os.environ.get("PROMETHEUS_BACKGROUND_FULL", "1") != "0":
+        try:                                            # the full tier queued behind the draft round (its findings
+            _background_full(prog, out, summary)        #  come with the next round): no wait for its slow checks
+        except Exception as e:
+            summary["background_full_error"] = f"{type(e).__name__}: {e}"
     print(json.dumps(summary, indent=1, default=str))
     _log(log, summary, t_wall)
     return rc
+
+
+def _version(prog: str) -> str:
+    """the program and the Python files beside it (its build scripts), as one hash"""
+    import hashlib
+    h = hashlib.sha1()
+    d = Path(prog).resolve().parent
+    for f in sorted([Path(prog).resolve()] + [q for q in d.glob("*.py") if q.resolve() != Path(prog).resolve()]):
+        try:
+            h.update(f.name.encode() + f.read_bytes())
+        except OSError:
+            pass
+    return h.hexdigest()[:16]
+
+
+def _background_full(prog: str, out: str, summary: dict) -> None:
+    """The full tier as a queue behind the draft rounds (Dec 8, the owner: work that is not useful at once waits).
+    The last background full round's findings join this round's summary ("full_tier": for this version or an
+    earlier one); then a full round of this version starts detached into out/.full (one at a time: a run for an older
+    version is stopped). PROMETHEUS_BACKGROUND_FULL=0 turns it off."""
+    import signal
+    import subprocess
+    full = Path(out) / ".full"
+    full.mkdir(parents=True, exist_ok=True)
+    ver = _version(prog)
+    done = full / "summary.json"
+    if done.exists():
+        try:
+            meta = json.loads((full / "version.json").read_text())
+            txt = done.read_text()
+            res = json.JSONDecoder().raw_decode(txt[txt.index("{"):])[0]
+            fb = [str(f) for f in res.get("feedback") or []]
+            summary["full_tier"] = {"for": "this version" if meta.get("version") == ver else "an earlier version",
+                                    "age_s": round(time.time() - done.stat().st_mtime), "ok": res.get("ok"),
+                                    "feedback": fb[:12]}
+            if meta.get("version") == ver and fb:
+                summary["feedback"] = list(summary.get("feedback") or []) + [f"[full tier] {f}" for f in fb]
+        except Exception:
+            pass
+    if summary.get("full_tier", {}).get("for") == "this version":
+        return                                          # (this version's full round is done: nothing to queue)
+    pidf = full / "pid.json"
+    try:
+        run = json.loads(pidf.read_text())
+        os.kill(int(run["pid"]), 0)                     # still running
+        if run.get("version") == ver:
+            summary.setdefault("full_tier", {})["running"] = "this version"
+            return
+        os.killpg(int(run["pid"]), signal.SIGTERM)      # (an older version's: this one replaces it)
+    except Exception:
+        pass
+    cmd = (f"{sys.executable!r} -m cad_bench.agent_build {str(prog)!r} {str(full / 'out')!r} --full --no-view "
+           f"> {str(full / 'summary.part')!r} 2>/dev/null; mv {str(full / 'summary.part')!r} {str(done)!r} && "
+           f"echo '{json.dumps({'version': ver})}' > {str(full / 'version.json')!r}")
+    env = dict(os.environ, PROMETHEUS_BACKGROUND_FULL="0")
+    p = subprocess.Popen(["/bin/sh", "-c", cmd], cwd=str(Path(__file__).resolve().parents[1]), env=env,
+                         start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
+    pidf.write_text(json.dumps({"pid": p.pid, "version": ver}))
+    summary.setdefault("full_tier", {})["running"] = "this version (started)"
 
 
 def _watch_stop(out: str, since: float) -> None:
