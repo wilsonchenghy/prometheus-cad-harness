@@ -62,7 +62,7 @@ BUILD_TIMEOUT_S = int(os.getenv("STUDIO_BUILD_TIMEOUT", "900"))   # CPU seconds 
 # the guard the worker gets (RLIMIT_CPU counts every thread: the numba render kernels and the meshers run on every
 # core, so an honest round burns CPU seconds about cores times faster than the wall clock; a 4-core box killed the
 # QDD quadruped's first full round at 528 s of wall time)
-CPU_BUDGET_S = BUILD_TIMEOUT_S * max(1, min(os.cpu_count() or 1, 8))
+CPU_BUDGET_S = BUILD_TIMEOUT_S * max(1, os.cpu_count() or 1)   # (every core a build can use: was at most 8)
 
 ARTIFACT_TYPES = {
     ".glb": "model/gltf-binary",
@@ -79,6 +79,17 @@ ARTIFACT_TYPES = {
 # ---------------------------------------------------------------------------
 # Jobs & artifacts
 # ---------------------------------------------------------------------------
+
+
+def mem_cap_gb(full: bool) -> float:
+    """one build process's memory cap: STUDIO_FULL_MEM_GB / STUDIO_QUICK_MEM_GB, else 4 / 8 GB (sized for the
+    16 GB cloud containers that run several jobs) or 40 / 60 % of this machine's memory where that is more (Dec 8: a
+    person's own 32-64 GB machine took the cloud's caps)"""
+    v = os.getenv("STUDIO_FULL_MEM_GB" if full else "STUDIO_QUICK_MEM_GB")
+    if v:
+        return float(v)
+    from machine import ram_gb
+    return max(8.0 if full else 4.0, round(ram_gb() * (0.6 if full else 0.4), 1))
 
 def new_job_id() -> str:
     return time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
@@ -219,8 +230,7 @@ async def build(code: str, out: Path, quick: bool = False, flags: Optional[Dict[
            **(flags or {}),                                      # checks the program's plan turns off (check_plan)
            "motion_budget_s": float(os.getenv("STUDIO_MOTION_BUDGET_S", "300")),   # all MOTION poses' re-runs + checks
            # the full tier's FEA meshes a bolted frame while the whole assembly is in memory: 4 GB ran out on a big arm
-           "mem_bytes": (int(os.getenv("STUDIO_QUICK_MEM_GB", "4")) if quick else int(os.getenv("STUDIO_FULL_MEM_GB", "8")))
-           * 1024 ** 3}
+           "mem_bytes": int(mem_cap_gb(not quick) * 1024 ** 3)}
     t0 = time.time()
     own_events = None
     if not job.get("events_path"):                               # (the runner's events: the budget reads the design's
@@ -302,7 +312,7 @@ async def _build(job, code, out, quick, flags, _cold, t0) -> Dict[str, Any]:
         err_txt = se.decode(errors="replace")
         el = round(time.time() - t0, 1)
         if rc in (-_sig.SIGXCPU, -_sig.SIGKILL) or "MemoryError" in err_txt or "std::bad_alloc" in err_txt:
-            gb = job["mem_bytes"] // 1024 ** 3
+            gb = round(job["mem_bytes"] / 1024 ** 3, 1)
             # the advice follows the cause (a memory kill used to tell people to raise the time limit)
             if "MemoryError" in err_txt or "bad_alloc" in err_txt:
                 msg = (f"The build was killed after {el} s: it ran out of memory ({gb} GB limit). Raise it with "
@@ -314,7 +324,7 @@ async def _build(job, code, out, quick, flags, _cold, t0) -> Dict[str, Any]:
                        f"(STUDIO_BUILD_TIMEOUT x cores; more for a design with many parts or poses). Raise it for a large assembly, or cut the work: fewer MOTION steps, "
                        f"cache pose-independent geometry, simpler fillets.")
         elif rc == -_sig.SIGSEGV:
-            lim = job["mem_bytes"] // 1024 ** 3
+            lim = round(job["mem_bytes"] / 1024 ** 3, 1)
             msg = (f"CAD runner crashed (segfault) after {el} s. OpenCascade usually does this when it runs out of "
                    f"memory under the {lim} GB limit: big assemblies (vendor STEP models, many parts) need more: set "
                    f"{'STUDIO_QUICK_MEM_GB' if quick else 'STUDIO_FULL_MEM_GB'}={2 * lim}. If it still crashes, it is a "

@@ -32,3 +32,13 @@ def test_no_way_says_where_it_got_to():
 def test_a_route_that_doubles_back_is_refused_not_swept():
     with pytest.raises(ValueError, match="turns back on itself"):
         pcad.cable([(0, 0, 0), (0, 0, -7), (20, 0, 100), (20, 0, 93)], 2.2, smooth=True)
+
+
+def test_slack_lengthens_a_route_by_a_service_loop(tmp_path, monkeypatch):
+    monkeypatch.setenv("PROMETHEUS_CACHE", str(tmp_path))
+    pcad._ROUTE_MEMO.clear()
+    post = bd.Pos(0, 30, 0) * bd.Box(4, 4, 4)
+    L = lambda r: sum(((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2) ** 0.5 for a, b in zip(r, r[1:]))
+    r0 = pcad.auto_route((-20, 0, 0), (20, 0, 0), [post], od=2.0, pitch=1.0, margin=20)
+    r1 = pcad.auto_route((-20, 0, 0), (20, 0, 0), [post], od=2.0, pitch=1.0, margin=20, slack=8.0)
+    assert L(r1) >= L(r0) + 5.6 and pcad.cable(r1, 2.0, smooth=True).is_valid

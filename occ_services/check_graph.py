@@ -1604,11 +1604,8 @@ def _default_jobs(job: dict) -> int:
             return max(1, int(v))
         except ValueError:
             pass
-    try:
-        n = len(os.sched_getaffinity(0))
-    except Exception:
-        n = os.cpu_count() or 1
-    return max(1, min(4, n))
+    from machine import workers
+    return workers(1.5)                                  # (was at most 4: the cloud's containers)
 
 
 def run_stored(job: dict, name: str, key, out_dir: str, result: dict, fn: Callable[[], list]) -> bool:

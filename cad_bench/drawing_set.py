@@ -47,7 +47,7 @@ def _sheet_job(job):
 def _run_jobs(jobs):
     """Sheets in parallel (spawned processes: OCC is not fork-safe), in order; serial when that is not possible."""
     import os
-    n = min(4, os.cpu_count() or 1)
+    n = os.cpu_count() or 1                      # (the memory check below sets the real count)
     try:                                         # each worker holds an OCC kernel + the shapes: ~1.5 GB headroom each
         import psutil
         n = min(n, max(1, int(psutil.virtual_memory().available / 1.5e9)))

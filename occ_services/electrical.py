@@ -294,6 +294,48 @@ def _suggest(a: float) -> int:
 UNROUTED_MM = 40.0      # a wire this long or longer must say where it runs ("route"); shorter ones are board jumpers
 
 
+def flex_slack(decl: Dict, joints, flex) -> List[str]:
+    """A cable that crosses a joint (listed in FLEX) must be long enough for the joint's whole range: each JOINT whose
+    moving side carries one end of the cable and not the other turns that end about its axis to the range's two ends
+    (from the pose built); the cable is pulled taut where its ends then stand further apart than its length less two
+    diameters (a lead leaves its socket straight). The rigid joint sweep leaves FLEX parts out, so without this a
+    cable cut to the standing pose was never checked as the robot moved (Dec 8). Returns feedback lines."""
+    import numpy as np
+    comps = decl.get("components") or {}
+    flex = set(flex or ())
+    out = []
+    for w in decl.get("wires") or []:
+        if not isinstance(w, dict) or w.get("cable") not in flex or len(w.get("route") or []) < 2:
+            continue
+        pts = np.asarray(w["route"], float)
+        length = float(np.linalg.norm(np.diff(pts, axis=0), axis=1).sum())
+        od = float(w.get("od_mm") or 2.0)
+        ends = [comps.get(str(w.get(k)).split(".")[0], {}).get("part") or str(w.get(k)) for k in ("from", "to")]
+        worst = None
+        for j in joints or []:
+            if not isinstance(j, dict) or not j.get("axis") or not j.get("range"):
+                continue
+            moving = {j.get("part")} | set(j.get("carry") or [])
+            side = [e in moving for e in ends]
+            if side[0] == side[1]:
+                continue
+            o, d = (np.asarray(v, float) for v in j["axis"])
+            d = d / np.linalg.norm(d)
+            m, f = (pts[0], pts[-1]) if side[0] else (pts[-1], pts[0])
+            for a in j["range"]:
+                t = np.radians(float(a))
+                v = m - o                                 # Rodrigues: the moving end turned about the axis
+                r = v * np.cos(t) + np.cross(d, v) * np.sin(t) + d * (d @ v) * (1 - np.cos(t))
+                gap = float(np.linalg.norm(o + r - f))
+                if gap > length - 2.0 * od and (worst is None or gap - length > worst[0] - length):
+                    worst = (gap, j.get("name"), float(a))
+        if worst:
+            out.append(f"Cable {w['cable']!r} is pulled taut when {worst[1]!r} turns to {worst[2]:g} deg: its ends stand "
+                       f"{worst[0]:.0f} mm apart and it is {length:.0f} mm long. Give it slack there (a service loop "
+                       f"round the joint, or route it nearer the joint's axis).")
+    return out
+
+
 def route_report(parts, decl: Dict, budget_s: float = 20.0) -> List[Dict]:
     """Wires with a "route" (points in mm): a tube of the wire's outer diameter ("od_mm", default the gauge's) along
     the polyline must not run through any part but the two it connects, those in its "through" (a grommet, a slot it

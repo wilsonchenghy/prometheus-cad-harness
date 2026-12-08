@@ -79,7 +79,7 @@ def material_density(material) -> Optional[float]:
     return next((rho for word, rho in MATERIAL_DENSITY if word in m), None) if m else None
 
 
-def _paint_later(copy, cols, bought, stamp, key) -> None:
+def _paint_later(copy, cols, bought, stamp, key, extra=(), wait_for=None) -> None:
     """scraft.paint(copy, cols, bought) in a detached process, then the stamp written: the round does not wait for
     SolidCraft to open and recompute the copy. A paint of the same copy still running is left to finish."""
     import subprocess
@@ -94,9 +94,13 @@ def _paint_later(copy, cols, bought, stamp, key) -> None:
     fd, args = tempfile.mkstemp(suffix=".json", prefix="paint_")
     with os.fdopen(fd, "w") as fh:
         json.dump({"copy": copy, "cols": {k: list(v) for k, v in cols.items()}, "bought": [str(b) for b in bought],
-                   "stamp": stamp, "key": key, "lock": lock}, fh)
+                   "stamp": stamp, "key": key, "lock": lock,
+                   "extra": [list(e) for e in extra], "wait": wait_for, "t0": time.time()}, fh)
     code = ("import json, os, sys; sys.path.insert(0, %r); import scraft; a = json.load(open(%r)); os.unlink(%r)\n"
-            "try:\n    scraft.paint(a['copy'], {k: tuple(v) for k, v in a['cols'].items()}, a['bought'])\n"
+            "import time\n"   # the extras' STEP files are written after this launches: wait for the build's model.step
+            "while a['extra'] and a['wait'] and time.time() - a['t0'] < 600 and not (os.path.exists(a['wait'])\n"
+            "        and os.path.getmtime(a['wait']) >= a['t0']):\n    time.sleep(2)\n"
+            "try:\n    scraft.paint(a['copy'], {k: tuple(v) for k, v in a['cols'].items()}, a['bought'], extra=a['extra'])\n"
             "    open(a['stamp'], 'w').write(a['key'])\n"
             "finally:\n    os.path.exists(a['lock']) and os.unlink(a['lock'])\n") % (os.path.dirname(__file__), args, args)
     subprocess.Popen([sys.executable, "-c", code], start_new_session=True, stdin=subprocess.DEVNULL,
@@ -914,7 +918,8 @@ def _part_key(shape, deflection, check_valid, bought, film):
             shown += repr([c for _, c in solid_colors(shape) or []])
         except Exception:                            # noqa: BLE001
             pass
-        return ic.digest("part", ic.strong_key(shape), lab, shown,
+        return ic.digest("part", "v3", ic.strong_key(shape), lab, shown,   # (v3: stats from before scraft cast
+        #   ShapeFix's result kept a mended body "invalid": its geometry, and so its key, is unchanged, Dec 8)
                          repr(tuple(col) if col is not None and hasattr(col, "__iter__") else col),
                          float(deflection), bool(check_valid), bool(bought), bool(film))
     except Exception:
@@ -923,9 +928,11 @@ def _part_key(shape, deflection, check_valid, bought, film):
 
 def _part_jobs(n_items: int) -> int:
     """how many forked workers the per-part block uses for ``n_items`` parts the cache did not have (1: the serial
-    loop). PROMETHEUS_PART_JOBS (default: min(4, cores)); fewer than 6 parts stay serial (a fork is not free)."""
+    loop). PROMETHEUS_PART_JOBS (default: the cores, ~1.5 GB a worker); fewer than 6 parts stay serial (a fork is not
+    free)."""
     try:
-        j = int(os.environ.get("PROMETHEUS_PART_JOBS", str(min(4, os.cpu_count() or 1))))
+        from machine import workers
+        j = int(os.environ.get("PROMETHEUS_PART_JOBS", "0")) or workers(1.5)
     except ValueError:
         j = 1
     if j <= 1 or n_items < 6 or not hasattr(os, "fork"):
@@ -1772,12 +1779,16 @@ def run_job(job: dict) -> dict:
                 import hashlib as _hl                # in the viewer's colours (the program's COLORS), so it opens
                 from render_mesh import parse_colors as _pc   # coloured in SolidCraft; painted once per design + scheme
                 _cols = _pc(ns.get("COLORS") or {})
-                _key = _hl.sha1(open(_f, "rb").read() + json.dumps(sorted(_cols.items())).encode()).hexdigest()
+                _extra = ([(n, os.path.join(out_dir, f"{_safe_name(n)}.step")) for n, _s in parts]
+                          if len(_sc.LOADED) == 1 else [])   # (one design: the parts not in it are the program's own)
+                _key = _hl.sha1(open(_f, "rb").read() + json.dumps(sorted(_cols.items())).encode()
+                                + json.dumps(sorted(n for n, _s in parts)).encode()).hexdigest()
                 _stamp = _copy + ".painted"
                 if not (os.path.exists(_copy) and os.path.exists(_stamp) and open(_stamp).read() == _key):
                     _sh.copyfile(_f, _copy)
                     try:                             # painted in the background: opening the copy headless
-                        _paint_later(_copy, _cols, ns.get("PURCHASED") or (), _stamp, _key)   # recomputes its whole
+                        _paint_later(_copy, _cols, ns.get("PURCHASED") or (), _stamp, _key, _extra,
+                                     os.path.join(out_dir, "model.step"))   # recomputes its whole
                     except Exception as _e:          # timeline (26 s of a 75 s round, Dec 7) and nothing in the
                         result.setdefault("check_errors", []).append({"check": "solidcraft_paint", "error": str(_e)[:300]})
                         #   round reads the colours; an uncoloured copy is still the design until it lands
@@ -2880,6 +2891,10 @@ def _step_electrical(c):
             result["electrical"] = elec_report(ns["ELECTRICAL"])
             if parts:
                 result["electrical"]["routes"] = route_report(parts, ns["ELECTRICAL"])
+            if ns.get("FLEX") and ns.get("JOINTS"):
+                from electrical import flex_slack
+                result["electrical"].setdefault("problems", []).extend(
+                    flex_slack(ns["ELECTRICAL"], ns["JOINTS"], ns["FLEX"]))
         except Exception as e:
             result["electrical"] = {"problems": [f"electrical check failed: {type(e).__name__}: {e}"]}
 

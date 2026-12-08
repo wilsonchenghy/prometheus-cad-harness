@@ -268,10 +268,10 @@ def _check_body(design, params, d: Path, name: str, shape, want):
     if not sound:                                  # a posed body's STEP (its coordinates moved, B-splines and all)
         try:                                       # can read back a hair out of tolerance: OCCT's ShapeFix mends it
             from OCP.ShapeFix import ShapeFix_Shape     # (the desk arm's posed forearm, Dec 5: "B-Rep invalid" while
-            from build123d import Solid                 #  the same body at the zero pose read clean); kept only when
-            sf = ShapeFix_Shape(shape.wrapped)          #  sound and the same volume
-            sf.Perform()
-            fixed = Solid(sf.Shape())
+            from build123d import Shape                 #  the same body at the zero pose read clean); kept only when
+            sf = ShapeFix_Shape(shape.wrapped)          #  sound and the same volume (cast: it may hand back a
+            sf.Perform()                                #  compound, which Solid() wrapped into an invalid shape - the
+            fixed = Shape.cast(sf.Shape())              #  Microduck's head, Dec 8)
             if fixed.is_valid and abs(fixed.volume - shape.volume) <= 1e-6 * max(1.0, abs(shape.volume)):
                 shape, sound = fixed, True
         except Exception:
@@ -528,9 +528,15 @@ def _load_body(design: Path, params: dict, d: Path, name: str, f: str, want):
     STATS["loaded"] += 1
     try:                                               # for the next process (atomic: MOTION's workers race)
         import numpy as np
-        from build123d import export_brep
+        from build123d import export_brep, import_brep
         tmp = brep.with_name(f".{brep.name}.{os.getpid()}")
         export_brep(shape, str(tmp))
+        if not import_brep(str(tmp)).is_valid:       # a sound body can read back from BREP a hair out of tolerance
+            from OCP.ShapeFix import ShapeFix_Shape   # (the Microduck's head, Dec 8: valid here, "invalid" in every
+            from build123d import Shape               #  later round): the copy kept is the mended one
+            sf = ShapeFix_Shape(import_brep(str(tmp)).wrapped)
+            sf.Perform()
+            export_brep(Shape.cast(sf.Shape()), str(tmp))
         np.save(str(tmp) + ".npy", V)
         os.replace(str(tmp) + ".npy", vfile)
         os.replace(tmp, brep)
@@ -551,8 +557,8 @@ BODIES = CACHE / "bodies"                          # the same across processes a
 def _body_files(h: str):
     """where a body of this content is kept once merged and checked: <cache>/bodies/<hash>.brep (+ .pts.npy), one
     copy for every version of every design it appears in"""
-    d = _mk(BODIES)
-    return d / f"{h}.brep", d / f"{h}.pts.npy"
+    d = _mk(BODIES)                                   # ("v3": bodies whose kept copy reads back sound, Dec 8)
+    return d / f"{h}.v3.brep", d / f"{h}.v3.pts.npy"
 
 
 STATS = {"rigid": 0, "loaded": 0, "same": 0, "brep": 0, "warmed": 0, "hash": 0}
@@ -731,7 +737,7 @@ def parts(design, prefix: str = "", only: Optional[list] = None, rename: Optiona
     return out
 
 
-def paint(design, colors: Optional[dict] = None, bought=(), session=None) -> int:
+def paint(design, colors: Optional[dict] = None, bought=(), session=None, extra=None) -> int:
     """Give every body of a design the colour the harness's viewer shows it in, saved into the design (so it opens
     coloured in SolidCraft): the program's COLORS ({part: (r, g, b)}), a bought part's own colour (scdesign.shape's
     meta), bought parts dark, the rest the renderer's palette in turn. Bodies "name#k" take name's colour; probes are
@@ -741,6 +747,15 @@ def paint(design, colors: Optional[dict] = None, bought=(), session=None) -> int
     colors, meta, bought = dict(colors or {}), part_meta(design), set(bought)
     hexc = lambda c: "#%02x%02x%02x" % tuple(int(round(float(v) * (255 if max(c) <= 1 else 1))) for v in tuple(c)[:3])
     with (contextlib.nullcontext(session) if session is not None else Session(design=str(design))) as s:
+        if extra:                                     # the program's own parts (cables, plugs): into the copy too, so
+            have = {b["name"].split("#")[0] for b in s.call("inspect_design")["bodies"]}   # it opens as the build
+            for name, path in extra:                  # the checks saw (Dec 8: the wiring was only in model.step)
+                if name not in have and os.path.exists(path):
+                    got = s.batch([{"command": "file.insert_step", "params": {
+                        "path": str(Path(path).resolve()), "flatten": True, "name": name}}], verbose=True)
+                    new = (got.get("results") or [{}])[0].get("created_bodies") or []
+                    s.batch([{"command": "body.rename", "params": {"body": b, "name": name if len(new) == 1
+                                                                    else f"{name}#{k}"}} for k, b in enumerate(new)])
         by_colour: dict = {}
         k = 0
         for b in s.call("inspect_design")["bodies"]:

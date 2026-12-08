@@ -42,9 +42,15 @@ def _tree_psutil(pid: int) -> Optional[Dict[int, int]]:
     except Exception:                                    # noqa: BLE001  (gone)
         return {}
     out = {}
+    try:
+        sid = os.getsid(pid)
+    except OSError:
+        sid = None
     for q in procs:
         try:
-            out[q.pid] = int(q.memory_info().rss)
+            if sid is not None and q.pid != pid and os.getsid(q.pid) != sid:
+                continue                                 # a detached helper (start_new_session: the SolidCraft paint
+            out[q.pid] = int(q.memory_info().rss)        # of the design copy and the app it opens) is not the build's
         except Exception:                                # noqa: BLE001
             pass
     return out

@@ -2324,6 +2324,12 @@ def cable(route: Sequence[Tuple[float, float, float]], od: float = 3.0, bend_r: 
             raise ValueError(                             #  apart, Dec 7): an error to fix instead
                 f"cable(): the route turns back on itself at {tuple(round(x, 1) for x in b)} "
                 f"({math.degrees(math.acos(max(-1.0, cos_))):.0f} deg); route it around (a point to one side)")
+    def _tight(a, b, c):                                  # a sharp turn (> ~115 deg) next to a leg shorter than
+        u, v = [b[k] - a[k] for k in range(3)], [c[k] - b[k] for k in range(3)]   # two diameters: the spline loops
+        lu, lv = math.hypot(*u), math.hypot(*v)               # there and OCCT's sweep of it segfaults (Dec 8, a lead
+        return sum(x * y for x, y in zip(u, v)) / (lu * lv) < -0.42 and min(lu, lv) < 2.0 * od   # into pins)
+    if smooth and len(pts) > 2 and any(_tight(*t) for t in zip(pts, pts[1:], pts[2:])):
+        smooth = False                                    # (the filleted polyline below builds it)
     if smooth and len(pts) > 2:                           # corner cutting (Chaikin): stays inside the route's corners
         q = pts
         for _ in range(4):
@@ -2412,14 +2418,47 @@ _ROUTE_VOX: dict = {}
 
 
 def auto_route(start, end, obstacles, od: float = 3.0, start_dir=None, end_dir=None, pitch: float = 2.0,
-               margin: float = 25.0, clearance: float = 0.6, lead: float = 6.0) -> list:
+               margin: float = 25.0, clearance: float = 0.6, lead: float = 6.0, slack: float = 0.0) -> list:
     """A route for a cable from ``start`` to ``end`` (points in mm) that keeps ``od / 2 + clearance`` from every shape
     in ``obstacles`` (shapes, or a {name: shape} dict): the shortest path on a ``pitch`` grid round them (A*), cut to
     its few corners (each kept corner sees the next with the clearance to spare). ``start_dir`` / ``end_dir``: the
     directions the cable leaves the start and enters the end (a plug's axis, pointing out of the socket): it runs
     ``lead`` mm straight there first. Give the result to cable(route, od, smooth=True) and to the wire's "route".
     Searches a box round the ends grown by ``margin``; ValueError when no way exists in it (open a channel, or grow the
-    margin). The parts the cable plugs into belong in ``obstacles`` too: the leads take it clear of them."""
+    margin). The parts the cable plugs into belong in ``obstacles`` too: the leads take it clear of them.
+    ``slack`` > 0: a cable across a joint - the route made that many mm longer than the shortest one, through a point
+    pushed out to one side of its middle (a service loop, as a builder leaves one): the shortest route is taut when the
+    joint turns (electrical.flex_slack checks it over every JOINT's range). The shortest route where no side is free."""
+    if slack > 0:
+        import numpy as np
+        kw = dict(od=od, pitch=pitch, margin=margin, clearance=clearance, lead=lead)
+        base = auto_route(start, end, obstacles, start_dir=start_dir, end_dir=end_dir, **kw)
+        P = np.asarray(base, float)
+        seg = np.linalg.norm(np.diff(P, axis=0), axis=1)
+        L0, cum = float(seg.sum()), np.concatenate([[0.0], np.cumsum(seg)])
+        i = int(np.searchsorted(cum, L0 / 2)) - 1
+        i = min(max(i, 0), len(seg) - 1)
+        mid = P[i] + (P[i + 1] - P[i]) * ((L0 / 2 - cum[i]) / max(seg[i], 1e-9))
+        t = (P[-1] - P[0]) / max(np.linalg.norm(P[-1] - P[0]), 1e-9)
+        n0 = np.cross(t, (0.0, 0.0, 1.0) if abs(t[2]) < 0.9 else (1.0, 0.0, 0.0))
+        n0 /= np.linalg.norm(n0)
+        n1 = np.cross(t, n0)
+        h = float(np.sqrt((L0 / 2 + slack / 2) ** 2 - (L0 / 2) ** 2))
+        for f in (1.0, 1.5):
+            for n in (n0, -n0, n1, -n1, (n0 + n1) / 2 ** 0.5, -(n0 + n1) / 2 ** 0.5):
+                via = tuple(mid + n * h * f)
+                try:
+                    r1 = auto_route(start, via, obstacles, start_dir=start_dir, **kw)
+                    r2 = auto_route(via, end, obstacles, end_dir=end_dir, **kw)
+                except ValueError:
+                    continue
+                u, v = np.subtract(r1[-1], r1[-2]), np.subtract(r2[1], r2[0])
+                if float(u @ v) / (np.linalg.norm(u) * np.linalg.norm(v) + 1e-12) < -0.5:
+                    continue                          # (a turn back at the loop's point: the sweep refuses it)
+                route = list(r1) + list(r2[1:])
+                if float(np.linalg.norm(np.diff(np.asarray(route, float), axis=0), axis=1).sum()) >= L0 + 0.7 * slack:
+                    return route
+        return base
     import heapq
     import numpy as np
     from scipy import ndimage
@@ -2442,7 +2481,7 @@ def auto_route(start, end, obstacles, od: float = 3.0, start_dir=None, end_dir=N
         import hashlib
         import json as _json
         rkey = hashlib.sha1(_json.dumps([[round(float(v), 3) for v in x] for x in (a, b, pa, pb)]
-                                       + [od, pitch, margin, clearance, lead, "v2"]
+                                       + [od, pitch, margin, clearance, lead, "v5"]
                                        + sorted(repr(geom_key(sh)) for sh in near_)).encode()).hexdigest()
     except Exception:
         rkey = None
@@ -2546,6 +2585,31 @@ def auto_route(start, end, obstacles, od: float = 3.0, start_dir=None, end_dir=N
     for p_ in route[1:]:
         if math.dist(p_, out[-1]) > 0.5:
             out.append(p_)
+    cell = lambda q: tuple(int(round(v)) for v in (np.asarray(q) - lo) / pitch)
+    fixed = {0, len(out) - 1}
+    k = 1
+    while k < len(out) - 1:                          # a turn straight back (a cell centre a little behind a lead
+        u = np.subtract(out[k], out[k - 1])          # point): cable() refuses it, so drop the point behind and go
+        v = np.subtract(out[k + 1], out[k])          # straight on where that leg is free (Dec 8, a regulator's pins)
+        if float(u @ v) / (np.linalg.norm(u) * np.linalg.norm(v) + 1e-12) < -0.9:
+            done = False
+            for drop in (k - 1, k + 1, k):            # the point behind first, then the lead point itself
+                if 0 < drop < len(out) - 1 and free(cell(out[drop - 1]), cell(out[drop + 1])):
+                    del out[drop]
+                    k, done = max(1, k - 1), True
+                    break
+            if not done:                              # else a step to one side: two square turns, not one U
+                n0 = np.cross(u, (1.0, 0.0, 0.0) if abs(u[0]) < 0.9 * np.linalg.norm(u) else (0.0, 0.0, 1.0))
+                n1 = np.cross(u, n0)
+                for n in (n0, -n0, n1, -n1):         # (wide enough for two bends of the cable's own radius)
+                    q = tuple(np.asarray(out[k]) + n / np.linalg.norm(n) * max(4.0 * od, 3.0 * pitch))
+                    if free(cell(out[k]), cell(q)) and free(cell(q), cell(out[k + 1])):
+                        out.insert(k + 1, q)
+                        done = True
+                        break
+            if done:
+                continue
+        k += 1
     if rkey:
         _route_memo_put(rkey, out)
     return out

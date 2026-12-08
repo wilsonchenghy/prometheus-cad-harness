@@ -367,7 +367,7 @@ def _close_from(lo: int, keep) -> None:
 SESSION: Dict[str, object] = {}
 SESSION_IDLE_S = float(os.environ.get("STUDIO_WARM_SESSION_IDLE_S", "900"))
 DRAIN_S = 2.0                                          # a finished job's output still in flight, at most this long
-MAX_SESSIONS = int(os.environ.get("STUDIO_WARM_MAX_SESSIONS", "4"))
+MAX_SESSIONS = int(os.environ.get("STUDIO_WARM_MAX_SESSIONS", "0")) or max(4, int(__import__("machine").ram_gb() / 4))
 HOLDER_INH: List[Optional[int]] = [None]
 
 

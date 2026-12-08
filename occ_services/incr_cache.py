@@ -400,6 +400,12 @@ def _maybe_prune(every_s: float = 300.0) -> None:
 
 
 def prune(max_gb: Optional[float] = None) -> int:
+    if max_gb is None and not os.environ.get("PROMETHEUS_INCR_MAX_GB"):   # 4 GB, or 5 % of the free disk where more
+        import shutil                                                       # (at most 20 GB)
+        try:
+            max_gb = max(4.0, min(20.0, shutil.disk_usage(str(root())).free / 2 ** 30 * 0.05))
+        except OSError:
+            max_gb = 4.0
     cap = (max_gb if max_gb is not None else float(os.environ.get("PROMETHEUS_INCR_MAX_GB", "4"))) * 1024 ** 3
     files = []
     for p in root().rglob("*"):
