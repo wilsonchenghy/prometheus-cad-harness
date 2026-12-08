@@ -41,7 +41,7 @@ __all__ = [
     "gear_center_distance", "planet_angle", "gear_bending_stress", "cantilever_snap",
     # fasteners / standard parts
     "METRIC", "clearance_hole_d", "tap_drill_d", "hex_nut", "hex_bolt",
-    "socket_head_screw", "button_head_screw", "heat_set_insert", "BUTTON_HEAD", "washer", "ball_bearing", "BEARINGS", "threaded_rod", "cable", "ribbon", "cable_length",
+    "socket_head_screw", "button_head_screw", "heat_set_insert", "BUTTON_HEAD", "washer", "ball_bearing", "BEARINGS", "threaded_rod", "cable", "auto_route", "ribbon", "cable_length",
     "offset_route", "bundle_routes",
     "counterbore_cut", "countersink_cut", "hole_cut",
     # misc
@@ -2317,6 +2317,13 @@ def cable(route: Sequence[Tuple[float, float, float]], od: float = 3.0, bend_r: 
     pts = merged
     if len(pts) < 2:
         raise ValueError("cable(): a route needs at least two distinct points")
+    for a, b, c in zip(pts, pts[1:], pts[2:]):            # a route that turns straight back on itself: OCCT's sweep
+        u, v = [b[k] - a[k] for k in range(3)], [c[k] - b[k] for k in range(3)]   # through it segfaults and takes
+        cos_ = sum(x * y for x, y in zip(u, v)) / (math.hypot(*u) * math.hypot(*v))   # the whole check run down
+        if cos_ < -0.94:                                  # (> ~160 deg; a servo bus between two sockets that face
+            raise ValueError(                             #  apart, Dec 7): an error to fix instead
+                f"cable(): the route turns back on itself at {tuple(round(x, 1) for x in b)} "
+                f"({math.degrees(math.acos(max(-1.0, cos_))):.0f} deg); route it around (a point to one side)")
     if smooth and len(pts) > 2:                           # corner cutting (Chaikin): stays inside the route's corners
         q = pts
         for _ in range(4):
@@ -2399,6 +2406,182 @@ def ribbon(route: Sequence[Tuple[float, float, float]], width: float = 11.0, thi
         w0 = d0.cross(Vector(1, 0, 0)) if abs(d0.X) < 0.9 else d0.cross(Vector(0, 1, 0))
     prof = Plane(origin=pts[0], z_dir=d0, x_dir=w0.normalized()) * Rectangle(width, thickness)
     return sweep(prof, path=wire, transition=Transition.ROUND)
+
+
+_ROUTE_VOX: dict = {}
+
+
+def auto_route(start, end, obstacles, od: float = 3.0, start_dir=None, end_dir=None, pitch: float = 2.0,
+               margin: float = 25.0, clearance: float = 0.6, lead: float = 6.0) -> list:
+    """A route for a cable from ``start`` to ``end`` (points in mm) that keeps ``od / 2 + clearance`` from every shape
+    in ``obstacles`` (shapes, or a {name: shape} dict): the shortest path on a ``pitch`` grid round them (A*), cut to
+    its few corners (each kept corner sees the next with the clearance to spare). ``start_dir`` / ``end_dir``: the
+    directions the cable leaves the start and enters the end (a plug's axis, pointing out of the socket): it runs
+    ``lead`` mm straight there first. Give the result to cable(route, od, smooth=True) and to the wire's "route".
+    Searches a box round the ends grown by ``margin``; ValueError when no way exists in it (open a channel, or grow the
+    margin). The parts the cable plugs into belong in ``obstacles`` too: the leads take it clear of them."""
+    import heapq
+    import numpy as np
+    from scipy import ndimage
+    shapes = list(obstacles.values()) if isinstance(obstacles, dict) else list(obstacles)
+    a, b = np.asarray(start, float), np.asarray(end, float)
+    pa = a + lead * np.asarray(start_dir, float) / np.linalg.norm(start_dir) if start_dir is not None else a
+    pb = b + lead * np.asarray(end_dir, float) / np.linalg.norm(end_dir) if end_dir is not None else b
+    lo = np.minimum(pa, pb) - margin
+    hi = np.maximum(pa, pb) + margin
+    near_ = []                                       # (the shapes in the search box: with the ends and settings,
+    for sh in shapes:                                #  the route's key in the disk memory - an unchanged route
+        try:                                         #  costs nothing on the next run, or the next MOTION pose)
+            bb = sh.bounding_box()
+        except Exception:
+            continue
+        if not (bb.max.X < lo[0] or bb.min.X > hi[0] or bb.max.Y < lo[1] or bb.min.Y > hi[1]
+                or bb.max.Z < lo[2] or bb.min.Z > hi[2]):
+            near_.append(sh)
+    try:
+        import hashlib
+        import json as _json
+        rkey = hashlib.sha1(_json.dumps([[round(float(v), 3) for v in x] for x in (a, b, pa, pb)]
+                                       + [od, pitch, margin, clearance, lead, "v2"]
+                                       + sorted(repr(geom_key(sh)) for sh in near_)).encode()).hexdigest()
+    except Exception:
+        rkey = None
+    hit = _route_memo_get(rkey) if rkey else None
+    if hit is not None:
+        return [tuple(p_) for p_ in hit]
+    shapes = near_
+    n = np.maximum(np.ceil((hi - lo) / pitch).astype(int) + 1, 2)
+    occ = np.zeros(n, bool)
+    try:
+        import trimesh
+    except ImportError as e:
+        raise ValueError(f"auto_route(): needs trimesh: {e}")
+    for sh in shapes:
+        try:
+            bb = sh.bounding_box()
+        except Exception:
+            continue
+        if (bb.max.X < lo[0] or bb.min.X > hi[0] or bb.max.Y < lo[1] or bb.min.Y > hi[1]
+                or bb.max.Z < lo[2] or bb.min.Z > hi[2]):
+            continue
+        key = (id(sh.wrapped) if hasattr(sh, "wrapped") else id(sh), pitch)
+        hit = _ROUTE_VOX.get(key)
+        if hit is not None and hit[0] is sh:
+            pts = hit[1]
+        else:
+            try:                                     # (each part's cells once a run: a robot's 16 routes share them)
+                v, f = sh.tessellate(0.3, 0.5)
+                m = trimesh.Trimesh(np.array([(p.X, p.Y, p.Z) for p in v]), np.array(f), process=False)
+                pts = m.voxelized(pitch).points      # (its skin: a cable reaches no inside without crossing it,
+                #                                       and fill() flooded a hollow part's open side - a slot closed)
+            except Exception:
+                continue
+            _ROUTE_VOX[key] = (sh, pts)
+        idx = np.round((pts - lo) / pitch).astype(int)
+        ok = np.all((idx >= 0) & (idx < n), axis=1)
+        occ[tuple(idx[ok].T)] = True
+    r = int(math.ceil((od / 2 + clearance) / pitch))
+    if r > 0:
+        ball = np.zeros((2 * r + 1,) * 3, bool)
+        g = np.indices(ball.shape) - r
+        ball[(g ** 2).sum(0) <= r * r] = True
+        occ = ndimage.binary_dilation(occ, ball)
+    cell = lambda p: tuple(np.clip(np.round((np.asarray(p) - lo) / pitch).astype(int), 0, n - 1))
+    s0, s1 = cell(pa), cell(pb)
+    for e, pe in ((a, pa), (b, pb)):                 # the ends sit at the parts they plug into: the plug's own way
+        d_ = pe - e                                   # (socket to lead point, and two cells on) kept open
+        L = float(np.linalg.norm(d_))
+        u = d_ / L if L > 1e-9 else np.zeros(3)
+        for t in np.arange(0.0, L + (r + 2.0) * pitch + 1e-9, pitch / 2.0):   # (past the clearance's reach)
+            occ[cell(e + u * t)] = False
+    steps = [(i, j, k) for i in (-1, 0, 1) for j in (-1, 0, 1) for k in (-1, 0, 1) if (i, j, k) != (0, 0, 0)]
+    cost = {d: math.sqrt(d[0] ** 2 + d[1] ** 2 + d[2] ** 2) for d in steps}
+    h = lambda c: math.dist(c, s1)
+    best, came, q = {s0: 0.0}, {}, [(h(s0), s0)]
+    near = (h(s0), s0)                               # (the cell the search got closest to the end: the blockage)
+    while q:
+        _, c = heapq.heappop(q)
+        if h(c) < near[0]:
+            near = (h(c), c)
+        if c == s1:
+            break
+        for d in steps:
+            nb = (c[0] + d[0], c[1] + d[1], c[2] + d[2])
+            if not (0 <= nb[0] < n[0] and 0 <= nb[1] < n[1] and 0 <= nb[2] < n[2]) or occ[nb]:
+                continue
+            g_ = best[c] + cost[d]
+            if g_ < best.get(nb, 1e18):
+                best[nb], came[nb] = g_, c
+                heapq.heappush(q, (g_ + h(nb), nb))
+    if s1 not in came and s1 != s0:
+        raise ValueError(f"auto_route(): no way from {tuple(round(float(x), 1) for x in a)} to "
+                         f"{tuple(round(float(x), 1) for x in b)} keeping "
+                         f"{od / 2 + clearance:g} mm from the parts: it gets to "
+                         f"{tuple(round(float(v), 1) for v in lo + np.asarray(near[1]) * pitch)}, "
+                         f"{near[0] * pitch:.0f} mm short, {len(best)} cells reached (open a channel there, or a "
+                         f"larger margin)")
+    path = [s1]
+    while path[-1] != s0:
+        path.append(came[path[-1]])
+    path = path[::-1]
+
+    def free(c0, c1):                                # the straight leg between two cells stays in free space
+        k = max(abs(c1[i] - c0[i]) for i in range(3)) * 2 + 1
+        for t in np.linspace(0.0, 1.0, k):
+            c = tuple(int(round(c0[i] + (c1[i] - c0[i]) * t)) for i in range(3))
+            if occ[c]:
+                return False
+        return True
+    keep, i = [path[0]], 0
+    while i < len(path) - 1:
+        j = len(path) - 1
+        while j > i + 1 and not free(path[i], path[j]):
+            j -= 1
+        keep.append(path[j])
+        i = j
+    mid = [tuple(float(v) for v in lo + np.asarray(c) * pitch) for c in keep[1:-1]]
+    route = [tuple(map(float, a))] + ([tuple(map(float, pa))] if start_dir is not None else []) + mid \
+        + ([tuple(map(float, pb))] if end_dir is not None else []) + [tuple(map(float, b))]
+    out = [route[0]]
+    for p_ in route[1:]:
+        if math.dist(p_, out[-1]) > 0.5:
+            out.append(p_)
+    if rkey:
+        _route_memo_put(rkey, out)
+    return out
+
+
+def _route_memo_path():
+    import os as _os
+    from pathlib import Path as _P
+    return _P(_os.environ.get("PROMETHEUS_CACHE", _P.home() / ".cache" / "prometheus")) / "auto_route_memo.jsonl"
+
+
+_ROUTE_MEMO: dict = {}
+
+
+def _route_memo_get(key):
+    if not _ROUTE_MEMO:
+        try:
+            import json as _json
+            for line in _route_memo_path().read_text().splitlines():
+                k, v = _json.loads(line)
+                _ROUTE_MEMO[k] = v
+        except Exception:
+            _ROUTE_MEMO["_"] = None
+    return _ROUTE_MEMO.get(key)
+
+
+def _route_memo_put(key, route):
+    _ROUTE_MEMO[key] = route
+    try:
+        import json as _json
+        p_ = _route_memo_path()
+        p_.parent.mkdir(parents=True, exist_ok=True)
+        with open(p_, "a") as f:
+            f.write(_json.dumps([key, [list(map(float, q)) for q in route]]) + "\n")
+    except Exception:
+        pass
 
 
 def cable_length(route: Sequence[Tuple[float, float, float]], extra: float = 15.0) -> float:

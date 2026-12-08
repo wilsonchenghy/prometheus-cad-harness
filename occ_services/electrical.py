@@ -336,26 +336,40 @@ def route_report(parts, decl: Dict, budget_s: float = 20.0) -> List[Dict]:
             seg = bd.Solid.make_cylinder(r, d, bd.Plane(origin=va, z_dir=(vb - va).normalized()))
             tube = seg if tube is None else tube.fuse(seg)
             tube = tube.fuse(bd.Solid.make_sphere(r).moved(bd.Location(vb)))
-        hits = []
+        hits, unchecked = [], []
         tb = tube.bounding_box()
+        try:                                             # meshed booleans (the collision checks' cached manifolds):
+            from kinematics import _manifold             # the exact B-rep intersect of a many-legged tube with each
+            mt = _manifold(shapes[cab]) if cab in shapes else None   # part near it ran minutes on one auto-routed
+            if mt is None:                               # lead (Dec 7); the modelled cable meshes cleanly, the fused
+                mt = _manifold(tube)                     # polyline tube often not
+        except Exception:
+            _manifold, mt = None, None
         for n, sh in shapes.items():
             if n in ends:
                 continue
+            if time.time() - t0 > budget_s:              # (the budget per part, not per wire)
+                break
             bb = cached_bbox(sh)
             if (bb.max.X < tb.min.X or bb.min.X > tb.max.X or bb.max.Y < tb.min.Y or bb.min.Y > tb.max.Y
                     or bb.max.Z < tb.min.Z or bb.min.Z > tb.max.Z):
                 continue
             try:
-                if isinstance(sh, bd.Compound) and sh.solids():   # a placed compound: booleans may drop its location
-                    sh = bd.Compound(children=list(sh.solids()))
-                r_ = sh.intersect(tube)
-                v = sum(s.volume for s in (r_ if isinstance(r_, (list, bd.ShapeList)) else [r_])) if r_ else 0.0
+                mp = _manifold(sh) if mt is not None else None
+                if mp is not None:
+                    v = float((mt ^ mp).volume())
+                else:                                    # (no closed mesh for the part or the wire - the mesh check
+                    unchecked.append(n)                   #  names such parts -: never an exact boolean in this check,
+                    continue                              #  one ran 20 min on a spline-swept lead)
             except Exception:
                 v = 0.0
             if v > 0.5:
                 hits.append({"part": n, "volume": round(v, 1)})
-        out.append({"wire": f"{w.get('from')} -> {w.get('to')}", "length_mm": round(length), "declared_mm": w.get("length_mm"),
-                    "hits": hits})
+        row = {"wire": f"{w.get('from')} -> {w.get('to')}", "length_mm": round(length), "declared_mm": w.get("length_mm"),
+               "hits": hits}
+        if unchecked:
+            row["unchecked"] = sorted(set(unchecked))
+        out.append(row)
     return out
 
 

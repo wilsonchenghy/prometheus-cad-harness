@@ -1585,6 +1585,11 @@ class _Ctx:
 
 
 def run_job(job: dict) -> dict:
+    if os.environ.get("PROMETHEUS_STACKS"):          # a speed hunt: every N s, where the job is (its Python stack)
+        import faulthandler
+        import tempfile
+        _stk = open(os.path.join(tempfile.gettempdir(), f"prometheus_stacks_{os.getpid()}.txt"), "w")
+        faulthandler.dump_traceback_later(float(os.environ["PROMETHEUS_STACKS"]), repeat=True, file=_stk)
     global _PROGRAM_FILE
     code = job.get("code", "")
     out_dir = job.get("out_dir", ".")
