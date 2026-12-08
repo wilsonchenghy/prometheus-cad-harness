@@ -1699,6 +1699,9 @@ def run_job(job: dict) -> dict:
         #                                  run (here, forked, in a check-graph worker; Nov 16: filled only when they
         #                                  forked, a graph worker's poses re-ran every boolean)
         _memo_booleans()                 # (installed after it, every child paid a cold first pose: the dog's MOTION
+    os.environ["PROMETHEUS_DEFER_ROUTES"] = "1" if job.get("defer_routes") else ""   # (a draft round: cable
+    #   routes wait for the full round - the parts round them still move; an env value, so the reactive memo keeps
+    #   the two apart)
     try:                                 #  73 -> 37 s on 4 cores)
         compiled = compile(code, "<generated_model>", "exec")
         if memo_main:
@@ -1753,6 +1756,10 @@ def run_job(job: dict) -> dict:
         except Exception:
             pass
     whole, parts = _collect_shapes(ns)
+    _dn = [str(n) for n, s_ in (ns.get("parts").items() if isinstance(ns.get("parts"), dict) else parts)
+           if getattr(s_, "deferred", False)]       # (the program's own dict: the copies made since lose the mark)
+    if _dn:                                           # (cables a draft round left unrouted: the full round routes them)
+        result["deferred_parts"] = _dn
     _mark("program")
     try:                                         # the work ahead scales with the design: so do the CPU guards
         from memguard import design_scale
@@ -2373,6 +2380,7 @@ def _step_interference(c):
 
 
 
+
 def _step_floating(c):
     """floating"""
     ns, job, code, result = c.ns, c.job, c.code, c.result
@@ -2655,7 +2663,10 @@ def _step_form(c):
         if only in (None, "stacked_faces"):
             try:
                 from form_check import stacked_faces
-                sf = stacked_faces(parts, skip=[str(x) for x in (ns.get("PURCHASED") or [])])
+                import incr_cache as _ic             # (unchanged parts: the same answer, from the cache)
+                _sk = [str(x) for x in (ns.get("PURCHASED") or [])]
+                sf = _ic.memo_value("stacked_faces", lambda: stacked_faces(parts, skip=_sk), [s_ for _, s_ in parts],
+                                    [str(n) for n, _ in parts], _sk)
                 if sf:
                     result["stacked_faces"] = sf
             except Exception as e:
@@ -2670,7 +2681,10 @@ def _step_form(c):
                 _el = ns.get("ELECTRICAL") if isinstance(ns.get("ELECTRICAL"), dict) else {}
                 allowed += [(str(w["cable"]), str(t)) for w in (_el.get("wires") or []) if isinstance(w, dict)
                             and w.get("cable") for t in (w.get("through") or [])]
-                pt = pass_through(parts, bought=[str(x) for x in (ns.get("PURCHASED") or [])], allowed=allowed)
+                import incr_cache as _ic
+                _bt = [str(x) for x in (ns.get("PURCHASED") or [])]
+                pt = _ic.memo_value("pass_through", lambda: pass_through(parts, bought=_bt, allowed=allowed),
+                                    [s_ for _, s_ in parts], [str(n) for n, _ in parts], _bt, allowed)
                 if pt:
                     result["pass_through"] = pt
             except Exception as e:
@@ -3065,10 +3079,33 @@ def _step_feature_audit(c):
             th_decl = ns.get("THERMAL") if isinstance(ns.get("THERMAL"), dict) else {}
             vented = [w for z in th_decl.get("zones") or [] if float(z.get("vent_mm2", 0) or 0) > 0
                       for w in z.get("walls") or []]
-            result["feature_audit"] = audit(parts, joints=joints or None, order=_str_order(ns.get("ASSEMBLY") or []) or None,
-                                            bought=bought, purpose=fp if isinstance(fp, dict) else None,
-                                            budget_s=float(job.get("audit_budget_s", 60)), envelopes=envs,
-                                            vented=vented)
+            _fk = None
+            try:                                     # (the same parts and declarations: the same answer - 92 s on
+                import incr_cache as _ic              #  the Microduck each full round with nothing changed, Dec 8)
+                import inspect as _insp
+                import feature_audit as _fa
+                import re as _re                      # (no object addresses in the key: they differ every run)
+                _r = lambda v: _re.sub(r" at 0x[0-9a-fA-F]+", "", repr(v))
+                _fk = _ic.digest("feature_audit", _insp.getsource(_fa),
+                                 sorted((str(n), _ic.strong_key(s_)) for n, s_ in parts), _r(joints),
+                                 _r(_str_order(ns.get("ASSEMBLY") or [])), _r(bought), _r(fp), _r(envs),
+                                 _r(vented)) if _ic.enabled() else None
+                _hit = _ic.get_json("feature_audit", _fk) if _fk else None
+            except Exception:
+                _hit = None
+            if _hit is not None:
+                result["feature_audit"] = _hit
+            else:
+                result["feature_audit"] = audit(parts, joints=joints or None,
+                                                order=_str_order(ns.get("ASSEMBLY") or []) or None,
+                                                bought=bought, purpose=fp if isinstance(fp, dict) else None,
+                                                budget_s=float(job.get("audit_budget_s", 60)), envelopes=envs,
+                                                vented=vented)
+                if _fk:
+                    try:
+                        _ic.put_json("feature_audit", _fk, result["feature_audit"])
+                    except Exception:
+                        pass
         except Exception as e:
             result["feature_audit"] = [{"kind": "error", "why": f"feature audit failed: {e}"}]
     _mark("feature_audit")

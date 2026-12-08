@@ -2307,6 +2307,11 @@ def cable(route: Sequence[Tuple[float, float, float]], od: float = 3.0, bend_r: 
     the first and last legs. Real leads are never rectangular: use it for loose wires, and give the route only the
     few points the wire must pass (out of a pad, through a slot, into a cup). Through a hole or grommet, give a point
     just before and just after it on the hole's axis: the curve cuts corners, and with one point it clips the rim."""
+    if getattr(route, "deferred", False):             # a route a draft round deferred (DeferredRoute): a bead at its
+        from build123d import Pos, Sphere            # first end, the cable's name kept in every declaration; nothing
+        out = Pos(*route[0]) * Sphere(od / 2)         # of a straight stand-in reaches the checks
+        out.deferred = True
+        return out
     pts = [tuple(map(float, p)) for p in route]
     merged = [pts[0]]                                     # near-coincident points (a few microns apart from a
     for i, p in enumerate(pts[1:], 1):                    # posed route) leave a leg no fillet fits: merge them
@@ -2415,6 +2420,18 @@ def ribbon(route: Sequence[Tuple[float, float, float]], width: float = 11.0, thi
 
 
 _ROUTE_VOX: dict = {}
+_DEFER_ROUTES = False                                 # set by the runner on a draft (quick) round: see auto_route
+
+
+def _os_env(k):
+    import os as _os
+    return _os.environ.get(k, "")
+
+
+class DeferredRoute(list):
+    """a route not computed yet (a draft round): the ends and their leads only; the cable built on it is a stand-in
+    the checks leave out (occ_runner), routed for real on the next full round"""
+    deferred = True
 
 
 def auto_route(start, end, obstacles, od: float = 3.0, start_dir=None, end_dir=None, pitch: float = 2.0,
@@ -2429,6 +2446,38 @@ def auto_route(start, end, obstacles, od: float = 3.0, start_dir=None, end_dir=N
     ``slack`` > 0: a cable across a joint - the route made that many mm longer than the shortest one, through a point
     pushed out to one side of its middle (a service loop, as a builder leaves one): the shortest route is taut when the
     joint turns (electrical.flex_slack checks it over every JOINT's range). The shortest route where no side is free."""
+    import heapq
+    import numpy as np
+    from scipy import ndimage
+    shapes = list(obstacles.values()) if isinstance(obstacles, dict) else list(obstacles)
+    a, b = np.asarray(start, float), np.asarray(end, float)
+    pa = a + lead * np.asarray(start_dir, float) / np.linalg.norm(start_dir) if start_dir is not None else a
+    pb = b + lead * np.asarray(end_dir, float) / np.linalg.norm(end_dir) if end_dir is not None else b
+    lo = np.minimum(pa, pb) - margin
+    hi = np.maximum(pa, pb) + margin
+    near_ = []                                       # (the shapes in the search box: with the ends and settings,
+    for sh in shapes:                                #  the route's key in the disk memory - an unchanged route
+        try:                                         #  costs nothing on the next run, or the next MOTION pose)
+            bb = cached_bbox(sh)
+        except Exception:
+            continue
+        if not (bb.max.X < lo[0] or bb.min.X > hi[0] or bb.max.Y < lo[1] or bb.min.Y > hi[1]
+                or bb.max.Z < lo[2] or bb.min.Z > hi[2]):
+            near_.append(sh)
+    try:
+        import hashlib
+        import json as _json
+        rkey = hashlib.sha1(_json.dumps([[round(float(v), 3) for v in x] for x in (a, b, pa, pb)]
+                                       + [od, pitch, margin, clearance, lead, float(slack), "v8"]
+                                       + sorted(repr(geom_key(sh)) for sh in near_)).encode()).hexdigest()
+    except Exception:
+        rkey = None
+    hit = _route_memo_get(rkey) if rkey else None
+    if hit is not None:
+        return [tuple(p_) for p_ in hit]
+    if _DEFER_ROUTES or _os_env("PROMETHEUS_DEFER_ROUTES") == "1":   # a draft round (the quick tier): the parts round it still move,
+        return DeferredRoute(p_ for i_, p_ in enumerate(  # so its routing waits for a full round; a straight stand-in
+            map(tuple, (a, pa, pb, b))) if i_ in (0, 3) or (start_dir, end_dir)[i_ - 1] is not None)
     if slack > 0:
         import numpy as np
         kw = dict(od=od, pitch=pitch, margin=margin, clearance=clearance, lead=lead)
@@ -2444,8 +2493,20 @@ def auto_route(start, end, obstacles, od: float = 3.0, start_dir=None, end_dir=N
         n0 /= np.linalg.norm(n0)
         n1 = np.cross(t, n0)
         h = float(np.sqrt((L0 / 2 + slack / 2) ** 2 - (L0 / 2) ** 2))
+        shapes_ = list(obstacles.values()) if isinstance(obstacles, dict) else list(obstacles)
+        cs = []
+        for sh in shapes_:                            # the loop toward the parts round it, not out into the open (a
+            try:                                      # loop thrown sideways off a leg read as a loose wire, Dec 8)
+                bb = cached_bbox(sh)
+                if bb.size.X * bb.size.Y * bb.size.Z > 0:
+                    cs.append(((bb.min.X + bb.max.X) / 2, (bb.min.Y + bb.max.Y) / 2, (bb.min.Z + bb.max.Z) / 2))
+            except Exception:
+                pass
+        hub = np.mean(np.asarray(cs, float), axis=0) if cs else mid
+        dirs = sorted((n0, -n0, n1, -n1, (n0 + n1) / 2 ** 0.5, -(n0 + n1) / 2 ** 0.5),
+                      key=lambda n: float(np.linalg.norm(mid + n * h - hub)))
         for f in (1.0, 1.5):
-            for n in (n0, -n0, n1, -n1, (n0 + n1) / 2 ** 0.5, -(n0 + n1) / 2 ** 0.5):
+            for n in dirs:
                 via = tuple(mid + n * h * f)
                 try:
                     r1 = auto_route(start, via, obstacles, start_dir=start_dir, **kw)
@@ -2457,37 +2518,10 @@ def auto_route(start, end, obstacles, od: float = 3.0, start_dir=None, end_dir=N
                     continue                          # (a turn back at the loop's point: the sweep refuses it)
                 route = list(r1) + list(r2[1:])
                 if float(np.linalg.norm(np.diff(np.asarray(route, float), axis=0), axis=1).sum()) >= L0 + 0.7 * slack:
+                    if rkey:
+                        _route_memo_put(rkey, route)
                     return route
         return base
-    import heapq
-    import numpy as np
-    from scipy import ndimage
-    shapes = list(obstacles.values()) if isinstance(obstacles, dict) else list(obstacles)
-    a, b = np.asarray(start, float), np.asarray(end, float)
-    pa = a + lead * np.asarray(start_dir, float) / np.linalg.norm(start_dir) if start_dir is not None else a
-    pb = b + lead * np.asarray(end_dir, float) / np.linalg.norm(end_dir) if end_dir is not None else b
-    lo = np.minimum(pa, pb) - margin
-    hi = np.maximum(pa, pb) + margin
-    near_ = []                                       # (the shapes in the search box: with the ends and settings,
-    for sh in shapes:                                #  the route's key in the disk memory - an unchanged route
-        try:                                         #  costs nothing on the next run, or the next MOTION pose)
-            bb = sh.bounding_box()
-        except Exception:
-            continue
-        if not (bb.max.X < lo[0] or bb.min.X > hi[0] or bb.max.Y < lo[1] or bb.min.Y > hi[1]
-                or bb.max.Z < lo[2] or bb.min.Z > hi[2]):
-            near_.append(sh)
-    try:
-        import hashlib
-        import json as _json
-        rkey = hashlib.sha1(_json.dumps([[round(float(v), 3) for v in x] for x in (a, b, pa, pb)]
-                                       + [od, pitch, margin, clearance, lead, "v5"]
-                                       + sorted(repr(geom_key(sh)) for sh in near_)).encode()).hexdigest()
-    except Exception:
-        rkey = None
-    hit = _route_memo_get(rkey) if rkey else None
-    if hit is not None:
-        return [tuple(p_) for p_ in hit]
     shapes = near_
     n = np.maximum(np.ceil((hi - lo) / pitch).astype(int) + 1, 2)
     occ = np.zeros(n, bool)
@@ -2497,7 +2531,7 @@ def auto_route(start, end, obstacles, od: float = 3.0, start_dir=None, end_dir=N
         raise ValueError(f"auto_route(): needs trimesh: {e}")
     for sh in shapes:
         try:
-            bb = sh.bounding_box()
+            bb = cached_bbox(sh)
         except Exception:
             continue
         if (bb.max.X < lo[0] or bb.min.X > hi[0] or bb.max.Y < lo[1] or bb.min.Y > hi[1]
@@ -2508,13 +2542,16 @@ def auto_route(start, end, obstacles, od: float = 3.0, start_dir=None, end_dir=N
         if hit is not None and hit[0] is sh:
             pts = hit[1]
         else:
-            try:                                     # (each part's cells once a run: a robot's 16 routes share them)
-                v, f = sh.tessellate(0.3, 0.5)
-                m = trimesh.Trimesh(np.array([(p.X, p.Y, p.Z) for p in v]), np.array(f), process=False)
-                pts = m.voxelized(pitch).points      # (its skin: a cable reaches no inside without crossing it,
-                #                                       and fill() flooded a hollow part's open side - a slot closed)
-            except Exception:
-                continue
+            pts = _route_vox_disk(sh, pitch)         # (a part unchanged since an earlier round: its cells from disk)
+            if pts is None:
+                try:                                 # (each part's cells once a run: a robot's 16 routes share them)
+                    v, f = sh.tessellate(0.3, 0.5)
+                    m = trimesh.Trimesh(np.array([(p.X, p.Y, p.Z) for p in v]), np.array(f), process=False)
+                    pts = m.voxelized(pitch).points  # (its skin: a cable reaches no inside without crossing it,
+                    #                                   and fill() flooded a hollow part's open side - a slot closed)
+                except Exception:
+                    continue
+                _route_vox_disk(sh, pitch, pts)
             _ROUTE_VOX[key] = (sh, pts)
         idx = np.round((pts - lo) / pitch).astype(int)
         ok = np.all((idx >= 0) & (idx < n), axis=1)
@@ -2533,36 +2570,21 @@ def auto_route(start, end, obstacles, od: float = 3.0, start_dir=None, end_dir=N
         u = d_ / L if L > 1e-9 else np.zeros(3)
         for t in np.arange(0.0, L + (r + 2.0) * pitch + 1e-9, pitch / 2.0):   # (past the clearance's reach)
             occ[cell(e + u * t)] = False
-    steps = [(i, j, k) for i in (-1, 0, 1) for j in (-1, 0, 1) for k in (-1, 0, 1) if (i, j, k) != (0, 0, 0)]
-    cost = {d: math.sqrt(d[0] ** 2 + d[1] ** 2 + d[2] ** 2) for d in steps}
-    h = lambda c: math.dist(c, s1)
-    best, came, q = {s0: 0.0}, {}, [(h(s0), s0)]
-    near = (h(s0), s0)                               # (the cell the search got closest to the end: the blockage)
-    while q:
-        _, c = heapq.heappop(q)
-        if h(c) < near[0]:
-            near = (h(c), c)
-        if c == s1:
-            break
-        for d in steps:
-            nb = (c[0] + d[0], c[1] + d[1], c[2] + d[2])
-            if not (0 <= nb[0] < n[0] and 0 <= nb[1] < n[1] and 0 <= nb[2] < n[2]) or occ[nb]:
-                continue
-            g_ = best[c] + cost[d]
-            if g_ < best.get(nb, 1e18):
-                best[nb], came[nb] = g_, c
-                heapq.heappush(q, (g_ + h(nb), nb))
-    if s1 not in came and s1 != s0:
+    from skimage.graph import MCP_Geometric           # (the shortest way on the grid in compiled code: the Python
+    mcp = MCP_Geometric(np.where(occ, np.inf, 1.0), fully_connected=True)   # A* it replaces took most of a 127 s
+    cum, _tb = mcp.find_costs([s0], [s1])              # full round's routing, Dec 8)
+    if not np.isfinite(cum[s1]):
+        seen = np.argwhere(np.isfinite(cum))
+        k_ = int(np.argmin(np.linalg.norm(seen - np.asarray(s1), axis=1))) if len(seen) else 0
+        near = (float(np.linalg.norm(seen[k_] - np.asarray(s1))) if len(seen) else 0.0,
+                tuple(seen[k_]) if len(seen) else s0)
         raise ValueError(f"auto_route(): no way from {tuple(round(float(x), 1) for x in a)} to "
                          f"{tuple(round(float(x), 1) for x in b)} keeping "
                          f"{od / 2 + clearance:g} mm from the parts: it gets to "
                          f"{tuple(round(float(v), 1) for v in lo + np.asarray(near[1]) * pitch)}, "
-                         f"{near[0] * pitch:.0f} mm short, {len(best)} cells reached (open a channel there, or a "
+                         f"{near[0] * pitch:.0f} mm short, {len(seen)} cells reached (open a channel there, or a "
                          f"larger margin)")
-    path = [s1]
-    while path[-1] != s0:
-        path.append(came[path[-1]])
-    path = path[::-1]
+    path = [tuple(int(v) for v in c_) for c_ in mcp.traceback(s1)]
 
     def free(c0, c1):                                # the straight leg between two cells stays in free space
         k = max(abs(c1[i] - c0[i]) for i in range(3)) * 2 + 1
@@ -2613,6 +2635,33 @@ def auto_route(start, end, obstacles, od: float = 3.0, start_dir=None, end_dir=N
     if rkey:
         _route_memo_put(rkey, out)
     return out
+
+
+def _route_vox_disk(sh, pitch, pts=None):
+    """a part's surface cells at ``pitch`` kept on disk by its geometry (read, or written when ``pts`` is given):
+    re-voxelizing every part each round was 24 s of the Microduck's routing (Dec 8)"""
+    import hashlib as _h
+    import os as _os
+    from pathlib import Path as _P
+    import numpy as _np
+    try:
+        k = _h.sha1(repr((geom_key(sh), round(float(pitch), 4))).encode()).hexdigest()
+    except Exception:
+        return None
+    f = _P(_os.environ.get("PROMETHEUS_CACHE", _P.home() / ".cache" / "prometheus")) / "route_vox" / f"{k}.npy"
+    if pts is None:
+        try:
+            return _np.load(f)
+        except Exception:
+            return None
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_name(f"{f.stem}.{_os.getpid()}.npy")
+        _np.save(tmp, _np.asarray(pts, float))
+        _os.replace(tmp, f)
+    except Exception:
+        pass
+    return None
 
 
 def _route_memo_path():

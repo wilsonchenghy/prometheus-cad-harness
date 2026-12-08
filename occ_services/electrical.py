@@ -305,7 +305,8 @@ def flex_slack(decl: Dict, joints, flex) -> List[str]:
     flex = set(flex or ())
     out = []
     for w in decl.get("wires") or []:
-        if not isinstance(w, dict) or w.get("cable") not in flex or len(w.get("route") or []) < 2:
+        if not isinstance(w, dict) or w.get("cable") not in flex or len(w.get("route") or []) < 2 \
+                or getattr(w.get("route"), "deferred", False):
             continue
         pts = np.asarray(w["route"], float)
         length = float(np.linalg.norm(np.diff(pts, axis=0), axis=1).sum())
@@ -353,6 +354,8 @@ def route_report(parts, decl: Dict, budget_s: float = 20.0) -> List[Dict]:
     out = []
     for w in decl.get("wires") or []:
         pts = w.get("route") if isinstance(w, dict) else None
+        if getattr(pts, "deferred", False):              # (routed on the next full round)
+            continue
         if isinstance(w, dict) and not pts:              # every real wire has a path through the CAD: say which do not
             ln = float(w.get("length_mm") or 0.0)
             if ln >= UNROUTED_MM and w.get("kind") != "trace" and not w.get("pcb"):   # board copper: on the PCB

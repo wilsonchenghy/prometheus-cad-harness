@@ -211,7 +211,8 @@ def apply_params(code: str, values: Dict[str, float]) -> str:
 # ---------------------------------------------------------------------------
 
 QUICK_JOB = {"feature_audit": False, "screw_access": False, "assembly_seq": False, "structure": False, "looks": False, "joint_budget_s": 15,
-             "balance_full": False}
+             "balance_full": False, "defer_routes": True, "form": False}   # (cable routes, stacked faces and
+#   pass-throughs: on the full round, once the parts settle - a draft round stays under ~20 s)
 
 
 def _timed_out(budget, t0: float) -> str:
@@ -491,8 +492,9 @@ def check_feedback(res: Dict[str, Any], looks: bool = False) -> List[str]:
         problems.append("Paper-thin parts (mean wall under 0.6 mm, a skin, not a part): " +
                         ", ".join(f"{r['part']} ({r['thickness']} mm)" for r in res["thin_parts"][:6]) +
                         ". Make each a closed shell 1.5-2.5 mm thick, joined to what holds it.")
-    if res.get("floating_parts"):
-        problems.append(f"Floating parts: {', '.join(repr(n) for n in res['floating_parts'])} do not touch the rest of the "
+    _fl = [n for n in res.get("floating_parts") or [] if n not in set(res.get("deferred_parts") or [])]
+    if _fl:                                          # (a draft round's stand-in cables: routed on the full round)
+        problems.append(f"Floating parts: {', '.join(repr(n) for n in _fl)} do not touch the rest of the "
                         f"assembly (nothing within 0.5 mm). Add the support/pin/boss they sit on, or move them into contact.")
     jams = {}
     for m in res.get("motion") or []:
@@ -560,7 +562,8 @@ def check_feedback(res: Dict[str, Any], looks: bool = False) -> List[str]:
                 return True
         return False
 
-    for it in res.get("interference") or []:
+    _dn = set(res.get("deferred_parts") or [])          # (a draft round's stand-in cables: not placed yet)
+    for it in [i for i in res.get("interference") or [] if not (isinstance(i, dict) and {i.get("a"), i.get("b")} & _dn)]:
         if (it.get("fraction", 0) <= 0.002 and it.get("volume", 0) > 1.0
                 and (it["a"] in bought or it["b"] in bought)):
             # a bought part (servo, bearing, rail) cannot be trimmed to fit: any real overlap means it won't go in

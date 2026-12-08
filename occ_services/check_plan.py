@@ -129,7 +129,7 @@ EXPECT: Dict[str, Tuple[str, ...]] = {
 BY_ID = {c.id: c for c in REGISTRY}
 GROUPS = tuple(dict.fromkeys(c.group for c in REGISTRY))
 # result keys that are context for every check, not a check of their own
-CONTEXT_KEYS = ("parts", "purchased", "imported", "imported_notes", "process")   # (process: how each part is made)
+CONTEXT_KEYS = ("parts", "purchased", "imported", "imported_notes", "process", "deferred_parts")   # (process: how each part is made)
 
 # What each intent turns DOWN from "block" (by group or by check id; a check id wins over its group).
 #   mechanism: nothing: it must work, be held together and be makeable.

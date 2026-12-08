@@ -147,8 +147,22 @@ The method the agent follows, round by round. Read by `.claude/skills/prometheus
      texture (ribs, lattice, knurling: real geometry, not a smooth face), screw heads, pins, chamfers, logos (never
      copy a logo). Model the parts that read first (on a gripper, the fingers) to that list;
    - put the reference photo in the loop from round 1;
-   - compare proportions every few rounds.
+   - compare proportions every few rounds, on the full render (`render.png`) beside the photos at the same views,
+     in the pose the photos show (knees bent, neck upright): the look-tier preview's flat light hides what reads badly;
+   - take joint heights and offsets from the official model's forward kinematics, not from the photos (the Microduck's
+     hip pitch sat 24 mm low until it was read from its MJCF), and the layout that achieves them from the photos
+     (which servo sits beside which);
+   - every feature has a job (first principles): a detail copied from a photo whose function you cannot name is
+     left out, not modelled as decoration;
+   - a styled shell (a head, a body): a loft through rounded sections (`scdesign.loft` / build123d), sections at
+     least ~10 % of the shell's length apart (closer, a change of size folds the loft inside out) and one at mid
+     length (else it bulges), hollowed by the same loft inset and run out through the open face; intersected
+     extrusions only ever make a box with rounded edges;
+   - a cable across a joint: `auto_route(..., slack=8)` (a service loop, turned in toward the parts) and the cable in
+     `FLEX`: the electrical check turns each joint through its range and reports a cable pulled taut.
    Don't design from memory.
+   - Build it fast from round 1: a SolidCraft design of more than a few parts is `scdesign.assembly` linked parts
+     (see the SolidCraft instruction): rounds stay under a minute; one big design replays hundreds of features per edit.
 8. **Make it buildable.** Declare `BOM` (what to buy, by part-name glob) and run `python -m cad_bench.fab_pack
    prog.py out/`: STL per printed part with its quantity, DXF per sheet part with its thickness, the assembly STEP,
    one BOM. It also catches what a render hides (a mirrored part that came out inside-out).

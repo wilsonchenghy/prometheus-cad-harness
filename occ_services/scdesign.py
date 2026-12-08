@@ -622,7 +622,12 @@ class Design(Library):
             if rail_fit:
                 kw["rail_fit"] = rail_fit
         self.run("solid.loft", sections=[{"sketch": s} for s in sks], body_name=name, name=feature, **kw)
-        return name
+        got = (self.measure(name) or {}).get(name) or {}
+        if "nonpositive" in str(got.get("error") or "") or float(got.get("volume_mm3") or 1.0) <= 0:
+            raise scraft.SolidCraftError(          # an inside-out loft passes silently and a cut with it leaves the
+                f"loft {name!r}: the solid is inside out (its volume is not positive): two sections too close for "
+                "the change in size between them fold it; space them further apart or make the change gentler")
+        return name                                #  body's inside instead of the body (a head, Dec 8)
 
     def sweep(self, name: Optional[str], section, path: Sequence[Sequence[float]], smooth: bool = False,
               twist: Num = None, scale: Num = None, feature=None) -> str:
@@ -2945,6 +2950,36 @@ def _eb_search_job(job):
             return {"calls": calls, "note": note}
     except Exception:                               # noqa: BLE001  (the caller searches it itself)
         return None
+
+def assembly(out_path, build_part, names: Sequence[str], params: Optional[dict] = None, connect: bool = False,
+             log: bool = False) -> list:
+    """The default shape of a SolidCraft build (the fast one): the design as linked parts. ``build_part((name, target,
+    log))``, a top-level function of the build script, draws the part ``name`` into ``Design(target=target)`` and
+    saves it there; every part is built in a process of its own at once (all the cores), each with its own warm
+    server and journal, so an edit rebuilds only the parts it touches. The parts are then placed, as drawn, into the
+    design at ``out_path`` (grounded, their bodies keeping their names) with ``params`` declared on it. Returns the
+    notes. The Microduck as one 730-feature design took 216 s cold and replayed most of it on an early edit (Dec 8).
+
+        def build(out_path, connect=False, log=False):
+            return scdesign.assembly(out_path, build_part, ["body", "leg_left", "leg_right", "head"], STAND_PARAMS)"""
+    out_path = Path(out_path).resolve()
+    side = scraft.sidecar(out_path) / "linked"
+    side.mkdir(parents=True, exist_ok=True)
+    notes = []
+    for got in in_processes(build_part, [(nm, str(side / f"{nm}.sc"), log) for nm in names]):
+        notes += [n for n in (got or []) if n not in notes]
+    d = Design(target=out_path, connect=connect, log=log)
+    for k, v in (params or {}).items():
+        d.param(k, v)
+    for nm in names:
+        d.adopt(side / f"{nm}.sc")
+        d.place(side / f"{nm}.sc", nm, keep_names=True)
+        d.run("occurrence.ground", occurrence=f"{nm}:1", grounded=True)
+    d.save(out_path)
+    notes += [n for n in d.notes if n not in notes]
+    d.close()
+    return notes
+
 
 def in_processes(fn, jobs, workers: int | None = None) -> list:
     """``[fn(j) for j in jobs]``, each in a process of its own (all the cores: the edge search is Python geometry

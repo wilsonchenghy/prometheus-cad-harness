@@ -484,6 +484,12 @@ r), safe_fillet (the radius the faces allow), chamfer, edge_break(body, size, ke
 part: servo, screw, board; keeps its label; the same geometry again is a copy, not another import). Build a moving part in its own frame at zero pose, then move it by expressions of the MOTION parameters
 (child joint first, then its parents, each about its axis at the zero pose). Units in expressions: "LX - 2 mm".
 Avoid freeform surfaces (lofts, blends, sweeps other than threads): SolidCraft's booleans refuse many of them.
+SPEED (every design of more than a few parts or more than one moving link): build it as linked parts, not one design.
+A build script (scdesign.from_script(path)) defines build_part((name, target, log)), a top-level function that draws
+one part into Design(target=target) and saves it there, and build(out_path) returns
+scdesign.assembly(out_path, build_part, ["body", "leg_left", "leg_right", "head"], params): every part builds in its
+own process at once and an edit rebuilds only its part (a 730-feature robot as one design: 216 s cold; each part
+drawn and posed in its own file, parts placed as drawn). Split by what moves together and by where edits land.
 """
 
 
