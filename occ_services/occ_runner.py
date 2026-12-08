@@ -103,8 +103,9 @@ def _paint_later(copy, cols, bought, stamp, key, extra=(), wait_for=None) -> Non
             "try:\n    scraft.paint(a['copy'], {k: tuple(v) for k, v in a['cols'].items()}, a['bought'], extra=a['extra'])\n"
             "    open(a['stamp'], 'w').write(a['key'])\n"
             "finally:\n    os.path.exists(a['lock']) and os.unlink(a['lock'])\n") % (os.path.dirname(__file__), args, args)
-    subprocess.Popen([sys.executable, "-c", code], start_new_session=True, stdin=subprocess.DEVNULL,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    with open(copy + ".paint.log", "w") as log:          # (what went wrong, beside the copy: it runs unseen)
+        subprocess.Popen([sys.executable, "-c", code], start_new_session=True, stdin=subprocess.DEVNULL,
+                         stdout=log, stderr=log)
 
 
 def _mass_properties(parts, ns, keep: Optional[dict] = None) -> dict:
@@ -1762,6 +1763,7 @@ def run_job(job: dict) -> dict:
         _scale_cpu_limit(int(job.get("cpu_seconds", 0) or 0), _scale)
         result["cpu_scale"] = _scale
     _emit("program", seconds=result["timings"].get("program"), n_parts=len(parts), scale=_scale)
+    _paints: list = []                               # (SolidCraft copies to paint once the parts are exported)
     _sc = sys.modules.get("scraft")                  # the SolidCraft designs the program read (scraft.parts / values):
     if _sc is not None and getattr(_sc, "LOADED", None):   # beside the build's files, so the person can open the very
         try:                                         # design these parts came from in SolidCraft and edit it there
@@ -1786,9 +1788,11 @@ def run_job(job: dict) -> dict:
                 _stamp = _copy + ".painted"
                 if not (os.path.exists(_copy) and os.path.exists(_stamp) and open(_stamp).read() == _key):
                     _sh.copyfile(_f, _copy)
+                    if os.path.exists(_stamp):       # (an unpainted copy has no stamp: a paint cut short is redone)
+                        os.remove(_stamp)
                     try:                             # painted in the background: opening the copy headless
-                        _paint_later(_copy, _cols, ns.get("PURCHASED") or (), _stamp, _key, _extra,
-                                     os.path.join(out_dir, "model.step"))   # recomputes its whole
+                        _paints.append((_copy, _cols, ns.get("PURCHASED") or (), _stamp, _key, _extra))   # (after
+                        #   the parts' STEP files are written: the program's own parts go into the copy) recomputes its whole
                     except Exception as _e:          # timeline (26 s of a 75 s round, Dec 7) and nothing in the
                         result.setdefault("check_errors", []).append({"check": "solidcraft_paint", "error": str(_e)[:300]})
                         #   round reads the colours; an uncoloured copy is still the design until it lands
@@ -1990,6 +1994,11 @@ def run_job(job: dict) -> dict:
             _part_put(pk, exported_parts[i], part_corners[i], out_dir, t_glb + t_stats)
     part_corners = [c for c in part_corners if c is not None]
     result["parts"] = exported_parts
+    for _a in _paints:                                   # (the per-part STEP files the copy takes in exist now)
+        try:
+            _paint_later(*_a)
+        except Exception as _e:
+            result.setdefault("check_errors", []).append({"check": "solidcraft_paint", "error": str(_e)[:300]})
     if isinstance(ns.get("PURCHASED"), (list, tuple)):   # (now, not at the end: the early mesh verdict reads it,
         result["purchased"] = [str(x) for x in ns["PURCHASED"]]   # or calls a bought motor's solids a broken part)
     _tensors: dict = {}

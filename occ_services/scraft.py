@@ -587,6 +587,11 @@ def parts(design, prefix: str = "", only: Optional[list] = None, rename: Optiona
     key = _key(design, params)
     d = CACHE / key
     with _LOCK:
+        try:                                       # an export of no bodies is a server that held another document
+            if (d / "bodies.json").exists() and not json.loads((d / "bodies.json").read_text()):   # (Dec 8): again
+                shutil.rmtree(d, ignore_errors=True)
+        except (OSError, ValueError):
+            shutil.rmtree(d, ignore_errors=True)
         if not (d / "bodies.json").exists():
             tmp = Path(tempfile.mkdtemp(prefix=key + "_", dir=str(_mk(CACHE))))
             done = False
@@ -596,6 +601,11 @@ def parts(design, prefix: str = "", only: Optional[list] = None, rename: Optiona
                 except SolidCraftError as e:
                     if "no parameter" in str(e):
                         raise
+                    done = False
+                try:                               # (nothing from it: the file itself, in a fresh session)
+                    if done and not json.loads((tmp / "bodies.json").read_text()):
+                        done = False
+                except (OSError, ValueError):
                     done = False
             if not done and SESSION:
                 try:
@@ -751,8 +761,12 @@ def paint(design, colors: Optional[dict] = None, bought=(), session=None, extra=
             have = {b["name"].split("#")[0] for b in s.call("inspect_design")["bodies"]}   # it opens as the build
             for name, path in extra:                  # the checks saw (Dec 8: the wiring was only in model.step)
                 if name not in have and os.path.exists(path):
-                    got = s.batch([{"command": "file.insert_step", "params": {
-                        "path": str(Path(path).resolve()), "flatten": True, "name": name}}], verbose=True)
+                    try:
+                        got = s.batch([{"command": "file.insert_step", "params": {
+                            "path": str(Path(path).resolve()), "flatten": True, "name": name}}], verbose=True)
+                    except SolidCraftError as e:          # (its STEP reader refuses some swept cables: the rest
+                        print(f"{name}: not imported: {str(e)[:300]}", file=sys.stderr)   #  still go in)
+                        continue
                     new = (got.get("results") or [{}])[0].get("created_bodies") or []
                     s.batch([{"command": "body.rename", "params": {"body": b, "name": name if len(new) == 1
                                                                     else f"{name}#{k}"}} for k, b in enumerate(new)])
@@ -1286,7 +1300,14 @@ def _daemon_batch(design, params: dict, cmds: list) -> Optional[list]:
             mt = design.stat().st_mtime_ns
         except OSError:
             mt = None
-        if st.get("design") != str(design) or st.get("mtime_ns") != mt:
+        same = st.get("design") == str(design) and st.get("mtime_ns") == mt
+        if same:                                     # (the state says it holds this file: a build that saved it there
+            try:                                     #  may have moved its document on after the save - undone to a
+                cur = s.call("inspect_design", measure=False, sketches=False)   # checkpoint: then the file again)
+                same = not cur.get("dirty") and Path(str(cur.get("path") or "")).resolve() == Path(design).resolve()
+            except SolidCraftError:
+                same = False
+        if not same:
             s.call("open", path=str(design))
             st = _daemon_state(key, design=str(design), mtime_ns=mt, params={})
         defaults = st.get("defaults")
@@ -1295,6 +1316,12 @@ def _daemon_batch(design, params: dict, cmds: list) -> Optional[list]:
             defaults = {r["name"]: r.get("expression") for r in rows if r.get("name")}   # program passes its
             st = _daemon_state(key, defaults=defaults, defaults_mtime=mt)               # features' dimensions too)
         unknown = [k for k in params if k not in defaults]
+        if unknown:                                  # the state may say this server holds the file when its document
+            s.call("open", path=str(design))         # is another (a build's, after its save): open it and read again
+            rows = s.execute("parameters.list").get("parameters") or []   # before calling the parameter missing
+            defaults = {r["name"]: r.get("expression") for r in rows if r.get("name")}
+            st = _daemon_state(key, design=str(design), mtime_ns=mt, params={}, defaults=defaults, defaults_mtime=mt)
+            unknown = [k for k in params if k not in defaults]
         if unknown:
             raise SolidCraftError(f"{design.name}: no parameter {unknown} in the design")
         want = dict(defaults)
