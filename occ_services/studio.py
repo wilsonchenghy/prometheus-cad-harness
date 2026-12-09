@@ -488,11 +488,19 @@ def check_feedback(res: Dict[str, Any], looks: bool = False) -> List[str]:
         problems.append(f"{len(fi)} screw hole(s) face the outside with nothing modelled on them (mounting holes?): " +
                         "; ".join(f["why"] for f in fi[:3]) + (" ..." if len(fi) > 3 else "") +
                         " Declare each interface (FEATURE_PURPOSE) so a reviewer knows what it is for, or remove it.")
-    if res.get("loose_screws"):
-        ls = res["loose_screws"]
+    if [r for r in res.get("loose_screws") or [] if r.get("why")]:
+        sw = [r for r in res["loose_screws"] if r.get("why")]
+        problems.append(f"{len(sw)} screw(s) sit wrong: " + "; ".join(f"{r['part']} at {tuple(r['at'])}: {r['why']}"
+                                                                         for r in sw[:4]) + (" ..." if len(sw) > 4 else "") + ".")
+    if [r for r in res.get("loose_screws") or [] if not r.get("why")]:
+        ls = [r for r in res["loose_screws"] if not r.get("why")]
         problems.append(f"{len(ls)} screw(s) clamp nothing (each touches fewer than two parts: a head bearing on one, the "
                         f"thread in another or a nut): " + "; ".join(f"{r['part']} at {tuple(r['at'])}" for r in ls[:4]) +
                         (" ..." if len(ls) > 4 else "") + ". Give each a part to clamp (counterbored into it) or remove it.")
+    for jc in res.get("join_claims") or []:
+        problems.append(f"JOINS says '{jc['a']}' and '{jc['b']}' are joined by \"{jc['how']}\", but no {jc['kind']} in "
+                        "the model touches both: model the fastener (the screws and their holes and bosses, or the tabs "
+                        "and what they catch), or say how they are really held.")
     if res.get("thin_parts"):
         problems.append("Paper-thin parts (mean wall under 0.6 mm, a skin, not a part): " +
                         ", ".join(f"{r['part']} ({r['thickness']} mm)" for r in res["thin_parts"][:6]) +

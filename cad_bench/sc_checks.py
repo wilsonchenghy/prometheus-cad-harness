@@ -370,6 +370,7 @@ PURCHASED = ["servo_fake", "encoder_shaft"]
 INTENT = "mechanism"
 CHECKS = {"edge_breaks": "block", "ledges": "block", "radius_families": "block", "near_coaxial": "block", "seams": "block",
           "skin_breaks": "block"}
+JOINS = [["plate_a", "plate_b", "two M3 screws"]]   # (none modelled: join_claims)
 FINISHES = {"plates": {"parts": ["plate_a", "plate_b"], "pick": 0,
                        "options": [{"name": "Matte black spray paint", "look": "matte", "color": "#222222", "how": "primer, 2 coats"}]}}
 COLORS = {"plate_a": "#ececea", "plate_b": "#ececea", "knob": "#2b2e33"}
@@ -534,7 +535,8 @@ DESIGNS: Dict[str, Dict[str, Any]] = {
                   "decls": ["ELECTRICAL", "BOARDS", "THERMAL", "CONNECTORS", "PCBS", "HIDDEN_OK"]},
     "looks": {"fn": looks_design, "consts": LOOKS_CONSTS, "pose": {}, "decl": LOOKS_DECL, "full": True,
               "checks": ["off_library", "stand_ins", "edge_breaks", "stacked_faces", "pass_through", "near_coaxial",
-                         "radius_families", "ledges", "seams", "skin_breaks", "solids", "floating", "loose_screws",
+                         "radius_families", "ledges", "seams", "skin_breaks", "join_claims", "solids", "floating",
+                         "loose_screws",
                          "thin_parts"],
               "decls": ["INTENT", "CHECKS", "FINISHES"]},
     "walker": {"fn": walker_design, "consts": WALKER_CONSTS, "pose": {"G": "deg"}, "decl": WALKER_DECL,

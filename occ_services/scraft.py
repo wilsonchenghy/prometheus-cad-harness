@@ -1331,13 +1331,24 @@ def _daemon_batch(design, params: dict, cmds: list) -> Optional[list]:
         have = dict(defaults)
         have.update(st.get("params") or {})
         sets = [{"command": "parameters.change", "params": {"name": k, "expression": v}}
-                for k, v in want.items() if have.get(k) != v]
+                for k, v in want.items() if not _same_expr(have.get(k), v)]
         got = s.batch(sets + cmds, verbose=True, coalesce_parameters=True) if sets else s.batch(cmds, verbose=True)
         if sets:
             _daemon_state(key, params={k: v for k, v in want.items() if v != defaults.get(k)})
         res = got.get("results") if isinstance(got, dict) else got
         res = list(res or [])
         return res[len(sets):]
+
+
+def _same_expr(a, b) -> bool:
+    """two parameter expressions with the same value: "0.0 deg" is "0 deg" (set again, the design's revision moved and
+    the next build went back to a checkpoint and recomputed: ~4 s of a 5.5 s phone stand edit, Dec 9)"""
+    if a == b:
+        return True
+    import re
+    m = [re.fullmatch(r"\s*(-?\d+(?:\.\d*)?(?:[eE]-?\d+)?)\s*([A-Za-z]*)\s*", str(x)) if x is not None else None
+         for x in (a, b)]
+    return bool(m[0] and m[1]) and float(m[0].group(1)) == float(m[1].group(1)) and m[0].group(2) == m[1].group(2)
 
 
 def _daemon_export(design: Path, out_dir: Path, params: dict) -> bool:
@@ -1558,6 +1569,20 @@ class Session:
             self._send(msg)
 
     # -- Streamable HTTP (a daemon: ``solidcraft-cli mcp --http``) --
+    @contextlib.contextmanager
+    def time_limit(self, seconds: float):
+        """calls within it wait at most ``seconds`` for the server (then: "not answering")"""
+        old = self.timeout
+        self.timeout = seconds
+        if getattr(self, "_conn", None) is not None and self._conn.sock is not None:
+            self._conn.sock.settimeout(seconds)
+        try:
+            yield
+        finally:
+            self.timeout = old
+            if getattr(self, "_conn", None) is not None and self._conn.sock is not None:
+                self._conn.sock.settimeout(old)
+
     def _post(self, msg):
         """one JSON-RPC message to the server; the reply's JSON (None for a notification)"""
         import http.client
@@ -1808,6 +1833,15 @@ def _start_daemon(d: Path, design, key: str) -> Optional[dict]:
             break
         time.sleep(0.05)
     return None
+
+
+def stop_session(sess) -> None:
+    """stop the server behind a session (one stuck on a call: its next caller starts a fresh one)"""
+    for key, v in list(_DAEMONS.items()):
+        if v.get("s") is sess:
+            _stop_daemon(v["dir"])
+            _DAEMONS.pop(key, None)
+            return
 
 
 def _stop_daemon(d: Path) -> None:

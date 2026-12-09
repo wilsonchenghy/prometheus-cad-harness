@@ -827,6 +827,110 @@ _THIN_OK = ("wire", "cable", "lead", "label", "sticker", "film", "tape", "silk",
             "decal", "membrane", "gasket", "mesh", "fabric", "strap", "tie", "lens", "window", "glass")
 
 
+def _screw_seat(sol, others) -> str:
+    """what is wrong with how one screw sits, or "": its head half-buried in a part's edge (the rim round the head part
+    solid, part air: a counterbore broken out through the side - the Microduck's yaw link, Dec 9), its head bearing
+    on nothing, or bearing on the very part its thread is in (it clamps nothing to it). The head: the screw's widest
+    cylindrical face; its axis points from the head to the tip."""
+    import math as _m
+    from build123d import Vector
+    cyl = [f for f in sol.faces() if f.geom_type.name == "CYLINDER"]
+    if len(cyl) < 2:
+        return ""
+    rad = lambda f: f.radius if hasattr(f, "radius") else 0.0
+    try:
+        head = max(cyl, key=rad)
+        shank = min(cyl, key=rad)
+        rh, rs = rad(head), rad(shank)
+        ax = Vector(*head.axis_of_rotation.direction) if hasattr(head, "axis_of_rotation") else None
+    except Exception:
+        return ""
+    if ax is None or rh <= rs + 0.2:
+        return ""
+    hc, sc = head.center(), shank.center()
+    if (sc - hc).dot(ax) < 0:
+        ax = -ax
+    pos = Vector(*head.axis_of_rotation.position)    # (the head's centre on its axis: a cylindrical face's own
+    o = pos + ax * (hc - pos).dot(ax)                #  centre() lies on its surface)
+    hb = head.bounding_box()
+    hl = max(abs((Vector(hb.max.X, hb.max.Y, hb.max.Z) - Vector(hb.min.X, hb.min.Y, hb.min.Z)).dot(ax)), 0.5)
+    hl = min(hl, 2 * rh)
+    u = ax.cross(Vector(1, 0, 0) if abs(ax.X) < 0.9 else Vector(0, 1, 0)).normalized()
+    v = ax.cross(u)
+    ring = lambda r, t: [o + ax * t + (u * _m.cos(k * _m.pi / 4) + v * _m.sin(k * _m.pi / 4)) * r for k in range(8)]
+    inside = lambda pt: next((m for m, ob in others if _inside(ob, pt)), None)
+    rim = [inside(p) for p in ring(rh + 0.6, 0.0)]
+    n_in = sum(1 for m in rim if m)
+    if 2 <= n_in <= 6:
+        return "its head is half-buried in the edge of '" + next(m for m in rim if m) + "' (its seat breaks out " \
+               "through the side): move the screw or the edge so the head sits on a face or fully in a counterbore"
+    under = [inside(p) for p in ring((rh + rs) / 2, hl / 2 + 0.3)]
+    clamped = max(set(m for m in under if m), key=lambda m: under.count(m), default=None)
+    tip = max((f for f in cyl if rad(f) <= rs + 1e-6), key=lambda f: (f.center() - hc).dot(ax))
+    tb = tip.bounding_box()
+    far = max(((Vector(x, y, z) - hc).dot(ax) for x in (tb.min.X, tb.max.X) for y in (tb.min.Y, tb.max.Y)
+               for z in (tb.min.Z, tb.max.Z)))
+    held = inside(o + ax * (far - 0.8) + u * (rs * 0.98))
+    if clamped is None:
+        return "its head bears on nothing (no part under it)"
+    if held is not None and clamped == held:
+        return f"its head bears on '{clamped}', the part its thread is in: it clamps nothing to it"
+    return ""
+
+
+def join_claims(parts, joins, touch: float = 0.5) -> List[Dict]:
+    """JOINS that name a fastener the model does not have: "screws" / "bolts" / "M3 x 8" with no screw part touching
+    both parts, or a snap / clip / tab / latch with no part so named touching both (a claim is only true when it is
+    modelled; Dec 9: the Microduck's bill claimed snap tabs that were never drawn, and touched the lid held by
+    nothing)."""
+    import re
+    shapes = dict(parts)
+    boxes = {}
+
+    def box(n):
+        if n not in boxes:
+            b = shapes[n].bounding_box(optimal=False)
+            boxes[n] = (np.array([b.min.X, b.min.Y, b.min.Z]), np.array([b.max.X, b.max.Y, b.max.Z]))
+        return boxes[n]
+
+    def touches(f, n):
+        if not _box_overlap(box(f), box(n), pad=touch):
+            return False
+        try:
+            mf, mn = _manifold(shapes[f]), _manifold(shapes[n])
+            return mf is None or mn is None or mf.min_gap(mn, touch + 0.2) <= touch + 0.05
+        except Exception:
+            return True
+    out = []
+    for j in joins or []:
+        if not isinstance(j, (list, tuple)) or len(j) < 3:
+            continue
+        a, b, how = str(j[0]), str(j[1]), str(j[2]).lower()
+        if a not in shapes or b not in shapes:
+            continue
+        if re.search(r"not model+ed", how):           # (a gap stated is not a false claim: "M2 screws (not
+            continue                                  #  modelled)"; the claim the model silently lacks is)
+        how = re.sub(r"\([^)]*\)", " ", how)         # (asides in brackets are not the claim: "(its centre screw)")
+        if re.search(r"tape|glue|bond|\bca\b|adhesive|epoxy|weld|solder|press[- ]fit|friction", how):
+            continue                                  # (held by the material itself: nothing more to model)
+        if re.search(r"\b(screw|bolt)|\bm\d(\.\d)?\b|\bm\d+\s*x", how):
+            kind, words = "screws", _SCREW_WORDS
+        elif re.search(r"snap|clip|\btab|latch|detent", how):
+            kind, words = "a snap fit", ("tab", "clip", "latch", "snap", "detent")
+        else:
+            continue
+        if not any(any(w in n.lower() for w in words) and touches(n, a) and touches(n, b) for n in shapes):
+            out.append({"a": a, "b": b, "how": str(j[2]), "kind": kind})
+    return out
+
+
+def _inside(shape, pt) -> bool:
+    try:
+        return bool(shape.is_inside(pt, 0.05))
+    except Exception:
+        return False
+
+
 def loose_and_thin(parts: List[Tuple[str, object]], skip: Sequence[str] = (), touch: float = 0.5, min_t: float = 0.6,
                    budget_s: float = 15.0) -> Tuple[List[Dict], List[Dict]]:
     """(screws that clamp nothing, paper-thin parts). A screw clamps when it touches two things: the part under its
@@ -872,6 +976,13 @@ def loose_and_thin(parts: List[Tuple[str, object]], skip: Sequence[str] = (), to
                 c = sol.center()
                 loose.append({"part": n, "solid": i, "at": [round(c.X, 1), round(c.Y, 1), round(c.Z, 1)],
                               "touches": hits})
+                continue
+            why = _screw_seat(sol, [(m, o) for m, o in others if m != n and not any(w in m.lower()
+                                                                                    for w in _SCREW_WORDS)])
+            if why:
+                c = sol.center()
+                loose.append({"part": n, "solid": i, "at": [round(c.X, 1), round(c.Y, 1), round(c.Z, 1)],
+                              "touches": hits, "why": why})
     for n, s in parts:
         low = n.lower()
         if n in skip or any(w in low for w in _THIN_OK) or time.process_time() - t0 > budget_s:

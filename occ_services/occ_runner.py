@@ -2425,6 +2425,13 @@ def _step_floating(c):
                 result["thin_parts"] = _th
         except Exception as e:
             _check_error('loose_thin', e)
+        try:                                         # a fastener JOINS names must be in the model
+            from kinematics import join_claims
+            _jc = join_claims(parts_all, ns.get("JOINS") if isinstance(ns.get("JOINS"), (list, tuple)) else [])
+            if _jc:
+                result["join_claims"] = _jc
+        except Exception as e:
+            _check_error('join_claims', e)
     _mark("interference_floating")
 
 
@@ -2752,7 +2759,7 @@ def _step_form(c):
             for n, s_ in parts:
                 if n in _skip or str(n).startswith(("cable_", "wire_", "plug_", "lead_", "screw_")):
                     continue
-                for b in _ic.memo_value("skin_breaks.v2", lambda s_=s_: skin_breaks(s_), [s_]) or []:
+                for b in _ic.memo_value("skin_breaks.v3", lambda s_=s_: skin_breaks(s_), [s_]) or []:
                     _sb.append({"part": n, **b})
             if _sb:
                 result["skin_breaks"] = _sb

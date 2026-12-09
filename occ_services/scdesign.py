@@ -1142,8 +1142,22 @@ class Design(Library):
         return made
 
     def fillet(self, body: str, edges: Sequence[Sequence[float]], r: Num, tangent_chain: bool = True, feature=None):
-        return self.run("solid.fillet", body=body, edges=[[float(c) for c in e] for e in edges], radius=_v(r),
-                        tangent_chain=tangent_chain, name=feature)
+        lim = getattr(self, "_eb_limit", None)         # (an edge search's attempt: SolidCraft has hung on one -
+        if not lim or self.s is None or not hasattr(self.s, "time_limit"):   #  a whole round waited, Dec 9)
+            return self.run("solid.fillet", body=body, edges=[[float(c) for c in e] for e in edges], radius=_v(r),
+                            tangent_chain=tangent_chain, name=feature)
+        try:
+            with self.s.time_limit(lim):
+                return self.run("solid.fillet", body=body, edges=[[float(c) for c in e] for e in edges],
+                                radius=_v(r), tangent_chain=tangent_chain, name=feature)
+        except scraft.SolidCraftError as e:
+            if "not answering" not in str(e):
+                raise
+            scraft.stop_session(self.s)                # (it is still on that fillet: the next build starts afresh)
+            raise SolidCraftHung(f"SolidCraft hung rounding {body!r} at r={r} on the edges near "
+                                 f"{[tuple(round(c, 1) for c in e) for e in list(edges)[:3]]} (stopped after "
+                                 f"{lim:g} s): leave those edges out of its edge_break (keep=...), or round them in a "
+                                 f"smaller group") from None
 
     def safe_fillet(self, body: str, edges: Sequence[Sequence[float]], r: float, min_radius_ratio: float = 0.25,
                     tangent_chain: bool = True) -> dict:
@@ -1435,7 +1449,12 @@ class Design(Library):
             return call
         self.fillet, self.chamfer = rec("fillet", f0), rec("chamfer", c0)
         try:
-            note = self._edge_break_search(body, size, keep, chamfer, max_len, budget_s)
+            self._eb_limit = float(os.environ.get("SC_EB_CALL_S", "120"))   # (a hang ran 28 min; a busy machine
+            #   doing an ordinary fillet took over 25 s)
+            try:
+                note = self._edge_break_search(body, size, keep, chamfer, max_len, budget_s)
+            finally:
+                self._eb_limit = None
         finally:
             del self.fillet, self.chamfer               # (the instance attributes go: the class methods again)
         if near_key:
@@ -3000,6 +3019,11 @@ def _eb_search_job(job):
             return {"calls": calls, "note": note}
     except Exception:                               # noqa: BLE001  (the caller searches it itself)
         return None
+
+class SolidCraftHung(RuntimeError):
+    """SolidCraft did not answer one call in its time: not a refusal the edge search can route round (its session
+    is stopped, so the next build starts afresh)"""
+
 
 def _survives(probe) -> bool:
     """``probe()`` run in a forked child: True only if it returns truthy. OCCT's fillet segfaults on some shapes

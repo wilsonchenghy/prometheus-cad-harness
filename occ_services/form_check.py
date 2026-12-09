@@ -72,14 +72,14 @@ def _pocket_floor(outer, inner, ax: int, tol: float = 0.05) -> bool:
     return False
 
 
-def skin_breaks(shape, small: float = 8.0, big: float = 400.0, turn_deg: float = 20.0) -> List[Dict]:
+def skin_breaks(shape, small: float = 20.0, big: float = 300.0, turn_deg: float = 20.0) -> List[Dict]:
     """Small faces (< ``small`` mm2) on the outer skin of a styled part (one with a freeform face > ``big`` mm2) that
     meet that freeform face across a sharp edge (>= ``turn_deg``): an inside feature (a standoff, a boss, a screw's
     hole) breaking through the shell as a crescent or a sliver. A fillet strip is tangent to its neighbours and is not
     counted. [{"at", "mm2"}] per break (nearby faces grouped). Dec 8: board standoffs sized from an old formula broke
     through the Microduck's crown, two crescents found by eye an hour later."""
-    free = [f for f in shape.faces() if f.area > big and f.geom_type not in
-            (bd.GeomType.PLANE, bd.GeomType.CYLINDER, bd.GeomType.CONE, bd.GeomType.SPHERE, bd.GeomType.TORUS)]
+    free = [f for f in shape.faces() if f.area > big]   # (any skin face, flat or curved: a boss 0.5 mm proud of a
+    #   flat wall is the same mistake as a standoff through a curved crown, Dec 9)
     if not free:
         return []
     fe = {}
@@ -99,7 +99,9 @@ def skin_breaks(shape, small: float = 8.0, big: float = 400.0, turn_deg: float =
             p = e.position_at(0.5)
             try:                                         # (on the outer skin: judged by the freeform face's own
                 nf = got[0].normal_at(p)                 #  outward normal - the inner skin reads as inside)
-                if depth(p, nf) <= 1.0 and f.normal_at(p).get_angle(nf) >= turn_deg:
+                if ((c - p).dot(nf) > 0.05                # (standing out past the skin: a recess cut into it - a
+                        and depth(p, nf) <= 1.0           #  screw's spot face - is meant)
+                        and f.normal_at(p).get_angle(nf) >= turn_deg):
                     hits.append((c, f.area))
                     break
             except Exception:

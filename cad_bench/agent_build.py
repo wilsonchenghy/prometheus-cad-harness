@@ -486,6 +486,8 @@ def look(prog: str, out: str, ref: str = None, size: int = 420, views=("iso", "f
     out_p.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
     os.environ["STUDIO_LOOK"] = "1"
+    os.environ.setdefault("PROMETHEUS_DEFER_ROUTES", "1")   # (a look is the shapes: no cable routes - 20 routes were
+    #   33 s of a 66 s Microduck look round, Dec 9; the checked tiers route them)
     summary = {"ok": False, "tier": "look", "checked": False}
     try:
         import fastmove                 # (Location * shape without a discarded B-rep copy: same shapes)
