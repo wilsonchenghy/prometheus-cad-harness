@@ -91,6 +91,15 @@ The method the agent follows, round by round. Read by `.claude/skills/prometheus
    rebuilding only its group - a one-link edit of the YAM arm 5.5 s at the look tier, from 22-74 s). The assembly's
    params are pushed into every part that declares the same name, so a shared size or a joint angle still flows
    through all of them; a unitless one is `(0, "")`. `scdesign.link_beam` draws a link's waisted, rounded beam.
+   Fasteners are drawn, never "(not modelled)": `d.bolt_circle(body, face, "+y", r, n, "M2.5", grip=t)` cuts the
+   holes and counterbores and draws the screws; a motor's real pattern comes off its maker model (Damiao: 6 at r 12
+   on the output, 4 at r 19 on the back). The look tier says NOT READY TO SHOW while a JOINS entry names screws the
+   model lacks, and the checked tiers fail it. Real bought parts: `vendor_parts.actuator(key, face, look)` (the
+   maker's model, MAKER_MODELS), placed once per type and instanced (`assembly(..., instances=)`).
+   One form language, as a product: bought motors housed (never a bare can), links rounded shells that run as wide as
+   the housings they meet (`link_beam`, n 4-5 for boxy, 2.5 for round), housings of one family (all rounded squares
+   where nothing sweeps their corners, coaxial rounds where something does). Compare a render with the reference
+   (`urdf_compare`) before showing it.
    Gears in SolidCraft: `d.spur_gear` / `d.ring_gear` (SolidCraft's own editable Gear feature). A planetary:
    `scdesign.planetary(zs, zp, zr, n, m)` first: it refuses a layout that cannot be built (tooth sum, equal spacing,
    neighbouring planets' tips) and gives each planet's centre and tooth phase. Declare every mesh in GEAR_PAIRS and

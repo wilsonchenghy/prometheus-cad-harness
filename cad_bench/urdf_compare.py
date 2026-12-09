@@ -45,8 +45,8 @@ def _mesh_path(urdf, fn):
     raise FileNotFoundError(f"urdf_compare: no mesh {fn} beside {urdf}")
 
 
-def posed_mesh(urdf: str, q_deg: dict = None) -> trimesh.Trimesh:
-    """the URDF's visual meshes at joint angles q (degrees, by joint name; others 0), in mm"""
+def posed_mesh(urdf: str, q_deg: dict = None, links=None) -> trimesh.Trimesh:
+    """the URDF's visual meshes at joint angles q (degrees, by joint name; others 0), in mm; ``links``: only those"""
     q_deg = q_deg or {}
     r = E.parse(urdf).getroot()
     child_of = {j.find("child").get("link") for j in r.findall("joint")}
@@ -73,6 +73,8 @@ def posed_mesh(urdf: str, q_deg: dict = None) -> trimesh.Trimesh:
         joints = left
     parts = []
     for L in r.findall("link"):
+        if links is not None and L.get("name") not in links:
+            continue
         for v in L.findall("visual"):
             m = v.find("geometry/mesh")
             if m is None or L.get("name") not in T:

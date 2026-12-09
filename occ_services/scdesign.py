@@ -748,14 +748,20 @@ class Design(Library):
         twin = self._same_as_inserted(shape)
         if twin is not None:                          # the same geometry again (a screw, a nut, a prop turned):
             return self._copy_inserted(name, shape, probe, *twin)   # copied in SolidCraft (ms), not imported (a
+        skey = _shape_key(shape)
+        known = _STEPS / f"scd_{skey[:24]}.step" if skey else None
         fd, path = tempfile.mkstemp(suffix=".step", prefix="scd_")   # 5 inch prop's STEP took its reader 3 s)
         os.close(fd)
         try:
-            try:                                      # (a part still in an assembly fails to write as it is)
-                export_step(scraft._detached(shape), path)
-            except RuntimeError:
-                export_step(Compound(children=[Solid(s.wrapped) for s in shape.solids()]), path)
-            path = _stable_step(path, _shape_key(shape))   # named by its geometry: the same part, the same command
+            if known is not None and known.exists():  # (written before: not again - a maker's 2800-face actuator
+                os.unlink(path)                       #  took seconds a part process, every round; Dec 9)
+                path = str(known)
+            else:
+                try:                                  # (a part still in an assembly fails to write as it is)
+                    export_step(scraft._detached(shape), path)
+                except RuntimeError:
+                    export_step(Compound(children=[Solid(s.wrapped) for s in shape.solids()]), path)
+                path = _stable_step(path, skey)       # named by its geometry: the same part, the same command
             try:
                 got = self.insert_step(path, name)
             except scraft.SolidCraftError as e:
@@ -1756,6 +1762,60 @@ class Design(Library):
             self.own.update(sub.own)
         return str(path)
 
+    SCREW_LENGTHS = (4, 5, 6, 8, 10, 12, 16, 20, 25, 30)
+
+    def bolt_circle(self, body: str, face: Sequence[float], axis: str, pcd_r: float, count: int, size: str = "M2.5",
+                    grip: float = 6.0, phase_deg: float = 0.0, engage: float = 4.0, flush: bool = False,
+                    name: Optional[str] = None) -> list:
+        """Screws through ``body`` into the part behind ``face`` (a motor's output flange or its back face: tapped):
+        ``count`` x ``size`` on a circle of radius ``pcd_r`` about the axis through ``face``; ``axis`` ("+x", "-y" ...)
+        points from the tapped part out through ``body``, whose outer face is ``grip`` away. A stock length engaging
+        ``engage``; the head on the outer face, or counterbored into ``body`` when it is thicker than a stock screw
+        reaches or ``flush`` (a head under another part). Cuts the clearance holes and counterbores, draws the screws
+        (pcad's, bought) and returns their names. Dec 9: every join of two arms said "screws (not modelled)" - the
+        screws a person looks for to believe a design is real were missing."""
+        from pcad import socket_head_screw, clearance_hole_d
+        import numpy as np
+        from build123d import Location
+        sign = -1.0 if axis[0] == "-" else 1.0
+        i = "xyz".index(axis[-1].lower())
+        n = np.zeros(3)
+        n[i] = sign
+        u, v = np.roll(np.eye(3), 1, 0)[i], np.roll(np.eye(3), 2, 0)[i]   # (two directions across the axis)
+        d_nom = float(size[1:])
+        head_h, head_d = d_nom, 1.5 * d_nom + 0.5
+        want = grip + engage
+        if flush or want > max(self.SCREW_LENGTHS):
+            L = next((x for x in self.SCREW_LENGTHS if x >= engage + head_h + 2.0), 8) if flush else 12
+            seat = L - engage                         # (the head's seat, from the face: counterbored to it)
+        else:
+            L = next(x for x in self.SCREW_LENGTHS if x >= want)
+            seat = grip
+        if flush:                                     # (a head under another part: sunk below the face)
+            seat = min(seat, grip - head_h - 0.3)
+        name = name or f"screw_{body}"
+        ax_l = axis[-1].upper()
+        names, tools = [], []
+        z = np.array([0.0, 0.0, 1.0])
+        rax = np.cross(z, n)
+        ang = float(np.degrees(np.arctan2(np.linalg.norm(rax), np.dot(z, n))))
+        rot = Location((0, 0, 0), tuple(rax) if np.linalg.norm(rax) > 1e-9 else (1, 0, 0), ang)
+        screw = socket_head_screw(size, L, thread="cosmetic")
+        for k in range(count):
+            t = math.radians(phase_deg + 360.0 * k / count)
+            c = np.array(face, float) + pcd_r * (math.cos(t) * u + math.sin(t) * v)
+            b0 = c - n * 0.5 if sign > 0 else c + n * (grip + 1.0)   # (d.cylinder runs +axis from its base)
+            tools.append(self.cylinder(None, clearance_hole_d(size) / 2, grip + 1.5, tuple(b0), ax_l))
+            if seat < grip - 1e-6:
+                cb = c + n * seat
+                cb0 = cb if sign > 0 else cb - n * (grip - seat + 1.0)
+                tools.append(self.cylinder(None, head_d / 2 + 0.3, grip - seat + 1.0, tuple(cb0), ax_l))
+            nm = f"{name}_{k}"
+            self.shape(nm, Location(tuple(c + n * seat)) * rot * screw)
+            names.append(nm)
+        self.cut(body, *tools)
+        return names
+
     def place(self, path, name: str, translate: Sequence = (0.0, 0.0, 0.0), axis: Optional[Sequence] = None,
               angle: Num = 0.0, origin: Optional[Sequence] = None, parameters: Optional[dict] = None,
               keep_names: bool = False) -> str:
@@ -1770,11 +1830,24 @@ class Design(Library):
         got = self.run("component.insert_design", **p)
         self._placed = True
         made = list((got or {}).get("created_bodies") or []) if isinstance(got, dict) else []
+        parts_in = {re.sub(r" \(\d+\)$", "", b).split("#")[0] for b in made}
         for b in ([] if keep_names else made):        # (the harness's names: a one-body part takes the placement's
             base = re.sub(r" \(\d+\)$", "", b)        #  name, a part file of several bodies names each
-            self.run("body.rename", body=b, name=name if len(made) == 1 else f"{base}_{name}")   # <body>_<name>)
+            if len(parts_in) == 1:                    #  <body>_<name>; one part of several solids "p#k" (a bought
+                new = name + (base[base.index("#"):] if "#" in base else "")   # motor) becomes "<name>#k": one
+            else:                                     # part again in scraft.parts, not every copy merged into "p")
+                new = f"{base.split('#')[0]}_{name}" + (base[base.index("#"):] if "#" in base else "")
+            self.run("body.rename", body=b, name=new)
+        if not keep_names and len(parts_in) == 1:    # (its exact shape is the part file's own: scraft reads that, not
+            rel = os.path.relpath(path, self.target.parent) if self.target else path   # (relative: a clone works)
+            self.meta.setdefault(name, {})["instance_of"] = [rel, next(iter(parts_in))]   # SolidCraft's re-export
+            #   of an imported maker's model - 305 MB for one 10 MB actuator; Dec 9)
         if axis is not None and angle:
-            mv = {"occurrence": f"{name}:1", "axis": [float(c) for c in axis], "angle": _v(angle)}
+            ang = f"{float(angle)!r} deg" if isinstance(angle, (int, float)) else angle   # (a bare number was read
+            mv = {"occurrence": f"{name}:1", "axis": [float(c) for c in axis], "angle": ang,   # as radians: 90 ->
+            #   117 deg, every turned placement tilted; Dec 9)
+                  "space": "world"}                   # (the default, local, turned it about its own frame: the
+            #   YAM's real motors came out tilted and one floating beside the arm; Dec 9)
             if origin is not None:
                 mv["origin"] = [_v(c) for c in origin]
             self.run("occurrence.ground", occurrence=f"{name}:1", grounded=False)   # (inserted grounded: SolidCraft
@@ -1788,7 +1861,6 @@ class Design(Library):
 
     def save(self, path, overwrite: bool = True):
         self._flush_eb()
-        self._refuse_monolithic(path)
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         side = scraft.sidecar(path)                   # (its parameters' names: an assembly placing this part pushes
         side.mkdir(parents=True, exist_ok=True)       #  its own parameters of the same names into it - links.json)
@@ -1800,7 +1872,8 @@ class Design(Library):
             self.j._update_links()                    # (linked part files that changed: read again)
             side_ok = not (self.exact or self.own or self.meta) or scraft.sidecar(path).exists()
             if self.j.unchanged() and Path(path).exists() and side_ok:
-                return {"unchanged": True}            # (and its sidecar: the bought parts' shapes, as written)            # (replayed whole, nothing edited: the file holds it already)
+                return {"unchanged": True}
+        self._refuse_monolithic(path)                 # (after the unchanged return: it asks the server its bodies)            # (and its sidecar: the bought parts' shapes, as written)            # (replayed whole, nothing edited: the file holds it already)
         kw = {"linked_bodies": False} if self._placed else {}   # (an assembly keeps its links, not its parts' bodies:
         got = self.s.save(str(Path(path).resolve()), overwrite=overwrite, **kw)   # its parts' files hold them)
         # SolidCraft leaves its model cache (every feature's result: an open then reads the bodies instead of
@@ -1827,8 +1900,15 @@ class Design(Library):
                 export_brep(shp, str(side / f"{n}.brep"))
             for n, shp in self.own.items():
                 export_brep(shp, str(side / f"{n}.own.brep"))
+            for f in side.glob("*.brep"):             # (parts this build no longer makes: their old shapes went on
+                own = f.name.endswith(".own.brep")    #  being read as exact - a motor moved to its own part file
+                n = f.name[:-9] if own else f.name[:-5]   #  came back from a stale, broken BREP; Dec 9)
+                if n not in (self.own if own else self.exact):
+                    f.unlink()
             if self.meta:
                 (side / "meta.json").write_text(_json.dumps(self.meta, indent=1, sort_keys=True))
+            elif (side / "meta.json").exists():
+                (side / "meta.json").unlink()
             notes = side / "notes.json"             # (edge_break fallbacks: the build's "rounding" check reads them,
             if self.notes:                          #  as it reads pcad's FILLET_LOG for a build123d program)
                 notes.write_text(_json.dumps(self.notes, indent=1, default=str))
@@ -3136,6 +3216,31 @@ def silhouette_loft(d: "Design", name: Optional[str], x0: float, x1: float, half
     return d.loft(name, secs)
 
 
+def hull_outline(circles, step_deg: float = 6.0) -> list:
+    """A plate's outline as an engineer draws one: the convex hull of circles (centre (u, v), radius; a radius of 0 is
+    a sharp corner), straight lines tangent to each pair, arcs round each circle between them - no kink where an arc
+    meets a line. For ``Design.profile(name, hull_outline(...), 0.0, t, plane=...)``: a yoke plate round a joint, a
+    bracket between two bosses. Dec 9: a polygon with a large corner radius stood in for a round end and left a
+    boot-shaped bulge where its slanted edge met the arc."""
+    import numpy as np
+    from shapely.geometry import MultiPoint, Point
+    pts = []
+    for (u, v), r in circles:
+        if r <= 0:
+            pts.append((u, v))
+        else:
+            n = max(12, int(360 / step_deg))
+            pts += [(u + r * math.cos(2 * math.pi * k / n), v + r * math.sin(2 * math.pi * k / n)) for k in range(n)]
+    hull = MultiPoint(pts).convex_hull
+    out = [(round(x, 4), round(y, 4)) for x, y in list(hull.exterior.coords)[:-1]]
+    keep = []                                       # (no three in a row on one line: SolidCraft refuses those)
+    for i, p in enumerate(out):
+        a, c = out[i - 1], out[(i + 1) % len(out)]
+        if abs((p[0] - a[0]) * (c[1] - a[1]) - (p[1] - a[1]) * (c[0] - a[0])) > 1e-6:
+            keep.append(p)
+    return keep
+
+
 def link_beam(d: "Design", name: Optional[str], p0, p1, size0, size1=None, waist: float = 0.78, n: float = 2.6,
               up=(0.0, 0.0, 1.0), stations: int = 5) -> str:
     """A robot link's beam as a product's, not a bar: a rounded (superellipse, ``n``) section lofted straight from p0
@@ -3167,7 +3272,7 @@ _ASSEMBLED: set = set()                              # assemblies built in this 
 
 
 def assembly(out_path, build_part, names: Sequence[str], params: Optional[dict] = None, connect: bool = False,
-             log: bool = False) -> list:
+             log: bool = False, instances: Optional[dict] = None) -> list:
     """The default shape of a SolidCraft build (the fast one): the design as linked parts. ``build_part((name, target,
     log))``, a top-level function of the build script, draws the part ``name`` into ``Design(target=target)`` and
     saves it there; every part is built in a process of its own at once (all the cores), each with its own warm
@@ -3182,18 +3287,34 @@ def assembly(out_path, build_part, names: Sequence[str], params: Optional[dict] 
     side.mkdir(parents=True, exist_ok=True)
     notes = []
     jobs = [(nm, str(side / f"{nm}.sc"), log) for nm in names]
-    if str(out_path) in _ASSEMBLED and os.environ.get("SC_ASSEMBLY_WARM", "1") == "1":
-        got_all = [build_part(j) for j in jobs]      # (a process that built it before - the warm worker, --watch, the
+    t_asm = time.time()
+    warm = str(out_path) in _ASSEMBLED and os.environ.get("SC_ASSEMBLY_WARM", "1") == "1"
+    if warm:
+        got_all = []
+        for j in jobs:
+            t_j = time.time()
+            got_all.append(build_part(j))           # (a process that built it before - the warm worker, --watch, the
+            if os.environ.get("SCDESIGN_DEBUG"):
+                print(f"[assembly] {j[0]}: {time.time() - t_j:.2f} s", file=sys.stderr)
     else:                                            #  viewer - keeps each part's server connected: an unchanged part
         got_all = in_processes(build_part, jobs)     #  0.04 s here against ~1.2 s in a fresh process; Dec 9)
     _ASSEMBLED.add(str(out_path))
+    if os.environ.get("SCDESIGN_DEBUG"):
+        print(f"[assembly] parts {'in this process' if warm else 'in processes'}: {time.time() - t_asm:.2f} s",
+              file=sys.stderr)
     for got in got_all:
         notes += [n for n in (got or []) if n not in notes]
     d = Design(target=out_path, connect=connect, log=log)
     for k, v in (params or {}).items():             # (a value, or (value, unit): NOTCH 0 unitless is (0, ""))
         d.param(k, *v) if isinstance(v, tuple) else d.param(k, v)
     links = {}
-    for nm in names:
+    instances = instances or {}                     # {group: [(name, translate, axis, angle)]}: a group built once
+    for nm in [n for n in names if n in instances]:  #  and placed as each name (a bought motor at every joint: one
+        for inst, tr, axis, ang in instances[nm]:    #  import in SolidCraft however many joints use it); first, so
+            d.place(side / f"{nm}.sc", inst, translate=tr, axis=axis, angle=ang, origin=tr)   # a group's stale
+            d.run("occurrence.ground", occurrence=f"{inst}:1", grounded=True)                 # bodies never clash
+    inst_meta = {i[0]: dict(d.meta.get(i[0]) or {}) for nm in instances for i in instances[nm]}
+    for nm in [n for n in names if n not in instances]:
         d.adopt(side / f"{nm}.sc")
         d.place(side / f"{nm}.sc", nm, keep_names=True)
         d.run("occurrence.ground", occurrence=f"{nm}:1", grounded=True)
@@ -3201,6 +3322,8 @@ def assembly(out_path, build_part, names: Sequence[str], params: Optional[dict] 
         own = set(json.loads(pf.read_text())) if pf.exists() else set()
         if own & set(params or {}):
             links[nm] = sorted(own & set(params or {}))
+    for k, v in inst_meta.items():                   # (after the groups' meta: a group's stale entry for a part it
+        d.meta[k] = v                                #  no longer holds hid an instance's record; Dec 9)
     d.save(out_path)
     # each assembly parameter a part also declares is pushed into it when it changes (scraft: SolidCraft's link
     # overrides take values, not the assembly's expressions: component.set_link_parameters, 0.02 s a part)

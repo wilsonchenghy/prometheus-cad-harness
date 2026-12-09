@@ -283,10 +283,20 @@ def vendor_step(path: str, split_colours: bool = False):
 
 # makers' own models (public downloads), fetched once into the cache: key -> (url, file (in the zip), licence)
 _ADA = "https://raw.githubusercontent.com/adafruit/Adafruit_CAD_Parts/main/"      # (Adafruit's CAD repo, MIT)
+_SHOP = "https://cdn.shopify.com/s/files/1/0673/6848/5000/files/"                  # (AIFitLab's file store)
 MAKER_MODELS = {
     "rpi5": ("https://datasheets.raspberrypi.com/rpi5/RaspberryPi5-step.zip", "rpi-5b_no_graphics.step", "MIT"),
     "pca9685": (_ADA + "815%20Servo%20Driver%2016%20Channel/815%20Servo%20Driver%2016%20Channel.step", "815.step", "MIT"),
+    # Damiao QDD actuators (the makers' Creo STEP files as their retailer AIFitLab serves them; no licence stated:
+    # fetched into the cache, never committed). The OpenArm, YAM and many hobby arms' joints.
+    "damiao_j4310": (_SHOP + "DAMIAO_DM_J4310_2EC_V1.1_Motor.stp?v=1757500077", "DM_J4310_2EC.stp", "maker's download"),
+    "damiao_j4340": (_SHOP + "DAMIAO_DM_J4340_2EC_Motor.stp?v=1757500069", "DM_J4340_2EC.stp", "maker's download"),
+    "damiao_j4340p": (_SHOP + "DAMIAO_DM_J4340P_2EC_Motor.stp?v=1757500069", "DM_J4340P_2EC.stp", "maker's download"),
 }
+# an actuator's output face in its own file (centre, the way it looks): for actuator() to place it by
+MAKER_FRAMES = {"damiao_j4310": ((0.0, -0.5, 0.0), (0.0, -1.0, 0.0)),
+                "damiao_j4340": ((0.0, -0.1, 0.0), (0.0, -1.0, 0.0)),
+                "damiao_j4340p": ((0.0, -0.1, 0.0), (0.0, -1.0, 0.0))}
 
 
 def maker_step(key: str, split_colours: bool = False):
@@ -306,6 +316,35 @@ def maker_step(key: str, split_colours: bool = False):
         else:
             dst.write_bytes(data)
     return read_step(dst, split_colours)            # (read once: the Pi 5's STEP takes minutes, its BREP 3 s)
+
+
+def actuator(key: str, face, look):
+    """a maker's actuator (MAKER_MODELS, MAKER_FRAMES) with its output face's centre at ``face`` looking along
+    ``look`` (a unit axis): the real model in place of a drawn cylinder, for looks and every clearance check. One
+    compound, read once a process (its STEP: 1-3 s)."""
+    import numpy as np
+    import build123d as bd
+    if key not in _ACT:                               # (its BREP kept beside the STEP: read in a fraction of the
+        brep = CACHE / "makers" / key / "shape.brep"  #  STEP's 5 s, in every part process that places one)
+        if brep.exists():
+            _ACT[key] = bd.import_brep(str(brep))
+        else:
+            _ACT[key] = maker_step(key)
+            bd.export_brep(_ACT[key], str(brep))
+    (c, n0), n1 = MAKER_FRAMES[key], np.array(look, float) / np.linalg.norm(look)
+    n0 = np.array(n0, float)
+    ax = np.cross(n0, n1)
+    ang = float(np.degrees(np.arctan2(np.linalg.norm(ax), np.dot(n0, n1))))
+    if np.linalg.norm(ax) < 1e-9:
+        ax = np.array([0.0, 0.0, 1.0]) if abs(n0[2]) < 0.9 else np.array([1.0, 0.0, 0.0])
+    # (by location only: the model's geometry stays shared, so incr_cache keys it once a process - a rotate()
+    #  copied it, and every part process re-measured 2800 faces each round: 2 s a motor; Dec 9)
+    loc = (bd.Location(tuple(float(v) for v in face)) * bd.Location((0, 0, 0), tuple(float(v) for v in ax), ang)
+           * bd.Location((-c[0], -c[1], -c[2])))
+    return _ACT[key].moved(loc)
+
+
+_ACT: dict = {}
 
 
 KICAD_RAW = "https://gitlab.com/kicad/libraries/kicad-packages3D/-/raw/master/"

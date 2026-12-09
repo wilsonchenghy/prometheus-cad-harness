@@ -908,9 +908,9 @@ def join_claims(parts, joins, touch: float = 0.5) -> List[Dict]:
         a, b, how = str(j[0]), str(j[1]), str(j[2]).lower()
         if a not in shapes or b not in shapes:
             continue
-        if re.search(r"not model+ed", how):           # (a gap stated is not a false claim: "M2 screws (not
-            continue                                  #  modelled)"; the claim the model silently lacks is)
-        how = re.sub(r"\([^)]*\)", " ", how)         # (asides in brackets are not the claim: "(its centre screw)")
+        stated = bool(re.search(r"not model+ed|not drawn|not shown", how))   # ("M3 screws (not modelled)": a gap
+        how = re.sub(r"\([^)]*\)", " ", how)         #  said is still a gap - Dec 9, the owner: "the screw point is
+        #   ignored"; every YAM and OpenArm join said so and passed. Asides in brackets are not the claim otherwise)
         if re.search(r"tape|glue|bond|\bca\b|adhesive|epoxy|weld|solder|press[- ]fit|friction", how):
             continue                                  # (held by the material itself: nothing more to model)
         if re.search(r"\b(screw|bolt)|\bm\d(\.\d)?\b|\bm\d+\s*x", how):
@@ -920,7 +920,7 @@ def join_claims(parts, joins, touch: float = 0.5) -> List[Dict]:
         else:
             continue
         if not any(any(w in n.lower() for w in words) and touches(n, a) and touches(n, b) for n in shapes):
-            out.append({"a": a, "b": b, "how": str(j[2]), "kind": kind})
+            out.append({"a": a, "b": b, "how": str(j[2]), "kind": kind, "stated": stated})
     return out
 
 

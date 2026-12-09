@@ -21,5 +21,13 @@ def test_asides_and_adhesives_are_not_fastener_claims():
     lid = bd.Pos(0, 0, 1.25) * bd.Box(20, 20, 2.5)
     base = bd.Pos(0, 0, -5) * bd.Box(20, 20, 10)
     joins = [["lid", "base", "double-sided foam tape (no screw reaches them)"], ["lid", "base", "on its spline (its centre screw)"],
-             ["lid", "base", "snap fit and a drop of CA"], ["lid", "base", "M2 screws (not modelled)"]]
+             ["lid", "base", "snap fit and a drop of CA"]]
     assert join_claims([("lid", lid), ("base", base)], joins) == []
+
+
+def test_screws_said_not_modelled_are_still_a_finding():
+    from kinematics import join_claims
+    lid = bd.Pos(0, 0, 1.25) * bd.Box(20, 20, 2.5)
+    base = bd.Pos(0, 0, -5) * bd.Box(20, 20, 10)
+    got = join_claims([("lid", lid), ("base", base)], [["lid", "base", "M2 screws (not modelled)"]])
+    assert [(c["kind"], c["stated"]) for c in got] == [("screws", True)]

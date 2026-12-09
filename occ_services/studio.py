@@ -333,7 +333,8 @@ async def _build(job, code, out, quick, flags, _cold, t0) -> Dict[str, Any]:
         else:
             msg = f"CAD runner produced no result (exit code {rc} after {el} s)."
         return {"ok": False, "error": msg, "traceback": err_txt[-3000:]}
-    res = json.loads(text[i + len(RUNNER_RESULT_MARKER):])
+    res = json.JSONDecoder().raw_decode(text[i + len(RUNNER_RESULT_MARKER):].lstrip())[0]   # (the first object: a
+    #   stray line printed after it - a library's message on exit - lost a whole round, Dec 9)
     res["build_s"] = round(time.time() - t0, 2)
     if cold_env:
         res["warm_fallback"] = True
@@ -498,6 +499,11 @@ def check_feedback(res: Dict[str, Any], looks: bool = False) -> List[str]:
                         f"thread in another or a nut): " + "; ".join(f"{r['part']} at {tuple(r['at'])}" for r in ls[:4]) +
                         (" ..." if len(ls) > 4 else "") + ". Give each a part to clamp (counterbored into it) or remove it.")
     for jc in res.get("join_claims") or []:
+        if jc.get("stated"):
+            problems.append(f"JOINS says '{jc['a']}' and '{jc['b']}' are held by \"{jc['how']}\": fasteners not "
+                            "modelled are not checked for access, length or clash, and do not show. Draw them: the "
+                            "screws (pcad.socket_head_screw, at the bolt circle), their clearance and tapped holes.")
+            continue
         problems.append(f"JOINS says '{jc['a']}' and '{jc['b']}' are joined by \"{jc['how']}\", but no {jc['kind']} in "
                         "the model touches both: model the fastener (the screws and their holes and bosses, or the tabs "
                         "and what they catch), or say how they are really held.")

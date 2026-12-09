@@ -643,9 +643,11 @@ def parts(design, prefix: str = "", only: Optional[list] = None, rename: Optiona
             # SolidCraft exports it, checked against SolidCraft's own volume and its tessellation when need be
             # (_check_body), as every other body is (Dec 5: an invalid bearing stopped a pan-tilt head's checks)
             want = sum(v for n, v in vols.items() if (n == base or n.startswith(base + "#")) and v)
-            try:
-                sound = src.is_valid and (not want or abs(src.volume - want) <= 1e-4 * max(1.0, want))
-            except Exception:
+            inst = bool((part_meta(design).get(base) or {}).get("instance_of"))
+            try:                                       # (a placed maker's model: SolidCraft read it, the volumes agree
+                sound = (src.is_valid or inst) and (not want or abs(src.volume - want) <= (1e-3 if inst else 1e-4)
+                                                    * max(1.0, want))   # - Damiao's J4310 has two solids OCCT
+            except Exception:                          #  calls invalid, and its re-export was 291 MB; Dec 9)
                 sound = False
             if not sound:
                 WARNINGS.append({"body": base, "design": str(design), "probe": "its STEP reads back unsound: "
@@ -653,6 +655,10 @@ def parts(design, prefix: str = "", only: Optional[list] = None, rename: Optiona
                 src = None
         if src is not None:
             L0 = (part_meta(design).get(base) or {}).get("location")
+            inst = (part_meta(design).get(base) or {}).get("instance_of")
+            if not L0 and inst:                        # (a placed copy: its own-frame record is its part file's -
+                srcf = Path(design).resolve().parent / inst[0]   # without it the maker's motors sat 10-20 mm off)
+                L0 = (part_meta(srcf).get(inst[1]) or {}).get("location") if srcf.exists() else None
             if not L0:
                 exact[base] = _place(src, M)
             else:                                      # its own-frame shape: the stored (exact) shape taken back
@@ -1097,11 +1103,23 @@ def stored_shape(design: Path, name: str):
             f = next((f for f in doc.get("features") or [] if f.get("type") == "import" and f.get("name") == name
                       and f.get("step_blob")), None)
             if f is not None:
-                shape = _blob_shape(z.read(f["step_blob"]))
+                blob = z.read(f["step_blob"])
+                shape = _blob_shape(blob) if blob.strip() else None   # (an assembly keeps its placed parts'
+                #   imports as empty blobs: their shapes are in the part files; Dec 9)
+                try:
+                    if shape is not None and not shape.solids():
+                        shape = None
+                except Exception:                      # noqa: BLE001
+                    shape = None
     if shape is None:                                  # a copy of another inserted part (scdesign.shape's twins: a
         src = (part_meta(design).get(name) or {}).get("copy_of")   # SolidCraft copy, no Import feature of its own)
         if src and src != name:
             shape = stored_shape(design, src)
+    if shape is None:                                  # a placed copy of a linked part (scdesign.place): that part's
+        inst = (part_meta(design).get(name) or {}).get("instance_of")   # own stored shape, in its own frame
+        src = Path(design).resolve().parent / inst[0] if inst else None
+        if src is not None and src.exists():
+            shape = stored_shape(src, inst[1])
     if shape is None:                                  # inserted in one of its linked designs (scdesign.place)
         for sub in sorted((sidecar(design) / "linked").glob("*.sc")):
             shape = stored_shape(sub, name)

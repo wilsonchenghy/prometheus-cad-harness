@@ -536,13 +536,28 @@ def look(prog: str, out: str, ref: str = None, size: int = 420, views=("iso", "f
         except OSError:
             pass
     _look_sheet(items, views, size, ref).save(out_p / "look.png")
+    not_ready = []                                      # (fasteners first: a design shown to a person without the
+    try:                                                #  screws JOINS names is not a design yet - Dec 9, the owner;
+        import kinematics                               #  the check is a contact test, ~1 s)
+        t_j = time.time()
+        jc = kinematics.join_claims([(n, s_) for n, s_ in parts.items() if s_ is not None],
+                                    g.get("JOINS") if isinstance(g.get("JOINS"), (list, tuple)) else [])
+        not_ready = [f"{c['a']} - {c['b']}: \"{c['how']}\" but no {c['kind']} touches both" for c in jc]
+        summary["fasteners_s"] = round(time.time() - t_j, 2)
+    except Exception as e:                              # noqa: BLE001
+        summary["fasteners_error"] = str(e)[:200]
+    if not_ready:
+        summary["not_ready"] = not_ready
     if _REACTIVE_LAST:
         summary["reactive"] = dict(_REACTIVE_LAST)
     summary.update({"ok": True, "review_views": [str(out_p / "look.png")], "n_parts": len(items),
                     "glb": str(out_p / "look.glb") if (out_p / "look.glb").exists() else None,
                     "views": list(views), "timings": {"program": round(t_prog, 1), "mesh": round(t_mesh, 1),
                                                       "look": round(time.time() - t0 - t_prog - t_mesh, 1)},
-                    "next": "nothing was checked: when the look fits the brief and the reference, run the quick tier"})
+                    "next": (f"NOT READY TO SHOW: {len(not_ready)} join(s) name fasteners the model lacks: draw them "
+                             "(Design.bolt_circle: screws, clearance holes, counterbores) before anyone sees it"
+                             if not_ready else "nothing was checked: when the look fits the brief and the reference, "
+                             "run the quick tier")})
     print(json.dumps(summary, indent=1))
     return 4
 
