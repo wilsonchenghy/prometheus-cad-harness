@@ -50,10 +50,10 @@ def main():
     dirs = {"iso": (1.0, -1.2, 0.8), "front": (0.0, -1.0, 0.05), "right": (1.0, 0.0, 0.05)}
     for i, v in enumerate(views):
         sheet.paste(color_render(pm, size=510, colors=cols, direction=dirs[v]), (i * 520, 0))
-    if a.urdf:
-        from cad_bench.urdf_compare import posed_mesh
+    if a.urdf:                                           # (the benchmark beside it, same views: a part passes only
+        from cad_bench.urdf_compare import posed_mesh    #  when it is comparable to this, not when nothing is broken)
         q = {k: float(x) for k, x in (p.split("=") for p in a.q.split(",") if p)}
-        ref = posed_mesh(a.urdf, q, links=[a.link or a.group])
+        ref = posed_mesh(a.urdf, q, links=(a.link or a.group).split(","))
         for i, v in enumerate(views):
             sheet.paste(render_view(ref, v, 510, label=f"reference {a.link or a.group} {v}"), (i * 520, 525))
     sheet.save(a.out)

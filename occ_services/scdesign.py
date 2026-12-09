@@ -227,6 +227,14 @@ class Design(Library):
         # two corner rounds that would use up the whole edge between them (a full round end: a 44 mm wide cheek with
         # R22 top corners) leave SolidCraft's sketch with a zero-length line and free degrees of freedom: pull them
         # back by 0.05 mm each, as close to the full round as the solver takes (noted)
+        def tan_len(k):                                    # (how much of each edge the round at corner k uses:
+            try:                                            #  r tan(turn / 2) - r only at a right angle; a hull's
+                (x0, y0), (x1, y1), (x2, y2) = points[k - 1], points[k], points[(k + 1) % n]   # split arc turns
+                a1, a2 = math.atan2(y1 - y0, x1 - x0), math.atan2(y2 - y1, x2 - x1)          # 45 deg a corner,
+                turn = abs((a2 - a1 + math.pi) % (2 * math.pi) - math.pi)                    # and was shrunk to
+                return math.tan(turn / 2)                                                    # 60 % - a chevron)
+            except (TypeError, ValueError):
+                return 1.0
         for i in range(n):
             j = (i + 1) % n
             (xa, ya), (xb, yb) = points[i], points[j]
@@ -236,8 +244,9 @@ class Design(Library):
             if isinstance(ra, str) or isinstance(rb, str):
                 continue
             L = math.hypot(xb - xa, yb - ya)
-            if ra + rb > L - 0.1 and ra + rb > 0:
-                f = (L - 0.1) / (ra + rb)
+            ta, tb = ra * tan_len(i), rb * tan_len(j)
+            if ta + tb > L - 0.1 and ta + tb > 0:
+                f = (L - 0.1) / (ta + tb)
                 rr[i], rr[j] = ra * f, rb * f
                 self.notes.append(f"profile {name}: corner rounds {ra:g} + {rb:g} fill the {L:g} mm edge between them; "
                                   f"drawn as {rr[i]:.2f} + {rr[j]:.2f} (SolidCraft's sketch needs a line left between)")

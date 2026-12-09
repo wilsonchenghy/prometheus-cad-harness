@@ -29,3 +29,21 @@ def test_hull_profile_is_the_exact_hull_with_true_arcs():
     pts, radii = hull_profile([((-30.0, 71.0), 0.0), ((36.0, 71.0), 0.0), ((20.0, 113.5), 28.0)])
     assert len(pts) == len(set(pts)) == len(radii)          # (a sharp corner is never split into a zero-length line)
     assert radii.count(28.0) == 2                            # (the round end's wide arc: two corners at its radius)
+
+
+def test_profile_keeps_a_hull_arcs_radius_at_gentle_corners():
+    import scdesign
+    from scdesign import hull_profile
+    pts, radii = hull_profile([((1.0, 173.5), 28.0), ((-14.0, 240.0), 10.0), ((16.0, 240.0), 10.0)])
+    d = scdesign.Design.__new__(scdesign.Design)
+    d.notes, d._n = [], 0
+    d.tmp = lambda stem="t": "_p"
+    d.run = lambda *a, **k: {}
+    try:
+        d.profile(None, pts, radii, 6.0)
+    except Exception:
+        pass                                          # (only the corner rounds' check matters here)
+    shrunk = [n for n in d.notes if "drawn as" in n]
+    for n in shrunk:                                   # (a split arc's rounds keep their radius, less a hair)
+        a, b = [float(x) for x in n.split("drawn as ")[1].split(" (")[0].split(" + ")]
+        assert min(a, b) > 0.95 * 10.0

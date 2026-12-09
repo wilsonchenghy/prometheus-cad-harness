@@ -576,7 +576,9 @@ def look(prog: str, out: str, ref: str = None, size: int = 420, views=("iso", "f
     return 4
 
 
-REVIEW_CHECKLIST = [                                    # what a professional's design has, read off the look in a glance
+REVIEW_CHECKLIST = [                                    # the bar: would a designer with 10 years' experience make this
+    "0 The question for every part: would an engineer with 10 years' experience ship this? Not 'is anything broken'",
+    #   (no reference needed - most designs have none; Dec 9, the owner)
     "1 Structure first: every feature has a job; joints held on both sides; load paths short",
     "2 One form language: the same section family and corner radius family on every part",
     "3 Proportions: beams as wide as the housings they meet; no thin rod into a fat can",
@@ -586,7 +588,7 @@ REVIEW_CHECKLIST = [                                    # what a professional's 
     "7 Edges broken outside, inside corners not knife-sharp where a part is seen",
     "8 Seams and gaps deliberate and even; nothing floating; nothing poking through a skin",
     "9 A product palette: one body colour, one dark, one sparing accent; bought parts in their own colours",
-    "10 Against the reference: same silhouette and joint layout; the part-by-part look (cad_bench.part_round)",
+    "10 Part by part (cad_bench.part_round): no lumps of material beyond the job, no parts that read as blocks unioned",
 ]
 _REACTIVE_LAST: dict = {}
 _T_WALL = [0.0]                                         # when this command started (a dead worker's round is logged too)
