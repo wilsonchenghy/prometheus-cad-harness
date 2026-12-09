@@ -1624,8 +1624,8 @@ class Design(Library):
             self.s.call("inspect_design", measure=False, sketches=False).get("bodies") or [])]))
 
     def measure(self, body: Optional[str] = None) -> dict:
-        if self._eb_pending:
-            self._flush_eb()
+        if self._eb_pending:                           # (one body measured: only its own queued rounds - a loft's
+            self._flush_eb(only=[body] if body else None)   # check ran every other body's, early, Dec 8)
         m = self._io({"m": body}, lambda: self.s.measure(summary=False) if body is None else self.s.measure(body=body))
         return {b["name"]: b for b in (m.get("bodies") or [])}
 
