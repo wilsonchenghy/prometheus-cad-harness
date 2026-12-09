@@ -83,6 +83,10 @@ The method the agent follows, round by round. Read by `.claude/skills/prometheus
    change - SolidCraft regenerates as in the app and the round is ~2 s (the phone stand's look round, Dec 9); a
    number baked into a loft's sections makes every edit a rebuild of that part (25 s on the Microduck's head).
    Live work: `agent_build prog.py out/ --watch --look` keeps one process alive and rebuilds on every save.
+   Gears in SolidCraft: `d.spur_gear(name, m, z, width, center=, phase_deg=, bore=)`, `d.ring_gear(body, m, z, width)`
+   (internal teeth cut into a housing), and `scdesign.planetary(zs, zp, zr, n, m)` first: it refuses a layout that
+   cannot be built (ring tooth sum, equal spacing, neighbouring planets' tips) and gives each planet's centre and
+   tooth phase. Declare every mesh in GEAR_PAIRS and sweep the input with MOTION: the gear check tests each pose.
 5. **Budgets (time is the user's scarcest resource).** A round should take: a look round (`--look`: geometry and
    render, no checks) 15-50 s; a quick round 20-40 s; a full round 70-150 s on a ~15-part robot. A small change
    (a colour, a fillet, one part moved) is done in 2-3 rounds; a big one (a new part, a re-layout) in 5-10. While
