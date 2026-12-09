@@ -1161,3 +1161,76 @@ def connector_clearance(parts, connectors, min_mm3: float = 0.5) -> List[Dict]:
         except Exception as e:
             out.append({"name": str(c.get("name") or f"connector {k + 1}"), "part": c.get("part"), "error": str(e)})
     return out
+
+
+def outline_kinks(shape, min_face: float = 200.0, min_edge: float = 2.0, turn_deg: float = 15.0) -> list:
+    """Where a flat face's outline turns sharply at a curve: an arc (or spline) meeting a line or another arc at an
+    angle instead of tangent - the "boot" a designer never draws (Dec 9: a yoke plate made of a disk and a slanted
+    polygon; the owner caught it, the harness had not). Outer outlines of faces over ``min_face`` mm2; corners where
+    both edges are straight are left alone (a box's corner is a corner). Returns [{"at": (x, y, z), "turn": deg}]."""
+    import math
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    out = []
+    try:
+        faces = shape.faces()
+    except Exception:                                  # noqa: BLE001
+        return out
+    for f in faces:
+        try:
+            if f.geom_type.name != "PLANE" or f.area < min_face:
+                continue
+            edges = [e for e in f.outer_wire().order_edges() if e.length >= min_edge]
+        except Exception:                              # noqa: BLE001
+            continue
+        if len(edges) < 2:
+            continue
+        for i in range(len(edges)):
+            a, b = edges[i - 1], edges[i]
+            if a.geom_type.name == "LINE" and b.geom_type.name == "LINE":
+                continue
+            try:
+                pa, pb = a.position_at(1.0), b.position_at(0.0)
+                if (pa - pb).length > 0.05:
+                    continue
+                ta, tb = a.tangent_at(1.0), b.tangent_at(0.0)
+            except Exception:                          # noqa: BLE001
+                continue
+            c = max(-1.0, min(1.0, ta.dot(tb)))
+            turn = math.degrees(math.acos(c))
+            if turn_deg < turn < 175.0:
+                out.append({"at": (round(pb.X, 1), round(pb.Y, 1), round(pb.Z, 1)), "turn": round(turn, 1)})
+    return out
+
+
+def concave_edges(shape, min_len: float = 3.0) -> list:
+    """The inside corners of a solid: edges whose two faces meet at more than 180 deg inside (where a boss stands on
+    a plate, a beam enters a housing). Returns [{"mid": (x, y, z), "length": mm}]. A professional part rounds them
+    (looks and stress); scdesign.edge_break rounds only the outside ones."""
+    from OCP.BRepClass3d import BRepClass3d_SolidClassifier
+    from OCP.TopAbs import TopAbs_IN
+    from OCP.gp import gp_Pnt
+    out = []
+    try:
+        solid = shape.solids()[0] if shape.solids() else shape
+    except Exception:                                  # noqa: BLE001
+        return out
+    owners: dict = {}                                  # edge -> the faces that share it
+    for f in solid.faces():
+        for e in f.edges():
+            owners.setdefault(e, []).append(f)
+    for e, faces in owners.items():
+        try:
+            if e.length < min_len or len(faces) != 2:
+                continue
+            pm = e.position_at(0.5)
+            n1, n2 = faces[0].normal_at(pm), faces[1].normal_at(pm)
+            if abs(n1.dot(n2)) > 0.995:                # (tangent faces: a seam, not a corner)
+                continue
+            t1 = e.tangent_at(0.5).cross(n1).normalized()   # (across the edge, in face 1: towards it or away)
+            if faces[0].distance_to(pm + t1 * 0.2) > faces[0].distance_to(pm - t1 * 0.2):
+                t1 = -t1                                     # (now pointing away from the edge, into face 1)
+            if n2.dot(t1) > 0.05:                            # (face 2 faces the way face 1 runs on: an inside corner)
+                out.append({"mid": (pm.X, pm.Y, pm.Z), "length": e.length})
+        except Exception:                              # noqa: BLE001
+            continue
+    return out

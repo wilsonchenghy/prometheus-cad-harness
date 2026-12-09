@@ -1237,6 +1237,34 @@ class Design(Library):
                         name=feature)
 
     # ---- the harness's finishing rule ---------------------------------------------------------------------------
+    def blend_inside(self, body: str, r: float, min_len: float = 3.0) -> dict:
+        """Round ``body``'s inside corners (form_check.concave_edges: where a boss stands on a plate, a beam enters a
+        housing) at ``r``: all at once, else edge by edge, keeping those SolidCraft makes. Call before edge_break.
+        Returns {"edges", "made"}. Dec 9: every link of the YAM copy had sharp inside corners; the outline check
+        flagged them as kinks."""
+        try:
+            from form_check import concave_edges
+        except ImportError:
+            from .form_check import concave_edges
+        rows = concave_edges(self.body_shape(body), min_len)
+        picks = [list(r_["mid"]) for r_ in rows]
+        if not picks:
+            return {"edges": 0, "made": 0}
+        try:
+            self.fillet(body, picks, r)
+            return {"edges": len(picks), "made": len(picks)}
+        except scraft.SolidCraftError:
+            made = 0
+            for p_ in picks:
+                try:
+                    self.fillet(body, [p_], r)
+                    made += 1
+                except scraft.SolidCraftError:
+                    pass
+            if made < len(picks):
+                self.notes.append({"body": body, "blend_inside": r, "edges": len(picks), "made": made})
+            return {"edges": len(picks), "made": made}
+
     def edge_break(self, body: str, size: float, keep: Optional[Callable[[dict], bool]] = None,
                    chamfer: bool = False, max_len: float = 0.0, budget_s: float = 30.0) -> dict:
         """``_edge_break_search``, remembered: the search is the slow part of a build (each fillet SolidCraft
@@ -1767,6 +1795,17 @@ class Design(Library):
     def bolt_circle(self, body: str, face: Sequence[float], axis: str, pcd_r: float, count: int, size: str = "M2.5",
                     grip: float = 6.0, phase_deg: float = 0.0, engage: float = 4.0, flush: bool = False,
                     name: Optional[str] = None) -> list:
+        """``bolts`` at ``count`` points of a circle of radius ``pcd_r`` about the axis through ``face``"""
+        import numpy as np
+        i = "xyz".index(axis[-1].lower())
+        u, v = np.roll(np.eye(3), 1, 0)[i], np.roll(np.eye(3), 2, 0)[i]
+        pts = [tuple(np.array(face, float) + pcd_r * (math.cos(math.radians(phase_deg + 360.0 * k / count)) * u
+                                                       + math.sin(math.radians(phase_deg + 360.0 * k / count)) * v))
+               for k in range(count)]
+        return self.bolts(body, pts, axis, size, grip, engage, flush, name)
+
+    def bolts(self, body: str, points: Sequence[Sequence[float]], axis: str, size: str = "M2.5", grip: float = 6.0,
+              engage: float = 4.0, flush: bool = False, name: Optional[str] = None) -> list:
         """Screws through ``body`` into the part behind ``face`` (a motor's output flange or its back face: tapped):
         ``count`` x ``size`` on a circle of radius ``pcd_r`` about the axis through ``face``; ``axis`` ("+x", "-y" ...)
         points from the tapped part out through ``body``, whose outer face is ``grip`` away. A stock length engaging
@@ -1781,7 +1820,6 @@ class Design(Library):
         i = "xyz".index(axis[-1].lower())
         n = np.zeros(3)
         n[i] = sign
-        u, v = np.roll(np.eye(3), 1, 0)[i], np.roll(np.eye(3), 2, 0)[i]   # (two directions across the axis)
         d_nom = float(size[1:])
         head_h, head_d = d_nom, 1.5 * d_nom + 0.5
         want = grip + engage
@@ -1801,9 +1839,8 @@ class Design(Library):
         ang = float(np.degrees(np.arctan2(np.linalg.norm(rax), np.dot(z, n))))
         rot = Location((0, 0, 0), tuple(rax) if np.linalg.norm(rax) > 1e-9 else (1, 0, 0), ang)
         screw = socket_head_screw(size, L, thread="cosmetic")
-        for k in range(count):
-            t = math.radians(phase_deg + 360.0 * k / count)
-            c = np.array(face, float) + pcd_r * (math.cos(t) * u + math.sin(t) * v)
+        for k, p_ in enumerate(points):
+            c = np.array(p_, float)
             b0 = c - n * 0.5 if sign > 0 else c + n * (grip + 1.0)   # (d.cylinder runs +axis from its base)
             tools.append(self.cylinder(None, clearance_hole_d(size) / 2, grip + 1.5, tuple(b0), ax_l))
             if seat < grip - 1e-6:
@@ -3239,6 +3276,69 @@ def hull_outline(circles, step_deg: float = 6.0) -> list:
         if abs((p[0] - a[0]) * (c[1] - a[1]) - (p[1] - a[1]) * (c[0] - a[0])) > 1e-6:
             keep.append(p)
     return keep
+
+
+def hull_profile(circles) -> tuple:
+    """``hull_outline`` with true arcs: the polygon of the hull's tangent lines (each vertex where two meet) and each
+    vertex's corner radius - its circle's - for ``Design.profile(name, pts, radii, t)``: a fillet tangent to both
+    lines at that radius has the circle's centre, so the outline is the exact hull. Circles inside the hull drop
+    out. (The polyline hull's 6 deg facets read as cut corners on a render; Dec 9.)"""
+    import numpy as np
+    from shapely.geometry import MultiPoint
+    samples, owner = [], []
+    for k, ((u, v), r) in enumerate(circles):
+        n = 72
+        for j in range(n):
+            t = 2 * math.pi * j / n
+            samples.append((u + max(r, 1e-6) * math.cos(t), v + max(r, 1e-6) * math.sin(t)))
+            owner.append(k)
+    hull = list(MultiPoint(samples).convex_hull.exterior.coords)[:-1]
+    idx = {p: owner[i] for i, p in enumerate(samples)}
+    order = []                                          # (the circles on the hull, counter-clockwise)
+    for p in hull:
+        k = idx.get(p)
+        if k is not None and (not order or order[-1] != k):
+            order.append(k)
+    if len(order) > 1 and order[0] == order[-1]:
+        order.pop()
+    if np.cross(np.subtract(hull[1], hull[0]), np.subtract(hull[2], hull[1])) < 0:
+        order = order[::-1]                             # (shapely may run clockwise)
+    lines = []                                          # (the outer tangent of each consecutive pair)
+    for i in range(len(order)):
+        (c1, r1), (c2, r2) = circles[order[i]], circles[order[(i + 1) % len(order)]]
+        c1, c2 = np.array(c1, float), np.array(c2, float)
+        dvec = c2 - c1
+        L = np.linalg.norm(dvec)
+        e = dvec / L
+        nrm = np.array([e[1], -e[0]])                   # (outward for a counter-clockwise hull)
+        a = (r1 - r2) / L                               # (the normal tilts by the radius difference)
+        nn = a * e + math.sqrt(max(0.0, 1 - a * a)) * nrm
+        lines.append((c1 + r1 * nn, c2 + r2 * nn, nn))
+    seq = []                                            # (tangent lines in order, with the circle each one leaves)
+    for i in range(len(order)):                         # (an arc wider than 90 deg gets tangents at its inner
+        n_in, n_out = lines[i - 1][2], lines[i][2]      #  normals: one corner radius per <= 90 deg of arc)
+        c, r = circles[order[i]]
+        a_in, a_out = math.atan2(n_in[1], n_in[0]), math.atan2(n_out[1], n_out[0])
+        span = (a_out - a_in) % (2 * math.pi)
+        m = 1 if r <= 0 else max(1, math.ceil(span / (math.pi / 2) - 1e-9))   # (a sharp corner: never split)
+        for j in range(1, m):
+            ph = a_in + span * j / m
+            nj = np.array([math.cos(ph), math.sin(ph)])
+            p0 = np.array(c, float) + r * nj
+            seq.append((p0, p0 + np.array([-nj[1], nj[0]]), order[i]))
+        seq.append((lines[i][0], lines[i][1], None))
+    pts = []
+    for i in range(len(seq)):                           # (vertex i: where line i-1 meets line i)
+        (p1, p2, _), (q1, q2, _) = seq[i - 1], seq[i]
+        dp, dq = p2 - p1, q2 - q1
+        den = dp[0] * dq[1] - dp[1] * dq[0]
+        t = ((q1[0] - p1[0]) * dq[1] - (q1[1] - p1[1]) * dq[0]) / den
+        x = p1 + t * dp
+        pts.append((round(float(x[0]), 4), round(float(x[1]), 4)))
+    res_r = []                                          # (each circle: its split lines' vertices, then the corner
+    for k in order:                                     #  where its leaving line starts - all at its radius)
+        res_r += [float(circles[k][1])] * (sum(1 for x in seq if x[2] == k) + 1)
+    return pts, res_r
 
 
 def link_beam(d: "Design", name: Optional[str], p0, p1, size0, size1=None, waist: float = 0.78, n: float = 2.6,

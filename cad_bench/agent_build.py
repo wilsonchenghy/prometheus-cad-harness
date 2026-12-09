@@ -546,6 +546,8 @@ def look(prog: str, out: str, ref: str = None, size: int = 420, views=("iso", "f
         summary["fasteners_s"] = round(time.time() - t_j, 2)
     except Exception as e:                              # noqa: BLE001
         summary["fasteners_error"] = str(e)[:200]
+    summary["review_checklist"] = REVIEW_CHECKLIST     # (the look is judged by eye, as an engineer does: one glance
+    #   at look.png against the reference catches what n-squared geometry checks were slow and noisy at; Dec 9)
     if not_ready:
         summary["not_ready"] = not_ready
     if _REACTIVE_LAST:
@@ -555,13 +557,25 @@ def look(prog: str, out: str, ref: str = None, size: int = 420, views=("iso", "f
                     "views": list(views), "timings": {"program": round(t_prog, 1), "mesh": round(t_mesh, 1),
                                                       "look": round(time.time() - t0 - t_prog - t_mesh, 1)},
                     "next": (f"NOT READY TO SHOW: {len(not_ready)} join(s) name fasteners the model lacks: draw them "
-                             "(Design.bolt_circle: screws, clearance holes, counterbores) before anyone sees it"
-                             if not_ready else "nothing was checked: when the look fits the brief and the reference, "
-                             "run the quick tier")})
+                             "(Design.bolt_circle) before anyone sees it; then go through review_checklist on look.png"
+                             if not_ready else "go through review_checklist on look.png against the reference (a "
+                             "glance, as an engineer); when it all holds, run the quick tier")})
     print(json.dumps(summary, indent=1))
     return 4
 
 
+REVIEW_CHECKLIST = [                                    # what a professional's design has, read off the look in a glance
+    "1 Structure first: every feature has a job; joints held on both sides; load paths short",
+    "2 One form language: the same section family and corner radius family on every part",
+    "3 Proportions: beams as wide as the housings they meet; no thin rod into a fat can",
+    "4 Outlines: tangent lines and arcs (scdesign.hull_outline), no kinks or boot-shaped bulges",
+    "5 Bought parts real (the maker's model) and housed: no bare motor cans, no grey stand-in boxes",
+    "6 Fasteners drawn at every join: screws, clearance holes, counterbores where a head would sit proud",
+    "7 Edges broken outside, inside corners not knife-sharp where a part is seen",
+    "8 Seams and gaps deliberate and even; nothing floating; nothing poking through a skin",
+    "9 A product palette: one body colour, one dark, one sparing accent; bought parts in their own colours",
+    "10 Against the reference: same silhouette and joint layout; the part-by-part look (cad_bench.part_round)",
+]
 _REACTIVE_LAST: dict = {}
 _T_WALL = [0.0]                                         # when this command started (a dead worker's round is logged too)
 
