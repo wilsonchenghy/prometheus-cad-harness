@@ -83,6 +83,9 @@ The method the agent follows, round by round. Read by `.claude/skills/prometheus
    change - SolidCraft regenerates as in the app and the round is ~2 s (the phone stand's look round, Dec 9); a
    number baked into a loft's sections makes every edit a rebuild of that part (25 s on the Microduck's head).
    Live work: `agent_build prog.py out/ --watch --look` keeps one process alive and rebuilds on every save.
+   Copying a real robot: when it publishes a URDF, run `python -m cad_bench.urdf_compare robot.urdf out/model.stl
+   cmp.png --q joint2=90,...` after the first build (its meshes posed beside ours) and fix what differs before
+   showing anyone: link section (full-width shells or thin rods), where each beam runs (axis-to-axis or level).
    Gears in SolidCraft: `d.spur_gear` / `d.ring_gear` (SolidCraft's own editable Gear feature). A planetary:
    `scdesign.planetary(zs, zp, zr, n, m)` first: it refuses a layout that cannot be built (tooth sum, equal spacing,
    neighbouring planets' tips) and gives each planet's centre and tooth phase. Declare every mesh in GEAR_PAIRS and
