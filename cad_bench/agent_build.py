@@ -546,6 +546,22 @@ def look(prog: str, out: str, ref: str = None, size: int = 420, views=("iso", "f
         summary["fasteners_s"] = round(time.time() - t_j, 2)
     except Exception as e:                              # noqa: BLE001
         summary["fasteners_error"] = str(e)[:200]
+    try:                                                # RED FLAG: a made part that reads as boxes (Dec 9, the owner:
+        t_f = time.time()                               #  "if any user sees that they will give up forever"): its
+        bought = [str(p_) for p_ in (g.get("PURCHASED") or [])]   # flat faces' share of its area - sculpted shells
+        flat_ok = g.get("FLAT_OK") if isinstance(g.get("FLAT_OK"), dict) else {}   # are 10-15 %, box unions 40-85 %
+        for n, s_ in parts.items():
+            if s_ is None or n in flat_ok or any(n == b_ or n.startswith(b_) for b_ in bought):
+                continue
+            fl = flat_share(s_)
+            if fl > FLAT_RED:
+                not_ready.append(f"RED FLAG {n}: {fl:.0%} of its surface is flat faces - it reads as blocks unioned, "
+                                 f"not a designed part: reshape it as one sculpted shell (scdesign.link_shell, drawn "
+                                 f"in 2D first with link_sketch), or declare FLAT_OK = {{{n!r}: \"why flat is its "
+                                 f"job\"}} (a mounting plate, a gripping face)")
+        summary["form_s"] = round(time.time() - t_f, 2)
+    except Exception as e:                              # noqa: BLE001
+        summary["form_error"] = str(e)[:200]
     try:                                                # (joints held from one side: named for the review - a wrist
         import kinematics, trimesh                      #  may be, a shoulder or an elbow carrying the arm should not)
         t_s = time.time()
@@ -568,12 +584,27 @@ def look(prog: str, out: str, ref: str = None, size: int = 420, views=("iso", "f
                     "glb": str(out_p / "look.glb") if (out_p / "look.glb").exists() else None,
                     "views": list(views), "timings": {"program": round(t_prog, 1), "mesh": round(t_mesh, 1),
                                                       "look": round(time.time() - t0 - t_prog - t_mesh, 1)},
-                    "next": (f"NOT READY TO SHOW: {len(not_ready)} join(s) name fasteners the model lacks: draw them "
-                             "(Design.bolt_circle) before anyone sees it; then go through review_checklist on look.png"
+                    "next": (f"NOT READY TO SHOW: {len(not_ready)} item(s) in not_ready (fasteners the joins name, parts "
+                             "that read as boxes): fix them before anyone sees it; then go through review_checklist"
                              if not_ready else "go through review_checklist on look.png against the reference (a "
                              "glance, as an engineer); when it all holds, run the quick tier")})
     print(json.dumps(summary, indent=1))
     return 4
+
+
+FLAT_RED = 0.35                                         # (a made part's flat share above this reads as boxes)
+
+
+def flat_share(shape) -> float:
+    """the share of a shape's surface area on flat faces: 0.10-0.15 for a sculpted shell, 0.40-0.85 for a union of
+    boxes and plates (the YAM copy's links, Dec 9) - the look tier's red flag, ~0.05 s a part"""
+    tot = flat = 0.0
+    for f in shape.faces():
+        a_ = f.area
+        tot += a_
+        if f.geom_type.name == "PLANE":
+            flat += a_
+    return flat / tot if tot else 0.0
 
 
 REVIEW_CHECKLIST = [                                    # the bar: would a designer with 10 years' experience make this

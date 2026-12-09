@@ -126,8 +126,13 @@ class Design(Library):
             self._need(params)
         if self.log:
             print("sc>", command, {k: v for k, v in params.items() if k != "points"})
+        t0 = time.time()
         got = self._io({"c": command, "p": params},
                        lambda: self.s.batch([{"command": command, "params": params}], verbose=True), mutating=True)
+        if os.environ.get("SC_TIMES") and time.time() - t0 > 0.5:   # (SC_TIMES=1: the slow features, for profiling)
+            print(f"SC_TIMES {time.time() - t0:6.1f} s  {command} "
+                  f"{ {k: v for k, v in params.items() if k in ('body_name', 'target', 'tools', 'bodies', 'name')} }",
+                  file=sys.stderr)
         self.steps.append({"command": command, "params": params})
         if self._inserted and command not in _KEEPS_SHAPE:
             # a body a feature has reshaped (joined into, cut, filleted ...) is no longer the geometry shape() inserted:
@@ -3350,6 +3355,93 @@ def hull_profile(circles) -> tuple:
     return pts, res_r
 
 
+def link_curves(stations):
+    """the outlines of a link drawn as an engineer sketches one: ``stations`` [{"x", "yc", "hw", "zb", "zt"}] along the
+    link (its centreline's y, half width, bottom and top), joined by shape-preserving curves (PCHIP: smooth, no
+    overshoot past a station). Returns (x0, x1, f) with f(x) -> (yc, hw, zb, zt)."""
+    import numpy as np
+    from scipy.interpolate import PchipInterpolator
+    st = sorted(stations, key=lambda s_: s_["x"])
+    xs = np.array([s_["x"] for s_ in st], float)
+    fs = {k: PchipInterpolator(xs, [float(s_[k]) for s_ in st]) for k in ("yc", "hw", "zb", "zt")}
+    return float(xs[0]), float(xs[-1]), (lambda x: tuple(float(fs[k](x)) for k in ("yc", "hw", "zb", "zt")))
+
+
+def link_sketch(stations, path, title: str = "link") -> str:
+    """the 2D design of a link before any 3D: its side (top / bottom) and plan (width about its centreline) outlines
+    from the same curves ``link_shell`` lofts, drawn as a sketch with the stations marked - judge the proportions
+    here, as a designer does on paper (Dec 9, the owner: draw it in 2D first)"""
+    import numpy as np
+    from PIL import Image, ImageDraw
+    x0, x1, f = link_curves(stations)
+    xs = np.linspace(x0, x1, 200)
+    v = np.array([f(x) for x in xs])
+    W, H, m = 1400, 900, 60
+    sx = (W - 2 * m) / (x1 - x0)
+    zmin, zmax = float(v[:, 2].min()), float(v[:, 3].max())
+    ymin, ymax = float((v[:, 0] - v[:, 1]).min()), float((v[:, 0] + v[:, 1]).max())
+    sc = min(sx, (H / 2 - 2 * m) / max(zmax - zmin, 1), (H / 2 - 2 * m) / max(ymax - ymin, 1))
+    im = Image.new("RGB", (W, H), "white")
+    dr = ImageDraw.Draw(im)
+    X = lambda x: m + (x - x0) * sc
+    side = lambda z: H / 2 - m - (z - zmin) * sc
+    plan = lambda y: H - m - (y - ymin) * sc
+    for (a, b), col in (((2, 3), (30, 30, 40)),):
+        dr.line([(X(x), side(z)) for x, z in zip(xs, v[:, a])], fill=col, width=2)
+        dr.line([(X(x), side(z)) for x, z in zip(xs, v[:, b])], fill=col, width=2)
+    dr.line([(X(x), plan(y)) for x, y in zip(xs, v[:, 0] - v[:, 1])], fill=(30, 30, 40), width=2)
+    dr.line([(X(x), plan(y)) for x, y in zip(xs, v[:, 0] + v[:, 1])], fill=(30, 30, 40), width=2)
+    dr.line([(X(x), plan(y)) for x, y in zip(xs, v[:, 0])], fill=(160, 160, 170), width=1)
+    for s_ in stations:
+        dr.line([(X(s_["x"]), side(s_["zt"])), (X(s_["x"]), side(s_["zb"]))], fill=(200, 90, 40), width=1)
+        dr.line([(X(s_["x"]), plan(s_["yc"] + s_["hw"])), (X(s_["x"]), plan(s_["yc"] - s_["hw"]))],
+                fill=(200, 90, 40), width=1)
+    dr.text((10, 10), f"{title}: side (top / bottom)", fill=(60, 60, 60))
+    dr.text((10, H / 2 + 10), f"{title}: plan (width about the centreline)", fill=(60, 60, 60))
+    im.save(path)
+    return str(path)
+
+
+def link_shell(d: "Design", name: Optional[str], stations, n: float = 2.8, sections: Optional[int] = None, k: int = 32,
+               rails: bool = False, axis: str = "x") -> str:
+    """A link as one continuous sculpted shell lofted from its 2D design (``link_curves``: side, plan and centreline
+    outlines through ``stations``) - housings, waist and the flare between them one surface, not blocks unioned
+    (Dec 9: the YAM copy's links read as boxes; the owner: "the worst cad"). Sections are superellipses of
+    roundness ``n`` (2 = ellipse, 4+ = boxy), spaced closer where the outlines change fast. Cut the motor pockets and
+    bolt holes after; see ``link_sketch`` to judge the design in 2D first. ``axis`` "y": lofted along world y (the
+    stations' "x" a position in y, "yc" / "hw" across world x) - a clevis's bridge and far tine."""
+    import numpy as np
+    x0, x1, f = link_curves(stations)
+    xs = np.linspace(x0, x1, 400)
+    v = np.array([f(x) for x in xs])
+    change = np.abs(np.gradient(v, xs, axis=0)).sum(1) + 0.02     # (stations denser where the outlines turn)
+    cdf = np.concatenate([[0], np.cumsum((change[1:] + change[:-1]) / 2 * np.diff(xs))])
+    if sections:
+        at = np.interp(np.linspace(0, cdf[-1], sections), cdf, xs)
+    else:                                                  # (None: a section on every station and between each
+        sx = sorted(s_["x"] for s_ in stations)            #  pair - the shell hits the drawn outlines there)
+        at = np.array(sorted(set(sx) | {(a_ + b_) / 2 for a_, b_ in zip(sx, sx[1:])}))
+    secs = []
+    for x in at:
+        yc, hw, zb, zt = f(x)
+        secs.append(({"origin": [float(x), 0.0, 0.0], "x_dir": [0.0, 1.0, 0.0], "y_dir": [0.0, 0.0, 1.0]}
+                     if axis == "x" else       # (axis "y": the stations' x runs along world y, yc / hw across x -
+                     {"origin": [0.0, float(x), 0.0], "x_dir": [1.0, 0.0, 0.0], "y_dir": [0.0, 0.0, 1.0]},  # a bridge)
+                     ("spline", superellipse_section(max(hw, 0.5), zb, max(zt - zb, 1.0), n, n, k=k, y0=yc,
+                                                     split=0.5))))
+    if not rails:
+        return d.loft(name, secs)
+    # the drawn outlines as guide rails (top, bottom, both sides: each section passes through them). Off by default:
+    # SolidCraft 0.55's railed loft ran past 150 s on a forearm; a section on every station and midpoint (32-point
+    # splines: 72-point ones failed its surface check past 7 sections) hits the outlines in ~2 s instead
+    xr = np.unique(np.round(np.concatenate([np.linspace(x0, x1, 25), at]), 6))   # (through every section)
+    xr = xr[np.concatenate([[True], np.diff(xr) > 2.0]) | np.isin(xr, np.round(at, 6))]
+    sp = [superellipse_section(max(hw, 0.5), zb, max(zt - zb, 1.0), n, n, k=72, y0=yc, split=0.5)
+          for yc, hw, zb, zt in (f(x) for x in xr)]          # (the sections' own points, to the bit)
+    rl = [[(float(x), *pts[i]) for x, pts in zip(xr, sp)] for i in (18, 54, 0, 36)]   # (top, bottom, sides)
+    return d.loft(name, secs, rails=rl)
+
+
 def link_beam(d: "Design", name: Optional[str], p0, p1, size0, size1=None, waist: float = 0.78, n: float = 2.6,
               up=(0.0, 0.0, 1.0), stations: int = 5) -> str:
     """A robot link's beam as a product's, not a bar: a rounded (superellipse, ``n``) section lofted straight from p0
@@ -3373,7 +3465,7 @@ def link_beam(d: "Design", name: Optional[str], p0, p1, size0, size1=None, waist
         w, h = ((1 - u) * size0[0] + u * size1[0]) * k, ((1 - u) * size0[1] + u * size1[1]) * k
         o = p0 + (p1 - p0) * u
         secs.append(({"origin": [float(c) for c in o], "x_dir": [float(c) for c in xv], "y_dir": [float(c) for c in yv]},
-                     ("spline", superellipse_section(w / 2, -h / 2, h, n, n, split=0.5))))
+                     ("spline", superellipse_section(w / 2, -h / 2, h, n, n, k=72, split=0.5))))
     return d.loft(name, secs)
 
 
