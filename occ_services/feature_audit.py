@@ -118,13 +118,18 @@ def audit(parts: List[Tuple[str, object]], joints: Optional[List[Dict]] = None, 
             return True
         if env_mfs and _hits(plug, env_mfs, skip=[]):         # 1b. it clears a plug, view or air path
             return True
-        try:
-            plugged = by_name[name] + plug_b
-        except Exception:                                     # OCC fuse failure: the checks mesh the parts
-            plugged = bd.Compound([by_name[name], plug_b])
+        pl_ = []
+
+        def plugged_():                                       # (the part with the opening filled: an OCC boolean -
+            if not pl_:                                       #  slow on a lofted shell - made only when a joint or a
+                try:                                          #  driver line needs it, Dec 8)
+                    pl_.append(by_name[name] + plug_b)
+                except Exception:                             # OCC fuse failure: the checks mesh the parts
+                    pl_.append(bd.Compound([by_name[name], plug_b]))
+            return pl_[0]
         rel = [j for j in joints or [] if _may_meet(j, name, plug, by_name, mfs, env)]
         if rel:                                               # 2. something sweeps through it (a joint's range)
-            trial = [(n, plugged if n == name else s) for n, s in parts]
+            trial = [(n, plugged_() if n == name else s) for n, s in parts]
             try:
                 rep = sweep_joints(trial, rel, budget_s=90.0, focus={name}, fine=False)
             except Exception:
@@ -141,7 +146,7 @@ def audit(parts: List[Tuple[str, object]], joints: Optional[List[Dict]] = None, 
             base_access |= sig(screw_access(parts, skip=list(bought), joints=None, order=order, budget_s=60.0,
                                             only=new_owners))
             base_owners.update(new_owners)
-        trial = [(n, (plugged if n == name else s)) for n, s in parts]
+        trial = [(n, (plugged_() if n == name else s)) for n, s in parts]
         acc = screw_access(trial, skip=list(bought), joints=None, order=order, budget_s=60.0, only=owners)
         return bool(sig(acc) - base_access)                   # a screw of those parts lost its driver path
 
@@ -393,12 +398,16 @@ def _cut_features(shape, max_depth: float = 20.0) -> List[Dict]:
         return clf.State() == TopAbs_IN
 
     def run(p, d, want: bool, step: float = 0.25) -> float:
-        """Distance from p along d until solid_at == want (max_depth if never)."""
-        t = step
+        """Distance from p along d until solid_at == want (max_depth if never): 1 mm steps, then the last one in
+        ``step`` (the same answer to a step; a quarter of the classifier calls, which were most of an audit)"""
+        t = 1.0
         while t < max_depth:
             if solid_at(p + d * t) == want:
-                return t
-            t += step
+                u = t - 1.0 + step
+                while u < t and solid_at(p + d * u) != want:
+                    u += step
+                return min(u, t)
+            t += 1.0
         return max_depth
     out = []
     for f in shape.faces():
@@ -438,7 +447,11 @@ def _cut_features(shape, max_depth: float = 20.0) -> List[Dict]:
             dd = max(0.3, min(wall, depth))
             try:
                 plug = bd.extrude(wf, amount=dd - 0.05, dir=tuple(-nv))
-                plug = plug - shape
+                pb = plug.bounding_box()                      # (empty inside, the usual case: the part need not be cut
+                pts = [cp - nv * (dd / 2)] + [np.array([pb.min.X, pb.min.Y, pb.min.Z]) * (1 - a) +   # out of it -
+                       np.array([pb.max.X, pb.max.Y, pb.max.Z]) * a for a in (0.25, 0.5, 0.75)]   # a boolean with
+                if any(solid_at(q) for q in pts):             # the whole part per opening was most of the audit)
+                    plug = plug - shape
                 if plug.volume < 1.0:
                     continue
             except Exception:
