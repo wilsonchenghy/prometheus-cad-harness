@@ -34,7 +34,8 @@ python -m cad_bench.studio_view done out/stand fb_0001 "FOOT_R 3 -> 4 mm"
 
 # 10. Only if you change the harness itself: its tests
 python -m cad_bench.selftest              # the smoke set, about a minute
-python -m pytest -q tests                 # everything, ~10 min
+python -m pytest -q tests                 # the fast tier, under a minute
+python -m pytest -q tests --all           # everything (the slow tests in tests/slow_tests.txt too), ~6 min
 ```
 
 | The circle drawn, the note typed (step 6) | The rebuilt version after the save (step 8) |
