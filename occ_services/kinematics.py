@@ -2687,3 +2687,40 @@ def screw_access(parts: List[Tuple[str, object]], skip: Sequence[str] = (), reac
                 blocked.append({"part": name, "at": [round(float(x), 1) for x in mid], "d": round(float(dia), 2),
                                 "axis": [round(float(x), 3) for x in d], "by": by})
     return blocked
+
+
+def one_sided_joints(meshes: dict, joints, near: float = 45.0, span: float = 90.0) -> list:
+    """Joints whose moving link holds the axis from one side only: around each joint's axis (within ``near`` of it,
+    ``span`` along it), the parts that do not turn with it occupy an axial stretch; the moving link and what it carries
+    should have material beyond both ends of that stretch (a clevis: a motor's flange one side, a bearing the other).
+    ``meshes``: {part: trimesh}; ``joints``: the program's JOINTS. Returns [{"joint", "side"}]. Dec 9: the YAM copy's
+    J2 had a yoke and its J3 hung off a flange - the owner caught it."""
+    out = []
+    for j in joints or []:
+        try:
+            (o, a), moving = j["axis"], {j["part"], *j.get("carry", [])}
+            o, a = np.asarray(o, float), np.asarray(a, float) / np.linalg.norm(a)
+        except Exception:
+            continue
+        mv, st = [], []
+        for n, m in meshes.items():
+            if m is None or not len(getattr(m, "vertices", [])):
+                continue
+            v = np.asarray(m.vertices)
+            t = (v - o) @ a
+            r = np.linalg.norm((v - o) - np.outer(t, a), axis=1)
+            k = (r < near) & (np.abs(t) < span)
+            if not k.any():
+                continue
+            (mv if n in moving else st).append(t[k])
+        if not mv or not st:
+            continue
+        tm, ts = np.concatenate(mv), np.concatenate(st)
+        mlo, mhi = tm.min(), tm.max()                            # (extremes: a far plate is few vertices
+        slo, shi = ts.min(), ts.max()                            #  beside a motor's many)
+        moving_clevis = mlo < slo - 0.3 and mhi > shi + 0.3     # (the turning link straddles what it turns about)
+        fixed_clevis = slo < mlo - 0.3 and shi > mhi + 0.3      # (or a yoke on the fixed side straddles it: J2;
+        #   a stub shaft ends 0.5 inside its bearing plate)
+        if not (moving_clevis or fixed_clevis):
+            out.append({"joint": j.get("name", j["part"]), "side": "only beyond one end of what it turns about"})
+    return out

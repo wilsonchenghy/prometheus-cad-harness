@@ -546,6 +546,18 @@ def look(prog: str, out: str, ref: str = None, size: int = 420, views=("iso", "f
         summary["fasteners_s"] = round(time.time() - t_j, 2)
     except Exception as e:                              # noqa: BLE001
         summary["fasteners_error"] = str(e)[:200]
+    try:                                                # (joints held from one side: named for the review - a wrist
+        import kinematics, trimesh                      #  may be, a shoulder or an elbow carrying the arm should not)
+        t_s = time.time()
+        mesh_of = {n: trimesh.util.concatenate([m for m, _ in segs if m is not None]) for n, segs in named
+                   if any(m is not None for m, _ in segs)}
+        js = g.get("JOINTS") if isinstance(g.get("JOINTS"), (list, tuple)) else []
+        one = kinematics.one_sided_joints(mesh_of, js)
+        if one:
+            summary["one_sided_joints"] = [o["joint"] for o in one]
+        summary["structure_s"] = round(time.time() - t_s, 2)
+    except Exception as e:                              # noqa: BLE001
+        summary["structure_error"] = str(e)[:200]
     summary["review_checklist"] = REVIEW_CHECKLIST     # (the look is judged by eye, as an engineer does: one glance
     #   at look.png against the reference catches what n-squared geometry checks were slow and noisy at; Dec 9)
     if not_ready:
