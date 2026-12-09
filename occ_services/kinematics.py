@@ -666,10 +666,13 @@ def sweep_joints(parts: List[Tuple[str, object]], joints, budget_s: float = 40.0
         per_joint = budget_s / max(1, len(joints))
         fine_partial = False
         n_coarse = len(amounts)
-        for i_u, u in enumerate(amounts + fine_s):
+        sides = {}                                     # (both directions swept: a hit on one no longer hid the other's,
+        for i_u, u in enumerate(amounts + fine_s):     #  a round each to find, Dec 8)
             if i_u >= n_coarse and time.process_time() - t_joint > per_joint:
                 fine_partial = True                    # the coarse pass is complete; the fine samples ran out of time
                 break
+            if (u > 0) in sides:
+                continue
             hit = collide(u)
             if hit:
                 # bisect back toward the rest pose for the largest clear value on this side
@@ -685,12 +688,17 @@ def sweep_joints(parts: List[Tuple[str, object]], joints, budget_s: float = 40.0
                         else:
                             good = mid
                     hit["clear_to"] = round(good, 1)
-                break
+                sides[u > 0] = hit
+                continue
             clear.append(u)
             if time.process_time() - t0 > budget_s:
                 break
+        found = list(sides.values())
+        hit = found[0] if found else None
         entry = {"joint": names[0], "type": kind, "range": [a0, a1], "ok": hit is None, "moving": sorted(set(groups[0][0])),
-                 "samples": len(clear) + (1 if hit else 0)}
+                 "samples": len(clear) + len(found)}
+        if len(found) > 1:
+            entry["also"] = found[1]                   # (the other direction's first hit)
         if hit is None and use_mesh and focus is None and time.process_time() - t0 < budget_s:
             mc = _min_clearance(groups, static, mf, amounts, deadline=min(t0 + budget_s, time.process_time() + CLEARANCE_BUDGET_S))
             if mc:

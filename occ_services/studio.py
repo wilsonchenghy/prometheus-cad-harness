@@ -541,7 +541,10 @@ def check_feedback(res: Dict[str, Any], looks: bool = False) -> List[str]:
                      f"really stops there, otherwise") if j.get("clear_to") is not None else ""
             problems.append(f"Motion collision: {verb} {j['joint']!r} through {j['range'][0]:g}..{j['range'][1]:g} {unit}, "
                             f"{j['part']!r} hits {j['with']!r} at {j['angle']:g} {unit} ({j['volume']:g} mm3 overlap).{clear} "
-                            f"Add clearance/chamfers or move the part so the mechanism can move.")
+                            + (lambda o: f"The other way: {o['part']!r} hits {o['with']!r} at {o['angle']:g} {unit}"
+                               + (f" (clear to {o['clear_to']:g} {unit})" if o.get("clear_to") is not None else "")
+                               + ". " if o else "")(j.get("also"))
+                            + f"Add clearance/chamfers or move the part so the mechanism can move.")
         elif (j.get("min_clearance") or {}).get("mm", 9.0) < MIN_PASS_MM:
             c = j["min_clearance"]
             unit = "mm" if j.get("type") == "slide" else "deg"
