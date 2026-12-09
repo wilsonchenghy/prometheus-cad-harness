@@ -1759,7 +1759,9 @@ class Design(Library):
             mv = {"occurrence": f"{name}:1", "axis": [float(c) for c in axis], "angle": _v(angle)}
             if origin is not None:
                 mv["origin"] = [_v(c) for c in origin]
-            self.run("occurrence.move", **mv)
+            self.run("occurrence.ground", occurrence=f"{name}:1", grounded=False)   # (inserted grounded: SolidCraft
+            self.run("occurrence.move", **mv)                                       #  will not turn it so, Dec 9)
+            self.run("occurrence.ground", occurrence=f"{name}:1", grounded=True)
         if self.j is not None:
             self.j.link(name, path)
         return name
