@@ -3163,6 +3163,9 @@ def link_beam(d: "Design", name: Optional[str], p0, p1, size0, size1=None, waist
     return d.loft(name, secs)
 
 
+_ASSEMBLED: set = set()                              # assemblies built in this process (assembly)
+
+
 def assembly(out_path, build_part, names: Sequence[str], params: Optional[dict] = None, connect: bool = False,
              log: bool = False) -> list:
     """The default shape of a SolidCraft build (the fast one): the design as linked parts. ``build_part((name, target,
@@ -3178,7 +3181,13 @@ def assembly(out_path, build_part, names: Sequence[str], params: Optional[dict] 
     side = scraft.sidecar(out_path) / "linked"
     side.mkdir(parents=True, exist_ok=True)
     notes = []
-    for got in in_processes(build_part, [(nm, str(side / f"{nm}.sc"), log) for nm in names]):
+    jobs = [(nm, str(side / f"{nm}.sc"), log) for nm in names]
+    if str(out_path) in _ASSEMBLED and os.environ.get("SC_ASSEMBLY_WARM", "1") == "1":
+        got_all = [build_part(j) for j in jobs]      # (a process that built it before - the warm worker, --watch, the
+    else:                                            #  viewer - keeps each part's server connected: an unchanged part
+        got_all = in_processes(build_part, jobs)     #  0.04 s here against ~1.2 s in a fresh process; Dec 9)
+    _ASSEMBLED.add(str(out_path))
+    for got in got_all:
         notes += [n for n in (got or []) if n not in notes]
     d = Design(target=out_path, connect=connect, log=log)
     for k, v in (params or {}).items():             # (a value, or (value, unit): NOTCH 0 unitless is (0, ""))
