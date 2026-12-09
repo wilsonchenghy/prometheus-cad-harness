@@ -763,7 +763,8 @@ def paint(design, colors: Optional[dict] = None, bought=(), session=None, extra=
                 if name not in have and os.path.exists(path):
                     try:
                         got = s.batch([{"command": "file.insert_step", "params": {
-                            "path": str(Path(path).resolve()), "flatten": True, "name": name}}], verbose=True)
+                            "path": str(Path(path).resolve()), "flatten": True, "name": name, "link": False}}],
+                                    verbose=True)                  # (embedded: no "Linked files" prompt)
                     except SolidCraftError as e:          # (its STEP reader refuses some swept cables: the rest
                         print(f"{name}: not imported: {str(e)[:300]}", file=sys.stderr)   #  still go in)
                         continue

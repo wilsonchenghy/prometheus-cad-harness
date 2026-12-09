@@ -78,17 +78,24 @@ The method the agent follows, round by round. Read by `.claude/skills/prometheus
    humanoid lower arm.
 3. **2D first:** layout sheets (`python -m cad_bench.layout_sheets`) and `pcad.rounded_profile` in the plane of
    motion, then extrude.
-4. **Iterate:** `python -m cad_bench.agent_build prog.py out/ --log=out/rounds.json 2>/dev/null | head -60`. The
+4. **Budgets (time is the user's scarcest resource).** A round should take: a look round (`--look`: geometry and
+   render, no checks) 15-50 s; a quick round 20-40 s; a full round 70-150 s on a ~15-part robot. A small change
+   (a colour, a fillet, one part moved) is done in 2-3 rounds; a big one (a new part, a re-layout) in 5-10. While
+   the user is still judging a look, run look rounds only and queue the checks until they approve it: checks on a
+   shape that gets thrown away are wasted. Over budget (a round twice its time, or a change past its round count):
+   stop and find out why before the next round (a part rebuilt that the edit did not touch, a check run too early,
+   fixes found one at a time that one full round would have listed together), and say so to the user.
+5. **Iterate:** `python -m cad_bench.agent_build prog.py out/ --log=out/rounds.json 2>/dev/null | head -60`. The
    verdict prints first. This is the quick tier; fix to zero feedback, then run once with `--full` (exit code 3 =
    quick clean, full not run yet). Before each round, say in one line what you changed and why, in the viewer:
    `python -m cad_bench.studio_view say out/ "tips hooked inward to meet the photo" --parts finger_left,finger_right`
    (the person watching sees it while the round builds and can stop you early).
-5. **Every round, look at every view.** The build prints `review_views`: `render.png`, `views_color.png` (six angles,
+6. **Every round, look at every view.** The build prints `review_views`: `render.png`, `views_color.png` (six angles,
    a colour per part), `closeups.png` (each bought part's interface from above and below), `views.png` and
    `exploded.png`. Check them all for overlaps, plates stacked a hairline
    apart, ears poking past an outline, odd junctions and mismatched styles. A single iso render hides these; the
    owner caught several that way. Show the owner more than one angle too.
-6. **Zero feedback is not done.**
+7. **Zero feedback is not done.**
    - Review `render.png` against the brief as a critic: load path, retention, assembly, the job of every feature.
    - First a **does-it-still-make-sense pass**, against why the thing exists: a gearbox that bolts to a NEMA 17 stays
      inside the motor's 42 mm square (one twice the motor's width has lost its purpose: a NEMA 17 gearbox came out an
@@ -140,7 +147,7 @@ The method the agent follows, round by round. Read by `.claude/skills/prometheus
 6b. **Say what is weakest.** Before you stop, declare `IMPROVE`: the design's weakest points against a better
    version of this kind of thing, most important first (a basic gripper, a stand-in part, a thin margin). The viewer
    shows them as "What next" with a button that asks for the change; the person picks what to take further.
-7. **Recreating a real product:**
+8. **Recreating a real product:**
    - get the official data first (MJCF/URDF, BOM, datasheets, e.g. Pollen's `microduck_rl`);
    - gather several photos from different angles (the maker's site and gallery, press photos), crop and zoom each
      part, and write down every visible feature before modelling: each part's silhouette, two-tone splits, surface
@@ -152,9 +159,17 @@ The method the agent follows, round by round. Read by `.claude/skills/prometheus
    - take joint heights and offsets from the official model's forward kinematics, not from the photos (the Microduck's
      hip pitch sat 24 mm low until it was read from its MJCF), and the layout that achieves them from the photos
      (which servo sits beside which);
-   - every feature has a job (first principles): a detail copied from a photo whose function you cannot name is
-     left out, not modelled as decoration;
-   - a styled shell (a head, a body): a loft through rounded sections (`scdesign.loft` / build123d), sections at
+   - **first principles before looks: copy the reference's structure, then its shape.** For each part in the
+     photos write what it carries and what carries it (the Microduck's orange band is the head's chassis: the head
+     servo and the mouth bolt to it, the white shell is a lid on it). Build that load path first; a colour split or
+     a seam on the real product almost always marks a part boundary with a job, so it follows the structure, never
+     the other way. Before every look round, write one line per new feature naming its job in THIS layout (what it
+     holds, covers, opens or stiffens); a feature with no job there is left out, however good it looks in the photo
+     (Dec 8: a rear cap and a band swept up the head's back were copied for looks; in our layout nothing was carried
+     there);
+   - a styled shell (a head, a body): `scdesign.silhouette_loft` draws it as a designer does, from its plan, side
+     profile and section roundness (a fixed section along a tube cannot make a top that falls away and sides that
+     swell); otherwise a loft through rounded sections (`scdesign.loft` / build123d), sections at
      least ~10 % of the shell's length apart (closer, a change of size folds the loft inside out) and one at mid
      length (else it bulges), hollowed by the same loft inset and run out through the open face; intersected
      extrusions only ever make a box with rounded edges;
@@ -163,7 +178,7 @@ The method the agent follows, round by round. Read by `.claude/skills/prometheus
    Don't design from memory.
    - Build it fast from round 1: a SolidCraft design of more than a few parts is `scdesign.assembly` linked parts
      (see the SolidCraft instruction): rounds stay under a minute; one big design replays hundreds of features per edit.
-8. **Make it buildable.** Declare `BOM` (what to buy, by part-name glob) and run `python -m cad_bench.fab_pack
+9. **Make it buildable.** Declare `BOM` (what to buy, by part-name glob) and run `python -m cad_bench.fab_pack
    prog.py out/`: STL per printed part with its quantity, DXF per sheet part with its thickness, the assembly STEP,
    one BOM. It also catches what a render hides (a mirrored part that came out inside-out).
 

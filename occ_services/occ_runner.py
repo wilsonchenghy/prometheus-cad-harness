@@ -262,8 +262,17 @@ def _stance_torques(stance, joints, mass, g: float = 9.81, footprints=None) -> d
         if not feet:
             continue
         xy = np.array([rows[f]["cg"][:2] for f in feet], float)
+        # the split balances the CG's part along the feet's spread (two feet side by side: the lateral part); the
+        # rest is carried by each foot's centre of pressure moving within its sole by the same offset. Point forces
+        # at the feet's CGs alone could not balance a CG forward of both feet, and least squares then pushed a false
+        # side load onto the hip rolls (Dec 8, the Microduck: longer feet "raised" its hip roll torque 0.28 -> 0.32)
+        m_ = xy.mean(axis=0)
+        _, S_, Vt_ = np.linalg.svd(xy - m_)
+        B_ = Vt_[: int((S_ > 1e-6).sum())]
+        cgp = m_ + (B_.T @ (B_ @ (CG[:2] - m_)) if len(B_) else 0.0)
+        cop = np.append(CG[:2] - cgp, 0.0)                 # every foot's centre of pressure offset, mm
         A = np.vstack([np.ones(len(feet)), xy[:, 0], xy[:, 1]])
-        F = np.linalg.lstsq(A, W * np.array([1.0, CG[0], CG[1]]), rcond=None)[0]   # N up at each foot
+        F = np.linalg.lstsq(A, W * np.array([1.0, cgp[0], cgp[1]]), rcond=None)[0]   # N up at each foot
         res = {}
         for j in joints or []:
             if j.get("type", "revolute") != "revolute" or not j.get("axis"):
@@ -283,7 +292,7 @@ def _stance_torques(stance, joints, mass, g: float = 9.81, footprints=None) -> d
             if any(on) and not all(on):
                 for f, fi, o in zip(feet, F, on):
                     if o:
-                        r = (np.asarray(rows[f]["cg"], float) - p) / 1000.0
+                        r = (np.asarray(rows[f]["cg"], float) + cop - p) / 1000.0
                         tau += float(np.dot(np.cross(r, np.array([0.0, 0.0, fi])), d))
             t = round(abs(tau) * fac, 4)
             res[jn] = t
@@ -2070,10 +2079,18 @@ def run_job(job: dict) -> dict:
             except Exception:
                 whole = parts[0][1]
 
+        files = job.get("model_files", True)  # (a quick round: no whole-model STEP / GLB / STL - downloads no check
+        if not files:                         #  reads, 14 s of a Microduck round; the full tier writes them. An older
+            for f_ in ("model.step", "model.glb", "model.stl"):   # round's are removed: never a stale download)
+                try:
+                    os.remove(os.path.join(out_dir, f_))
+                except OSError:
+                    pass
         if whole is not None:
-            if _export_step(whole, os.path.join(out_dir, "model.step")):
+            if files and _export_step(whole, os.path.join(out_dir, "model.step")):
                 result["model_step"] = "model.step"
-            if not job.get("skip_model_glb") and _export_glb(whole, os.path.join(out_dir, "model.glb"), deflection):
+            if files and not job.get("skip_model_glb") and _export_glb(whole, os.path.join(out_dir, "model.glb"),
+                                                                       deflection):
                 result["model_glb"] = "model.glb"     # (the viewer's checks skip it: it shows each part's own GLB,
                 #                                         and the whole model's was 10 of the robot dog's last 37 s)
             if from_parts:        # the model is its parts together: their stats already describe it (no second analysis)
@@ -2094,7 +2111,8 @@ def run_job(job: dict) -> dict:
                     result["model_solid_count"] = sum(len(sh.solids()) for _, sh in parts)
                 except Exception as e:
                     _check_error("solids", e)
-            if job.get("export_stl", True) and _export_stl(whole, os.path.join(out_dir, "model.stl"), deflection):
+            if files and job.get("export_stl", True) and _export_stl(whole, os.path.join(out_dir, "model.stl"),
+                                                                     deflection):
                 result["model_stl"] = "model.stl"
             spec = ns.get("SPEC")
             if isinstance(spec, dict):
@@ -2123,7 +2141,7 @@ def run_job(job: dict) -> dict:
                 {"check": check, "error": f"{type(e).__name__}: {e}"[:200]}))
             return errs
         key = [whole, [(n, s_) for n, s_ in _parts_all], exported_parts, part_corners, ns.get("SPEC"),
-               job.get("export_stl", True), deflection]                     # (replayed when all of it is the same)
+               job.get("export_stl", True), deflection, job.get("model_files", True)]   # (replayed when all of it is the same)
         check_graph.run_stored(job, "model_export", key, out_dir, result, run)
         return errs
 

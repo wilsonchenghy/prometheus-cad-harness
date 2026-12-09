@@ -211,7 +211,7 @@ def apply_params(code: str, values: Dict[str, float]) -> str:
 # ---------------------------------------------------------------------------
 
 QUICK_JOB = {"feature_audit": False, "screw_access": False, "assembly_seq": False, "structure": False, "looks": False, "joint_budget_s": 15,
-             "balance_full": False, "defer_routes": True, "form": False}   # (cable routes, stacked faces and
+             "balance_full": False, "defer_routes": True, "form": False, "model_files": False}   # (cable routes, stacked faces and
 #   pass-throughs: on the full round, once the parts settle - a draft round stays under ~20 s)
 
 

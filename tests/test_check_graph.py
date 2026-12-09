@@ -268,3 +268,19 @@ def test_the_program_gets_its_file_in_every_run(tmp_path):
     assert all(v == float(len(str(tmp_path))) for _, v in rows[0]["values"]), rows[0]["values"]
     r2 = occ_runner.run_job(_job(tmp_path, code))
     assert not r2.get("ok") and "__file__" in (r2.get("traceback") or r2.get("error") or "")
+
+
+def test_a_forked_check_cannot_swallow_the_manifold_guard():
+    """macOS: a forked check that reaches manifold3d is sent back to the runner, never answered wrongly by its own
+    ``except Exception``"""
+    import check_graph as G
+    m = G._NoManifold("manifold3d")
+    caught = None
+    try:
+        try:
+            m.Manifold
+        except Exception:                        # (what a check's own guard would do)
+            caught = "swallowed"
+    except G._ManifoldHere:
+        caught = "sent back"
+    assert caught == "sent back"

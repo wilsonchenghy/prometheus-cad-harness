@@ -712,7 +712,9 @@ class Design(Library):
         """A STEP file's solids as bodies (a bought part: a screw, a motor). Returns the new body names; a single
         solid is renamed ``name``."""
         before = set(self.bodies())
-        self.run("file.insert_step", path=str(Path(path).resolve()), flatten=True, name=name)
+        self.run("file.insert_step", path=str(Path(path).resolve()), flatten=True, name=name, link=False)
+        #   (link=False: an embedded copy - a link to a STEP in another folder made SolidCraft ask "Linked files in
+        #   other folders" on opening, and showed each import red until loaded, Dec 8)
         new = [b for b in self.bodies() if b not in before]
         if name and len(new) == 1:
             self.rename(new[0], name)
@@ -1356,6 +1358,10 @@ class Design(Library):
             key = _edge_break_key(solid0, rows0, size, chamfer, (max_len, "rel"), off)   # body moved by a layout
         except Exception:                              # noqa: BLE001      edit gets the same rounds, moved)
             key, off = None, (0.0, 0.0, 0.0)
+        near_key = None
+        if key and os.environ.get("SC_EB_NEAR", "1") != "0":
+            near_key = "near:" + hashlib.sha256(json.dumps(
+                [str(self.target), body, size, chamfer, max_len]).encode()).hexdigest()[:24]
         memo = _EB_MEMO.get(key) if key else None
         if memo:
             n0 = len(self.steps)
@@ -1366,12 +1372,58 @@ class Design(Library):
                 note = dict(memo["note"])
                 if note.get("left_sharp"):
                     self.notes.append(note)
+                if near_key and _EB_MEMO.get(near_key) != memo:   # (the last shape this body had: what the near memo maps from)
+                    _EB_MEMO.put(near_key, memo)
                 return note
             except (scraft.SolidCraftError, KeyError, TypeError, ValueError):
                 if len(self.steps) > n0:               # (rounds already made stay; the search finds the rest)
                     pass
         calls: list = []
         f0, c0 = self.fillet, self.chamfer
+        # the near memo: the same body of the same design rounded last time on a slightly different shape (a
+        # dimension edited): its rounds replayed with each remembered edge moved to the nearest edge of this shape;
+        # the search below then finds only what is still sharp (a bill's tip moved 1 mm searched 25 SolidCraft
+        # fillets, 24 s; Dec 8)
+        if near_key:
+            near = _EB_MEMO.get(near_key)
+            if near:
+                for kind, picks, r, *kw in near["calls"]:
+                    moved = []
+                    for p in picks:
+                        q = tuple(c + o for c, o in zip(p, off))
+                        best = min(rows0, key=lambda rw: rw["edge"].distance_to(q), default=None) if rows0 else None
+                        if best is None or best["edge"].distance_to(q) > 2.0:
+                            break
+                        m = best["edge"].position_at(0.5)
+                        moved.append((m.X, m.Y, m.Z))
+                    if len(moved) != len(picks):
+                        continue
+                    try:
+                        getattr(self, kind)(body, moved, r, **(kw[0] if kw else {}))
+                    except scraft.SolidCraftError:
+                        continue                        # (that group did not take here: the search tries it)
+                    calls.append((kind, [[float(c) - o for c, o in zip(p, off)] for p in moved], r,
+                                  kw[0] if kw else {}))
+                prev = near.get("note") or {}
+                if calls and prev:                      # (as many left sharp as last time: those are the edges the
+                    try:                                #  search could not round then - not searched again)
+                        sharp = 0
+                        for rw in (outer_edges(self.body_shape(body)) or []):
+                            if not rw["sharp"] or (max_len > 0 and rw["length"] > max_len):
+                                continue
+                            e = rw["edge"]
+                            p0, p1, pm = e.position_at(0), e.position_at(1), e.position_at(0.5)
+                            row = {"edge": e, "length": rw["length"], "mid": (pm.X, pm.Y, pm.Z),
+                                   "start": (p0.X, p0.Y, p0.Z), "end": (p1.X, p1.Y, p1.Z)}
+                            sharp += keep is None or not keep(row)
+                        if sharp <= int(prev.get("left_sharp", 0)):
+                            note = dict(prev, edges=len(rows0), applied=len(rows0) - sharp, left_sharp=sharp)
+                            if sharp:
+                                self.notes.append(note)
+                            _EB_MEMO.put(key, {"calls": calls, "note": note})
+                            return note
+                    except Exception:                   # noqa: BLE001  (count failed: search as before)
+                        pass
 
         def rec(kind, fn):
             def call(b, edges, r, *a, **k):
@@ -1386,6 +1438,8 @@ class Design(Library):
             note = self._edge_break_search(body, size, keep, chamfer, max_len, budget_s)
         finally:
             del self.fillet, self.chamfer               # (the instance attributes go: the class methods again)
+        if near_key:
+            _EB_MEMO.put(near_key, {"calls": calls, "note": note})
         if key:                                        # (a search its time budget cut short is remembered too: the
             _EB_MEMO.put(key, {"calls": calls, "note": note})   # same body then gets the same rounds on every rebuild,
         #                                                   in seconds, however busy the machine is the next time)
@@ -1473,11 +1527,10 @@ class Design(Library):
         # each refusal costs SolidCraft 5-20 s, 96 % of a leg's rounding time (Dec 7); the groups OCCT takes are
         # found by halving below and asked of SolidCraft one by one
         def occt_all(es, rr):
-            try:
+            def probe():
                 o = (solid.chamfer if chamfer else solid.fillet)(rr, [e["edge"] for e in es])
                 return o is not None and o.is_valid
-            except Exception:
-                return False
+            return _survives(probe)
         whole_ok = os.environ.get("SC_EB_OCCT_FIRST", "1") == "0" or occt_all(rows, size)
         if whole_ok and attempt(rows, size):
             return {"edges": len(rows), "applied": len(rows), "size": size}
@@ -1544,11 +1597,10 @@ class Design(Library):
                 rest = candidates(solid)
 
                 def occt_ok(es, rr, sol=solid):
-                    try:
+                    def probe():
                         o = (sol.chamfer if chamfer else sol.fillet)(rr, [e["edge"] for e in es])
                         return o is not None and o.is_valid
-                    except Exception:
-                        return False
+                    return _survives(probe)
 
                 for grp in (_loops(rest) + [rest] if len(rest) > 1 else []):
                     if time.time() - t0 >= budget_s:
@@ -1564,11 +1616,10 @@ class Design(Library):
                 for e in candidates(solid):
                     if any(fr == r and math.dist(e["mid"], fm) < 0.5 for fr, fm in refused):
                         continue
-                    try:
+                    def probe(e=e, solid=solid):
                         o = (solid.chamfer if chamfer else solid.fillet)(r, [e["edge"]])
-                        occt = o is not None and o.is_valid
-                    except Exception:
-                        occt = False
+                        return o is not None and o.is_valid
+                    occt = _survives(probe)
                     if occt and (attempt([e], r) or (not chamfer and attempt([e], r, chain=False))):
                         applied += 1
                         progress = True
@@ -1585,11 +1636,10 @@ class Design(Library):
                     if any(math.dist(e["mid"], fm) < 0.5 for fm in refused_c):
                         continue
                     if os.environ.get("SC_EB_OCCT_FIRST", "1") != "0":
-                        try:                       # (OCCT first, as above)
+                        def probe(e=e, sol_c=sol_c):          # (OCCT first, as above)
                             oc = sol_c.chamfer(size * 0.5, [e["edge"]])
-                            oc_ok = oc is not None and oc.is_valid
-                        except Exception:
-                            oc_ok = False
+                            return oc is not None and oc.is_valid
+                        oc_ok = _survives(probe)
                         if not oc_ok:
                             refused_c.append(e["mid"])
                             continue
@@ -2950,6 +3000,65 @@ def _eb_search_job(job):
             return {"calls": calls, "note": note}
     except Exception:                               # noqa: BLE001  (the caller searches it itself)
         return None
+
+def _survives(probe) -> bool:
+    """``probe()`` run in a forked child: True only if it returns truthy. OCCT's fillet segfaults on some shapes
+    (Dec 8: the Microduck's hollowed beak band), which took the whole build down with it; a crash here is a no."""
+    if not hasattr(os, "fork"):
+        try:
+            return bool(probe())
+        except Exception:
+            return False
+    pid = os.fork()
+    if pid == 0:
+        try:
+            ok = bool(probe())
+        except BaseException:
+            ok = False
+        os._exit(0 if ok else 1)
+    _, st = os.waitpid(pid, 0)
+    return os.WIFEXITED(st) and os.WEXITSTATUS(st) == 0
+
+
+def superellipse_section(a: float, zb: float, h: float, n_top: float = 2.5, n_bottom: float = 3.5,
+                         k: int = 32, y0: float = 0.0, split: float = 0.4) -> list:
+    """a closed shell section in (y, z): half width ``a``, from ``zb`` up ``h``; its lower ``split`` of the height a
+    superellipse of exponent ``n_bottom`` (flatter, higher n), the rest of ``n_top`` (rounder, lower n; 2 is an
+    ellipse). Exponents under ~2.5 / 3.5 keep corners a 2 mm wall can be offset from."""
+    import math
+    zc, lo, hi = zb + split * h, split * h, (1 - split) * h
+    pts = []
+    for i in range(k):
+        th = 2 * math.pi * i / k
+        c, s_ = math.cos(th), math.sin(th)
+        e = n_top if s_ >= 0 else n_bottom
+        pts.append((round(y0 + a * math.copysign(abs(c) ** (2 / e), c), 4),
+                    round(zc + (hi if s_ >= 0 else lo) * math.copysign(abs(s_) ** (2 / e), s_), 4)))
+    return pts
+
+
+def silhouette_loft(d: "Design", name: Optional[str], x0: float, x1: float, half_width, bottom, top,
+                    n_top=2.5, n_bottom=3.5, stations: int = 8, inset: float = 0.0, extend: float = 0.0) -> str:
+    """A styled shell drawn as a designer draws one: its plan (``half_width(u)``), its side profile (``bottom(u)``,
+    ``top(u)``) and its sections' roundness (``n_top`` / ``n_bottom``: numbers or functions of u), each a function
+    of u, 0 at x0 to 1 at x1; lofted along x through ``stations`` sections spaced so neighbours never differ enough to
+    fold the loft inside out. ``inset`` > 0: the same shell shrunk by that wall all round (its inside, for hollowing:
+    ``d.cut(shell, silhouette_loft(..., inset=2))``); ``extend``: the last section repeated that far past x1 (an
+    opening cut through it). A fixed section stretched along a tube cannot draw a head whose top falls away and sides
+    bulge (Dec 8: the Microduck's)."""
+    f = lambda v, u: v(u) if callable(v) else v
+    secs = []
+    for i in range(stations):
+        u = i / (stations - 1)
+        x = x0 + (x1 - x0) * u + (inset if i == 0 else 0.0)
+        a, zb, zt = f(half_width, u) - inset, f(bottom, u) + inset, f(top, u) - inset
+        secs.append(({"origin": [float(x), 0.0, 0.0], "x_dir": [0.0, 1.0, 0.0], "y_dir": [0.0, 0.0, 1.0]},
+                     ("spline", superellipse_section(a, zb, zt - zb, f(n_top, u), f(n_bottom, u)))))
+    if extend > 0:
+        secs.append(({"origin": [float(x1 + extend + inset), 0.0, 0.0], "x_dir": [0.0, 1.0, 0.0],
+                      "y_dir": [0.0, 0.0, 1.0]}, secs[-1][1]))
+    return d.loft(name, secs)
+
 
 def assembly(out_path, build_part, names: Sequence[str], params: Optional[dict] = None, connect: bool = False,
              log: bool = False) -> list:

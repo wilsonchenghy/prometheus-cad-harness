@@ -2546,8 +2546,8 @@ def auto_route(start, end, obstacles, od: float = 3.0, start_dir=None, end_dir=N
             if pts is None:
                 try:                                 # (each part's cells once a run: a robot's 16 routes share them)
                     v, f = sh.tessellate(0.3, 0.5)
-                    m = trimesh.Trimesh(np.array([(p.X, p.Y, p.Z) for p in v]), np.array(f), process=False)
-                    pts = m.voxelized(pitch).points  # (its skin: a cable reaches no inside without crossing it,
+                    pts = _surface_cells(np.array([(p.X, p.Y, p.Z) for p in v]), np.array(f), pitch)   # (its
+                    #   skin: a cable reaches no inside without crossing it,
                     #                                   and fill() flooded a hollow part's open side - a slot closed)
                 except Exception:
                     continue
@@ -2558,10 +2558,9 @@ def auto_route(start, end, obstacles, od: float = 3.0, start_dir=None, end_dir=N
         occ[tuple(idx[ok].T)] = True
     r = int(math.ceil((od / 2 + clearance) / pitch))
     if r > 0:
-        ball = np.zeros((2 * r + 1,) * 3, bool)
-        g = np.indices(ball.shape) - r
-        ball[(g ** 2).sum(0) <= r * r] = True
-        occ = ndimage.binary_dilation(occ, ball)
+        # (every cell within r cells of a part's: the same ball as a binary dilation, in one linear pass - the
+        #   dilation took 9 s of a 0.5 mm grid round the Microduck's head, Dec 8)
+        occ = ndimage.distance_transform_edt(~occ) <= r if occ.any() else occ
     cell = lambda p: tuple(np.clip(np.round((np.asarray(p) - lo) / pitch).astype(int), 0, n - 1))
     s0, s1 = cell(pa), cell(pb)
     for e, pe in ((a, pa), (b, pb)):                 # the ends sit at the parts they plug into: the plug's own way
@@ -2635,6 +2634,27 @@ def auto_route(start, end, obstacles, od: float = 3.0, start_dir=None, end_dir=N
     if rkey:
         _route_memo_put(rkey, out)
     return out
+
+
+def _surface_cells(V, F, pitch):
+    """the centres of the grid cells (multiples of ``pitch``) a triangle mesh's surface passes through, as
+    trimesh's ``voxelized(pitch).points``: each triangle sampled on a barycentric grid at half a cell (trimesh
+    subdivided and merged the mesh, 27 s of a Microduck round, Dec 8)"""
+    import numpy as np
+    T = np.asarray(V, float)[np.asarray(F, int)]
+    if not len(T):
+        return np.zeros((0, 3))
+    L = np.linalg.norm(T - np.roll(T, 1, axis=1), axis=2).max(axis=1)
+    K = np.maximum(np.ceil(L / (0.5 * pitch)).astype(int), 1)
+    cells = []
+    for k in np.unique(K):
+        t = T[K == k]
+        i, j = np.meshgrid(np.arange(k + 1), np.arange(k + 1), indexing="ij")
+        keep = (i + j) <= k
+        u, w = (i[keep] / k)[None, :, None], (j[keep] / k)[None, :, None]
+        P = t[:, None, 0] + u * (t[:, None, 1] - t[:, None, 0]) + w * (t[:, None, 2] - t[:, None, 0])
+        cells.append(np.round(P.reshape(-1, 3) / pitch).astype(np.int64))
+    return np.unique(np.concatenate(cells), axis=0) * pitch
 
 
 def _route_vox_disk(sh, pitch, pts=None):

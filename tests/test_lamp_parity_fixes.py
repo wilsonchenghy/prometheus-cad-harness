@@ -132,6 +132,37 @@ def test_edge_break_memo_replays_in_one_call(tmp_path, monkeypatch):
     assert again["applied"] == first["applied"] and calls <= 2
 
 
+@needs_sc
+def test_edge_break_near_memo_rounds_an_edited_body_without_a_search(tmp_path, monkeypatch):
+    """a dimension edited (the plate 1 mm longer): the last rounds are replayed on the nearest edges, no search"""
+    import scdesign
+    monkeypatch.setattr(scdesign, "_EB_MEMO", scdesign._DiskMemo(str(tmp_path / "eb.jsonl")))
+    scdesign._EB_MEMO.path = tmp_path / "eb.jsonl"
+    from scdesign import Design
+    tries = [0]
+    real = Design.fillet
+
+    def counted(self, *a, **k):                    # (every SolidCraft fillet asked, refused ones too)
+        tries[0] += 1
+        return real(self, *a, **k)
+    monkeypatch.setattr(Design, "fillet", counted)
+
+    def build(w):
+        tries[0] = 0
+        with Design() as d:
+            p = d.profile("plate", [(0, 0), (w, 0), (w, 40), (0, 40)], 5.0, 8.0)
+            d.fuse(p, d.cylinder(None, 6.0, 10.0, (30.0, 20.0, 8.0)),
+                   d.box(None, (1.5, 8.0, 10.0), (5.0, 30.0, 13.0)))   # (a fin too thin for both its top rounds:
+            n0 = len(d.steps)                                       #  the search has to split it)
+            d.edge_break("plate", 1.0)
+            d.measure("plate")
+            notes = [n for n in d.notes if isinstance(n, dict) and n.get("left_sharp")]
+            return notes, tries[0]
+    first, n_first = build(60.0)
+    again, n_again = build(61.0)
+    assert [n["left_sharp"] for n in again] == [n["left_sharp"] for n in first] and n_again < n_first
+
+
 def test_exact_overlap_sees_a_placed_board_and_solder_excuses_only_its_leads():
     """Pos(...) * board(...) (a Compound with its own placement) overlapping a PCB read 0 mm3 from one OCCT Common of
     the compounds; solid by solid it is the real overlap. A pin-mounted part soldered to that board is excused up to
