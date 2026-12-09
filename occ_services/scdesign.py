@@ -1738,28 +1738,6 @@ class Design(Library):
             self.own.update(sub.own)
         return str(path)
 
-    def spur_gear(self, name: Optional[str], m: float, z: int, width: float, z0: float = 0.0,
-                  center: Sequence[float] = (0.0, 0.0), backlash: float = 0.06, phase_deg: float = 0.0,
-                  bore: float = 0.0) -> str:
-        """an external involute spur gear on the XY plane, axis Z: its outline drawn as a sketch and extruded from z0
-        (a tooth on +x turned by phase_deg; each gear of a mesh thinned by backlash / 2: give both the same)"""
-        cx, cy = float(center[0]), float(center[1])
-        pts = involute_outline(m, z, math.pi * m / 2 - backlash / 2, m * z / 2 - 1.25 * m, m * z / 2 + m, phase_deg)
-        g = self.profile(name, [(cx + x, cy + y) for x, y in pts], 0.0, width, z0=z0)
-        if bore > 0:
-            self.cut(g, self.cylinder(None, bore / 2, width + 2, (cx, cy, z0 - 1)))
-        return g
-
-    def ring_gear(self, body: str, m: float, z: int, width: float, z0: float = 0.0,
-                  center: Sequence[float] = (0.0, 0.0), backlash: float = 0.06, phase_deg: Optional[float] = None) -> str:
-        """internal teeth cut into ``body`` (its bore must be under the tips, m (z / 2 - 1): the cut runs 1 mm past
-        both faces - a cut ending on a bore's step, or tips on the bore, failed the boolean). A ring TOOTH on +x
-        by default (the spaces half a pitch off), as ``planetary`` phases the planets."""
-        cx, cy = float(center[0]), float(center[1])
-        ph = 180.0 / z if phase_deg is None else phase_deg
-        pts = involute_outline(m, z, math.pi * m / 2 + backlash / 2, m * z / 2 - m, m * z / 2 + 1.25 * m, ph)
-        return self.cut(body, self.profile(None, [(cx + x, cy + y) for x, y in pts], 0.0, width + 2.0, z0=z0 - 1.0))
-
     def place(self, path, name: str, translate: Sequence = (0.0, 0.0, 0.0), axis: Optional[Sequence] = None,
               angle: Num = 0.0, origin: Optional[Sequence] = None, parameters: Optional[dict] = None,
               keep_names: bool = False) -> str:
@@ -3068,34 +3046,14 @@ def _survives(probe) -> bool:
     return os.WIFEXITED(st) and os.WEXITSTATUS(st) == 0
 
 
-def involute_outline(m: float, z: int, s_pitch: float, r_lo: float, r_hi: float, centre_deg: float = 0.0,
-                     n: int = 7, pressure_deg: float = 20.0) -> list:
-    """an involute gear's closed (x, y) outline: z teeth of pitch thickness ``s_pitch`` between radii r_lo and r_hi,
-    a tooth centred at centre_deg + k 360 / z. Below the base circle a flank is one radial edge (collinear pieces
-    there are refused by SolidCraft as "partially coincident edges"). A ring gear's outline is its tooth SPACES: cut
-    it out of the ring (``Design.ring_gear``)."""
-    pa = math.radians(pressure_deg)
-    inv = lambda a: math.tan(a) - a
-    rp, rb = m * z / 2, m * z / 2 * math.cos(pa)
-    psi = s_pitch / (2 * rp)
-    half = lambda r: psi + inv(pa) - inv(math.acos(rb / max(r, rb)))
-    lo = max(r_lo, rb)
-    radii = ([r_lo] if r_lo < rb else []) + [lo + (r_hi - lo) * i / (n - 1) for i in range(n)]
-    pts = []
-    for k in range(z):
-        c = math.radians(centre_deg) + 2 * math.pi * k / z
-        fl = [(r, half(r)) for r in radii]
-        pts += [(r * math.cos(c - h), r * math.sin(c - h)) for r, h in fl]
-        pts += [(r * math.cos(c + h), r * math.sin(c + h)) for r, h in reversed(fl)]
-    return [(round(x, 4), round(y, 4)) for x, y in pts]
-
-
 def planetary(zs: int, zp: int, zr: int, n: int, m: float = 1.0, clearance: float = 0.5) -> dict:
     """a single-stage planetary's layout, refused before any geometry if it cannot exist: the ring must be
     zs + 2 zp, (zs + zr) / n whole (equal spacing assembles), neighbouring planets' tips >= ``clearance`` apart
     (Dec 9: four 24-tooth planets on a 12 sun need 26 mm between centres and have 25.5). Returns {a: the centre
     distance, ratio (sun in, carrier out, ring fixed), planets: [{angle, x, y, phase_deg}] (each planet's tooth
-    phase so it meshes the sun and the ring at once, the sun with a tooth on +x), ring_phase_deg}"""
+    phase so it meshes the sun and the ring at once, the sun with a tooth on +x), ring_phase_deg}.
+    Build the gears with ``Design.spur_gear`` / ``ring_gear`` (a tooth on +x), each planet turned by its phase_deg
+    about its own axis"""
     if zr != zs + 2 * zp:
         raise ValueError(f"planetary: the ring must have zs + 2 zp = {zs + 2 * zp} teeth, not {zr}")
     if (zs + zr) % n:
