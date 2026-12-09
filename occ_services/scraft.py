@@ -1304,7 +1304,8 @@ def _daemon_batch(design, params: dict, cmds: list) -> Optional[list]:
         if same:                                     # (the state says it holds this file: a build that saved it there
             try:                                     #  may have moved its document on after the save - undone to a
                 cur = s.call("inspect_design", measure=False, sketches=False)   # checkpoint: then the file again)
-                same = not cur.get("dirty") and Path(str(cur.get("path") or "")).resolve() == Path(design).resolve()
+                same = Path(str(cur.get("path") or "")).resolve() == Path(design).resolve()   # (not "dirty": a
+                #   pose's parameters, set here, make it so)
             except SolidCraftError:
                 same = False
         if not same:
@@ -1910,8 +1911,10 @@ def _daemon_main(d: str, design: str) -> None:
         args += ["--in", design]
     log = open(d_ / "server.log", "ab")
     p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
-    _daemon_state(d_.name, design=design or None, started=time.time(), cli=version(),
+    _daemon_state(d_.name, design=design or None, started=time.time(), cli=version(), params={},
                   mtime_ns=(Path(design).stat().st_mtime_ns if design and Path(design).exists() else None))
+    #   (params={}: a server starting holds the file at its own values; the last server's pose left in the state made
+    #   a later pose at those values export at the file's - the glass bottle's cap 3 mm off, Dec 8)
 
     def stop(*_):
         try:
