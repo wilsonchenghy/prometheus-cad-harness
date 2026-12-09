@@ -2079,9 +2079,10 @@ def run_job(job: dict) -> dict:
             except Exception:
                 whole = parts[0][1]
 
-        files = job.get("model_files", True)  # (a quick round: no whole-model STEP / GLB / STL - downloads no check
+        files = job.get("model_files", True)  # (a quick round: no whole-model STEP / GLB - downloads no check
         if not files:                         #  reads, 14 s of a Microduck round; the full tier writes them. An older
-            for f_ in ("model.step", "model.glb", "model.stl"):   # round's are removed: never a stale download)
+            for f_ in ("model.step",) + (("model.glb",) if any(p.get("glb") for p in exported_parts)
+                                                    else ()):     # round's are removed: never a stale download)
                 try:
                     os.remove(os.path.join(out_dir, f_))
                 except OSError:
@@ -2089,8 +2090,9 @@ def run_job(job: dict) -> dict:
         if whole is not None:
             if files and _export_step(whole, os.path.join(out_dir, "model.step")):
                 result["model_step"] = "model.step"
-            if files and not job.get("skip_model_glb") and _export_glb(whole, os.path.join(out_dir, "model.glb"),
-                                                                       deflection):
+            if ((files or not any(p.get("glb") for p in exported_parts))   # (the only preview of a design
+                    and not job.get("skip_model_glb")                         #  whose parts have no GLB of their own)
+                    and _export_glb(whole, os.path.join(out_dir, "model.glb"), deflection)):
                 result["model_glb"] = "model.glb"     # (the viewer's checks skip it: it shows each part's own GLB,
                 #                                         and the whole model's was 10 of the robot dog's last 37 s)
             if from_parts:        # the model is its parts together: their stats already describe it (no second analysis)
@@ -2111,8 +2113,8 @@ def run_job(job: dict) -> dict:
                     result["model_solid_count"] = sum(len(sh.solids()) for _, sh in parts)
                 except Exception as e:
                     _check_error("solids", e)
-            if files and job.get("export_stl", True) and _export_stl(whole, os.path.join(out_dir, "model.stl"),
-                                                                     deflection):
+            if job.get("export_stl", True) and _export_stl(whole, os.path.join(out_dir, "model.stl"),
+                                                           deflection):   # (always: the renders are drawn from it)
                 result["model_stl"] = "model.stl"
             spec = ns.get("SPEC")
             if isinstance(spec, dict):
@@ -2742,6 +2744,20 @@ def _step_form(c):
                 result["near_coaxial"] = lr["near_coaxial"]
         except Exception as e:
             _check_error('edge_breaks', e)
+        try:                                       # an inside feature breaking through a styled shell's skin
+            from form_check import skin_breaks
+            import incr_cache as _ic
+            _sb = []
+            _skip = set(str(x) for x in (ns.get("PURCHASED") or []))
+            for n, s_ in parts:
+                if n in _skip or str(n).startswith(("cable_", "wire_", "plug_", "lead_", "screw_")):
+                    continue
+                for b in _ic.memo_value("skin_breaks.v2", lambda s_=s_: skin_breaks(s_), [s_]) or []:
+                    _sb.append({"part": n, **b})
+            if _sb:
+                result["skin_breaks"] = _sb
+        except Exception as e:
+            _check_error('skin_breaks', e)
 
 
 def _step_connectors(c):

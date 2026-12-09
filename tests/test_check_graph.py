@@ -187,6 +187,7 @@ def test_a_worker_that_dies_is_reported_not_checked(tmp_path, monkeypatch):
         c.result["joints"] = []
     monkeypatch.setattr(occ_runner, "_step_joints", joints_that_crash_the_kernel)
     monkeypatch.setattr(check_graph, "HEAVY_S", 0.0)
+    monkeypatch.delitem(sys.modules, "manifold3d", raising=False)   # (with it loaded, macOS runs a crashed node here)
     code = "from build123d import *\nparts = {'a': Box(10, 10, 10), 'b': Pos(10, 0, 0) * Box(10, 10, 10)}\n"
     r = occ_runner.run_job(_job(tmp_path, code, check_graph="1", check_store="0"))
     assert r["ok"]                                              # the build survives

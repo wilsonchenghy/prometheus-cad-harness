@@ -72,6 +72,49 @@ def _pocket_floor(outer, inner, ax: int, tol: float = 0.05) -> bool:
     return False
 
 
+def skin_breaks(shape, small: float = 8.0, big: float = 400.0, turn_deg: float = 20.0) -> List[Dict]:
+    """Small faces (< ``small`` mm2) on the outer skin of a styled part (one with a freeform face > ``big`` mm2) that
+    meet that freeform face across a sharp edge (>= ``turn_deg``): an inside feature (a standoff, a boss, a screw's
+    hole) breaking through the shell as a crescent or a sliver. A fillet strip is tangent to its neighbours and is not
+    counted. [{"at", "mm2"}] per break (nearby faces grouped). Dec 8: board standoffs sized from an old formula broke
+    through the Microduck's crown, two crescents found by eye an hour later."""
+    free = [f for f in shape.faces() if f.area > big and f.geom_type not in
+            (bd.GeomType.PLANE, bd.GeomType.CYLINDER, bd.GeomType.CONE, bd.GeomType.SPHERE, bd.GeomType.TORUS)]
+    if not free:
+        return []
+    fe = {}
+    for f in free:
+        for e in f.edges():
+            fe[hash(e)] = (f, e)
+    depth = _hull_depth(shape)
+    hits = []
+    for f in shape.faces():
+        if f.area >= small:
+            continue
+        c = f.bounding_box().center()                    # (where it is, the same from either kernel: a face's centre
+        for e in f.edges():                              #  of mass moved 2 mm with its parametrisation)
+            got = fe.get(hash(e))
+            if got is None or not got[1].wrapped.IsSame(e.wrapped):
+                continue
+            p = e.position_at(0.5)
+            try:                                         # (on the outer skin: judged by the freeform face's own
+                nf = got[0].normal_at(p)                 #  outward normal - the inner skin reads as inside)
+                if depth(p, nf) <= 1.0 and f.normal_at(p).get_angle(nf) >= turn_deg:
+                    hits.append((c, f.area))
+                    break
+            except Exception:
+                continue
+    out: List[Dict] = []
+    for c, a in hits:                                    # (a crescent is a few faces: one break each)
+        for o in out:
+            if (c - bd.Vector(*o["at"])).length < 4.0:
+                o["mm2"] = round(o["mm2"] + a, 1)
+                break
+        else:
+            out.append({"at": [round(c.X, 1), round(c.Y, 1), round(c.Z, 1)], "mm2": round(a, 1)})
+    return out
+
+
 def ledges(shape, skin: float = 1.5) -> List[Dict]:
     """Near-flush steps on the outer skin: parallel same-facing planar faces 0.05-1.2 mm apart whose outlines meet or
     overlap (seen along the normal) and which both lie on the outside (within `skin` of the convex hull), i.e. two

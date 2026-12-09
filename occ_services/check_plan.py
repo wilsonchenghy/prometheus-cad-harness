@@ -101,6 +101,8 @@ REGISTRY: Tuple[Check, ...] = (
     Check("off_library", "form", ("off_library",), "SolidCraft designs use the harness's bought parts"),
     Check("stand_ins", "form", ("stand_ins",), "bought parts modelled, not bare boxes", flag="looks", full_only=True),
     # (blocks: a box hides the real tab holes, cable exit and clearances, so a design on one is not finished)
+    Check("skin_breaks", "form", ("skin_breaks",), "nothing inside breaks through a styled shell's skin",
+          flag="looks", full_only=True),
     Check("ledges", "form", ("ledges",), "no near-flush steps on the outer skin", flag="looks", full_only=True,
           default="advisory"),
     Check("seams", "form", ("seams",), "no seam lines where a union left one surface split", flag="looks",

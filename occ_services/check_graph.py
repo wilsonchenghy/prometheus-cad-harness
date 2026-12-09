@@ -107,8 +107,8 @@ NODES: Tuple[Node, ...] = (
     Node("pass_through", writes=("pass_through",), step="_step_form", ctx_set=(("form_only", "pass_through"),), occ=True,
          seconds_as="form", est_s=0.5, checks=("pass_through",)),
     Node("looks", writes=("sharp_share", "edge_breaks", "stand_ins", "ledges", "seams", "radius_families",
-                         "near_coaxial"), step="_step_form", ctx_set=(("form_only", "looks"),), seconds_as="form", est_s=2.0,
-         checks=("edge_breaks", "stand_ins", "ledges", "seams", "radius_families", "near_coaxial")),
+                         "near_coaxial", "skin_breaks"), step="_step_form", ctx_set=(("form_only", "looks"),), seconds_as="form", est_s=2.0,
+         checks=("edge_breaks", "stand_ins", "ledges", "seams", "radius_families", "near_coaxial", "skin_breaks")),
     Node("connectors", writes=("connectors",), checks=("connectors",)),
     Node("boards", writes=("boards",), est_s=0.5, checks=("boards",)),
     Node("thermal", writes=("thermal",), checks=("thermal",)),
@@ -1358,8 +1358,11 @@ class Graph:
                 os.remove(self._payload_path(name))
             except Exception:
                 msg = None
-            if (msg and msg[0] == "here") or (msg is None and sys.platform == "darwin" and os.WIFSIGNALED(status)
-                                               and os.WTERMSIG(status) == 5):    # (manifold3d in a child: here)
+            if (msg and msg[0] == "here") or (msg is None and sys.platform == "darwin" and "manifold3d" in sys.modules
+                                               and os.WIFSIGNALED(status)
+                                               and os.WTERMSIG(status) in (4, 5, 6, 10, 11)):   # (macOS: a native
+                #   library unsafe after fork - manifold3d's TBB, a kernel's pool - killed the child: run it here, as
+                #   every node ran here before forks were allowed with manifold3d loaded)
                 run = (self._run_idle(self._idle_nodes[name][1]) if name.startswith("idle:")
                        else execute(BY_NAME[name], self))
                 out.append((name, run))

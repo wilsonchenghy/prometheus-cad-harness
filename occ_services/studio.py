@@ -378,6 +378,11 @@ def _looks_feedback(res: Dict[str, Any]) -> List[str]:
         problems.append(f"Looks: {what} shows through a gap at {tuple(st['at'])} seen from the {st['view']} (about "
                         f"{st['mm2']:g} mm2): a finished product does not show its insides. Close the shell there or "
                         f"cover it (a bezel, a lip, a cap); if it is meant to show, declare HIDDEN_OK = ['{st['part']}'].")
+    for sb in res.get("skin_breaks") or []:
+        problems.append(f"Looks: something inside breaks through '{sb['part']}''s skin at {tuple(sb['at'])} (a "
+                        f"{sb['mm2']:g} mm2 crescent or sliver on the outside): an inside feature - a standoff, boss or "
+                        "screw hole - reaches the shell's outer surface. Trim it to the shell's own surface inset by "
+                        "0.5-1 mm (intersect it with the shell's loft shrunk by that much).")
     for lg in res.get("ledges") or []:
         problems.append(f"Looks: '{lg['part']}' has {lg['n']} near-flush step(s) on its outer skin ({lg['gap']:g} mm at "
                         f"{tuple(lg['at'])}): two widths that nearly match read as a mistake. Make the faces flush or a "
