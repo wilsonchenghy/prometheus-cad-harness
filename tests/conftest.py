@@ -3,6 +3,8 @@ cores limited by its memory at ~1.5 GB a worker (CAD tests hold a kernel and mes
 faster and a small one does not swap. A file's tests stay on one worker (--dist loadfile: they share fixtures and
 SolidCraft servers)."""
 import os
+os.environ.setdefault("SC_MONOLITHIC", "1")   # (test fixtures hold many parts in one design on purpose; agents' designs
+#   are refused: tests/test_monolithic.py)
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "occ_services"))

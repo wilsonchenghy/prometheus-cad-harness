@@ -1255,12 +1255,16 @@ def _session_set(e: dict, design: Path, params: dict) -> None:
     if unknown:
         raise SolidCraftError(f"{design.name}: no parameter {unknown} in the design")
     want.update({k: _expr(v) for k, v in params.items()})
+    changed = {}
     for k, v in want.items():
         if e["current"].get(k) != v:
             got = e["s"].call("set_parameter", name=k, value=v)
             if isinstance(got, dict) and got.get("errors"):
                 raise SolidCraftError(f"{design.name}: {k} = {v}: {got['errors']}")
             e["current"][k] = v
+            changed[k] = v
+    for c in _link_sets(design, changed):
+        e["s"].execute(c["command"], **c["params"])
 
 
 def _session_export(design: Path, out_dir: Path, params: dict) -> None:
@@ -1332,12 +1336,30 @@ def _daemon_batch(design, params: dict, cmds: list) -> Optional[list]:
         have.update(st.get("params") or {})
         sets = [{"command": "parameters.change", "params": {"name": k, "expression": v}}
                 for k, v in want.items() if not _same_expr(have.get(k), v)]
+        sets += _link_sets(design, {c["params"]["name"]: c["params"]["expression"] for c in sets})
         got = s.batch(sets + cmds, verbose=True, coalesce_parameters=True) if sets else s.batch(cmds, verbose=True)
         if sets:
             _daemon_state(key, params={k: v for k, v in want.items() if v != defaults.get(k)})
         res = got.get("results") if isinstance(got, dict) else got
         res = list(res or [])
         return res[len(sets):]
+
+
+def _link_sets(design, values: dict) -> list:
+    """the commands that push assembly parameters into the linked parts that declare them (scdesign.assembly's
+    links.json: SolidCraft's link overrides take values, not the assembly's expressions), one per part"""
+    f = sidecar(Path(design)) / "links.json"
+    try:
+        links = json.loads(f.read_text()) if f.exists() else {}
+    except (OSError, ValueError):
+        links = {}
+    out = []
+    for comp, names in links.items():
+        mine = {k: values[k] for k in names if k in values}
+        if mine:
+            out.append({"command": "component.set_link_parameters",
+                        "params": {"component": comp, "parameters": mine, "merge": True}})
+    return out
 
 
 def _same_expr(a, b) -> bool:
@@ -1427,6 +1449,8 @@ def values(design, user_only: bool = True, **params) -> dict:
             with Session(design=design) as s:
                 for k, v in params.items():
                     s.call("set_parameter", name=k, value=_expr(v))
+                for c in _link_sets(design, {k: _expr(v) for k, v in params.items()}):
+                    s.execute(c["command"], **c["params"])
                 got = s.execute("parameters.list")
         rows = [{k: r.get(k) for k in ("name", "value", "unit", "source", "expression", "error")}
                 for r in (got.get("parameters") or [])]

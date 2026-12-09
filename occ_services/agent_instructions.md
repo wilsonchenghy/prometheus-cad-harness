@@ -86,6 +86,11 @@ The method the agent follows, round by round. Read by `.claude/skills/prometheus
    Copying a real robot: when it publishes a URDF, run `python -m cad_bench.urdf_compare robot.urdf out/model.stl
    cmp.png --q joint2=90,...` after the first build (its meshes posed beside ours) and fix what differs before
    showing anyone: link section (full-width shells or thin rods), where each beam runs (axis-to-axis or level).
+   Linked parts are enforced: `Design.save` refuses a design of more than 4 made parts that is not an assembly
+   (`scdesign.assembly(out_path, build_part, groups, params)`: each group its own design, built in parallel, an edit
+   rebuilding only its group - a one-link edit of the YAM arm 5.5 s at the look tier, from 22-74 s). The assembly's
+   params are pushed into every part that declares the same name, so a shared size or a joint angle still flows
+   through all of them; a unitless one is `(0, "")`. `scdesign.link_beam` draws a link's waisted, rounded beam.
    Gears in SolidCraft: `d.spur_gear` / `d.ring_gear` (SolidCraft's own editable Gear feature). A planetary:
    `scdesign.planetary(zs, zp, zr, n, m)` first: it refuses a layout that cannot be built (tooth sum, equal spacing,
    neighbouring planets' tips) and gives each planet's centre and tooth phase. Declare every mesh in GEAR_PAIRS and

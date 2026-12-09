@@ -164,6 +164,7 @@ class Design(Library):
         expr = value if isinstance(value, str) else (f"{float(value)!r} mm" if unit is None else
                                                     f"{float(value)!r}{(' ' + unit) if unit else ''}")
         r = self.run("parameters.add", name=name, expression=expr, unit=unit if unit is not None else None)
+        self.__dict__.setdefault("param_names", []).append(name)
         if comment:
             self.run("parameters.comment", name=name, comment=comment)
         return r
@@ -735,6 +736,7 @@ class Design(Library):
         refuses many of those edges once the piece is part of a body (faces narrowing to a point, contact lines
         leaving a face), so the body's own ``edge_break`` left them sharp where plain Prometheus rounds them. Break the
         body's edges afterwards as usual: only the seams and the native features' edges are left for SolidCraft."""
+        self.__dict__.setdefault("bought", set()).add(name)   # (not a made part: _refuse_monolithic)
         from build123d import export_step, Compound, Solid
         if edge_break and edge_break > 0:
             try:
@@ -1688,6 +1690,22 @@ class Design(Library):
         return note
 
     # ---- reading back -------------------------------------------------------------------------------------------
+    def _refuse_monolithic(self, path):
+        """A design holding more than MONOLITHIC_MAX made parts (bought ones aside) must be an assembly of linked
+        parts (``scdesign.assembly`` / ``linked`` + ``place``): one design rebuilds every part on any edit (Dec 9: the
+        YAM arm, 13 made parts, 22-74 s a round, after the instructions had said "assembly" three times - so it is
+        refused here, not asked for). ``SC_MONOLITHIC=1`` lets a test or a one-off through."""
+        if self._placed or os.environ.get("SC_MONOLITHIC") == "1" or getattr(self, "allow_monolithic", None):
+            return
+        made = sorted({n.split("#")[0] for n in self.bodies() if not n.startswith("_")} - set(self.exact)
+                      - self.__dict__.get("bought", set()))
+        if len(made) > self.MONOLITHIC_MAX:
+            raise ValueError(
+                f"{Path(path).name}: {len(made)} made parts in one design ({', '.join(made[:8])}"
+                f"{' ...' if len(made) > 8 else ''}). Build it as linked parts: scdesign.assembly(out_path, build_part, "
+                f"names) - each part its own design, built in parallel, an edit rebuilding only its part (a round in "
+                f"seconds, not a whole rebuild). One design may hold at most {self.MONOLITHIC_MAX} made parts.")
+
     def bodies(self) -> list:
         return list(self._io({"b": 1}, lambda: [b["name"] for b in (
             self.s.call("inspect_design", measure=False, sketches=False).get("bodies") or [])]))
@@ -1766,9 +1784,15 @@ class Design(Library):
             self.j.link(name, path)
         return name
 
+    MONOLITHIC_MAX = 4                              # made parts one design may hold before it must be an assembly
+
     def save(self, path, overwrite: bool = True):
         self._flush_eb()
+        self._refuse_monolithic(path)
         Path(path).parent.mkdir(parents=True, exist_ok=True)
+        side = scraft.sidecar(path)                   # (its parameters' names: an assembly placing this part pushes
+        side.mkdir(parents=True, exist_ok=True)       #  its own parameters of the same names into it - links.json)
+        (side / "params.json").write_text(json.dumps(sorted(self.__dict__.get("param_names", []))))
         if self.j is not None:
             if not self.j._apply_patches():           # (features the script changed: edited in place; else for real)
                 self.j._go_live()
@@ -3112,6 +3136,33 @@ def silhouette_loft(d: "Design", name: Optional[str], x0: float, x1: float, half
     return d.loft(name, secs)
 
 
+def link_beam(d: "Design", name: Optional[str], p0, p1, size0, size1=None, waist: float = 0.78, n: float = 2.6,
+              up=(0.0, 0.0, 1.0), stations: int = 5) -> str:
+    """A robot link's beam as a product's, not a bar: a rounded (superellipse, ``n``) section lofted straight from p0
+    to p1, ``size`` = (width, height) at each end (height along ``up``), narrowed to ``waist`` of that in the middle -
+    the section of I2RT's YAM and OpenArm links (Dec 9: our copies were 6 mm plates and boxes beside them). Fuse it
+    with a cap coaxial with each motor housing (they turn about their own axis, so their gaps never close) and cut
+    each housing's pocket; ``edge_break`` last."""
+    import numpy as np
+    p0, p1 = np.array(p0, float), np.array(p1, float)
+    t = (p1 - p0) / np.linalg.norm(p1 - p0)
+    yv = np.array(up, float) - np.dot(up, t) * t
+    if np.linalg.norm(yv) < 1e-6:
+        raise ValueError("link_beam: 'up' must not lie along the beam")
+    yv /= np.linalg.norm(yv)
+    xv = np.cross(yv, t)
+    size1 = size1 or size0
+    secs = []
+    for i in range(stations):
+        u = i / (stations - 1)
+        k = 1.0 - (1.0 - waist) * math.sin(math.pi * u)
+        w, h = ((1 - u) * size0[0] + u * size1[0]) * k, ((1 - u) * size0[1] + u * size1[1]) * k
+        o = p0 + (p1 - p0) * u
+        secs.append(({"origin": [float(c) for c in o], "x_dir": [float(c) for c in xv], "y_dir": [float(c) for c in yv]},
+                     ("spline", superellipse_section(w / 2, -h / 2, h, n, n, split=0.5))))
+    return d.loft(name, secs)
+
+
 def assembly(out_path, build_part, names: Sequence[str], params: Optional[dict] = None, connect: bool = False,
              log: bool = False) -> list:
     """The default shape of a SolidCraft build (the fast one): the design as linked parts. ``build_part((name, target,
@@ -3130,13 +3181,21 @@ def assembly(out_path, build_part, names: Sequence[str], params: Optional[dict] 
     for got in in_processes(build_part, [(nm, str(side / f"{nm}.sc"), log) for nm in names]):
         notes += [n for n in (got or []) if n not in notes]
     d = Design(target=out_path, connect=connect, log=log)
-    for k, v in (params or {}).items():
-        d.param(k, v)
+    for k, v in (params or {}).items():             # (a value, or (value, unit): NOTCH 0 unitless is (0, ""))
+        d.param(k, *v) if isinstance(v, tuple) else d.param(k, v)
+    links = {}
     for nm in names:
         d.adopt(side / f"{nm}.sc")
         d.place(side / f"{nm}.sc", nm, keep_names=True)
         d.run("occurrence.ground", occurrence=f"{nm}:1", grounded=True)
+        pf = scraft.sidecar(side / f"{nm}.sc") / "params.json"
+        own = set(json.loads(pf.read_text())) if pf.exists() else set()
+        if own & set(params or {}):
+            links[nm] = sorted(own & set(params or {}))
     d.save(out_path)
+    # each assembly parameter a part also declares is pushed into it when it changes (scraft: SolidCraft's link
+    # overrides take values, not the assembly's expressions: component.set_link_parameters, 0.02 s a part)
+    (scraft.sidecar(out_path) / "links.json").write_text(json.dumps(links, indent=1, sort_keys=True))
     notes += [n for n in d.notes if n not in notes]
     d.close()
     return notes

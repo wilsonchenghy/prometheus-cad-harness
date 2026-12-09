@@ -44,6 +44,7 @@ def mid(e):
 def build(out_path, connect=False, log=False):
     g = program()
     d = Design(connect=connect, log=log, target=out_path)   # (its warm server and journal: a rebuild replays)
+    d.allow_monolithic = "a gallery design from before Dec 9: not yet linked parts (scdesign.assembly)"
     d.param("ABAD", "0 deg", comment="abad angle, all four legs (+ = foot outward)")
     d.param("HIP", f"{g.HIP} deg", comment="hip angle (+ = thigh down)")
     d.param("KNEE", f"{g.KNEE} deg", comment="knee angle (+ = folds back)")
