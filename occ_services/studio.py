@@ -606,9 +606,13 @@ def check_feedback(res: Dict[str, Any], looks: bool = False) -> List[str]:
         problems.append(f"{res['model_inverted_solids']} solid(s) are inside-out (negative volume), typically from a loft or "
                         f"sweep; booleans with them silently drop geometry. Use pcad.safe_loft(...) or fix_orientation(solid).")
     if res.get("model_is_valid") is False:
-        bad = [p_["name"] for p_ in res.get("parts") or [] if p_.get("is_valid") is False]
-        problems.append("The B-Rep is invalid (self-intersection or a failed boolean)"
-                        + (f" in {', '.join(repr(n_) for n_ in bad)}" if bad else "") + ". Simplify the failing feature.")
+        bought = set(res.get("purchased") or [])        # (a bought part's file is its maker's: Damiao's J4310 has two
+        bad_all = [p_["name"] for p_ in res.get("parts") or [] if p_.get("is_valid") is False]   # rings OCCT calls
+        bad = [n_ for n_ in bad_all if n_ not in bought]                                          # invalid; noted)
+        if bad or not bad_all:
+            problems.append("The B-Rep is invalid (self-intersection or a failed boolean)"
+                            + (f" in {', '.join(repr(n_) for n_ in bad)}" if bad else "") + ". Simplify the failing feature.")
+
     if n == 0:
         problems.append("The result contains no solid (only faces/wires?). Extrude or revolve sketches into solids.")
     def _short(f):                                   # a rounding that came out much smaller than asked, or partly not at all

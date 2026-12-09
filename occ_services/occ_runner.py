@@ -2391,7 +2391,7 @@ def _step_interference(c):
             # or the last ones keep their tessellation volume (a 0.6 mm gap read as 1 % overlap)
             joined = {frozenset((str(j_[0]), str(j_[1]))) for j_ in (ns.get("JOINS") or []) if len(j_) >= 2}
             result["interference"] = confirm_exact(found, dict(parts), budget_s=min(600.0, 15.0 + 10.0 * len(found)),
-                                                   joined=joined)
+                                                   joined=joined, exact_for=set(str(x) for x in (ns.get("PURCHASED") or [])))
         except Exception:
             result["interference"] = _interference(parts, budget_s=float(job.get("interference_budget_s", 20)))
     if result.get("interference"):

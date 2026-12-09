@@ -191,7 +191,161 @@ def _manifold_uncached(shape, tol: float = 0.05):
             # (Oct 15: the face-by-face remesh of a leg liner was not manifold, and the part was dropped from every
             #  mesh check - its exact fallback then took hours. The first mesh, watertight but 2.5 % short, is kept)
         mf = mk(m)
-        return mf if ok(mf) else None
+        if ok(mf):
+            return mf
+        return _per_solid(shape, tol, mk, ok)
+    except Exception:                                 # (the whole shape would not mesh: solid by solid)
+        try:
+            import manifold3d
+            mk = lambda mm: manifold3d.Manifold(manifold3d.Mesh(
+                vert_properties=np.asarray(mm.vertices, dtype=np.float32), tri_verts=np.asarray(mm.faces, dtype=np.uint32)))
+            ok = lambda mf_: mf_.status() == manifold3d.Error.NoError and not mf_.is_empty()
+            return _per_solid(shape, tol, mk, ok)
+        except Exception:
+            return None
+
+
+ENVELOPES: set = set()        # shapes whose collision mesh is only an envelope (a hull of a solid OCCT cannot mesh)
+
+
+def _envelope_file():
+    import os
+    from pathlib import Path
+    d = Path(os.environ.get("PROMETHEUS_CACHE", str(Path.home() / ".cache" / "prometheus")))
+    d.mkdir(parents=True, exist_ok=True)
+    return d / "mesh_envelopes.txt"                 # (beside the mesh cache: a cached hull is still a hull)
+
+
+def _load_envelopes():
+    if not ENVELOPES:
+        try:
+            ENVELOPES.update(x for x in _envelope_file().read_text().split() if x)
+        except OSError:
+            pass
+
+
+def _mark_envelope(shape):
+    try:
+        from OCP.TopLoc import TopLoc_Location
+        import build123d as bd
+        from pcad import geom_key
+        w = shape.wrapped if hasattr(shape, "wrapped") else shape
+        k = str(geom_key(bd.Shape.cast(w.Located(TopLoc_Location()))))
+        _load_envelopes()
+        if k not in ENVELOPES:
+            ENVELOPES.add(k)
+            with open(_envelope_file(), "a") as f:
+                f.write(k + "\n")
+    except Exception:
+        pass
+
+
+def is_envelope(shape) -> bool:
+    """is this part's collision mesh only an envelope (its overlaps want the exact B-rep)?"""
+    _load_envelopes()
+    if not ENVELOPES or shape is None:
+        return False
+    try:
+        from OCP.TopLoc import TopLoc_Location
+        import build123d as bd
+        from pcad import geom_key
+        w = shape.wrapped if hasattr(shape, "wrapped") else shape
+        return str(geom_key(bd.Shape.cast(w.Located(TopLoc_Location())))) in ENVELOPES
+    except Exception:
+        return False
+
+
+def _flat_face(f, step: float = 0.5):
+    """a planar face's triangles from its outline (its wires sampled, triangulated in its plane): for the faces OCCT
+    refuses to mesh (two on Damiao's J4340). None if it is not flat or the outline will not make a polygon."""
+    try:
+        import trimesh
+        from shapely.geometry import Polygon
+        if f.geom_type.name != "PLANE":
+            return None
+        o = f.center()
+        n = f.normal_at(o)
+        u = (n.cross((1, 0, 0)) if abs(n.X) < 0.9 else n.cross((0, 1, 0))).normalized()
+        w = n.cross(u)
+
+        def ring(wire):
+            pts = []
+            for e in wire.order_edges():
+                k = max(2, int(e.length / step))
+                pts += [e.position_at(i / k) for i in range(k)]
+            return [((p - o).dot(u), (p - o).dot(w)) for p in pts]
+        poly = Polygon(ring(f.outer_wire()), [ring(h) for h in f.inner_wires()]).buffer(0)
+        if poly.is_empty or poly.geom_type != "Polygon":
+            return None
+        v2, tri = trimesh.creation.triangulate_polygon(poly)
+        v3 = [(o.X + a * u.X + b * w.X, o.Y + a * u.Y + b * w.Y, o.Z + a * u.Z + b * w.Z) for a, b in v2]
+        return v3, [tuple(int(i) for i in t_) for t_ in tri]
+    except Exception:
+        return None
+
+
+def _per_solid(shape, tol, mk, ok):
+    """the last resort before exact geometry (hours a sweep): each solid meshed alone, a closed one kept as it is,
+    one that will not close replaced by its convex hull, the lot joined. A maker's model is a compound of many
+    solids and one bad one (Damiao's J4310: two rings OCCT calls invalid) sent all seven motors of an arm to exact
+    geometry - its motion check 383 s (Dec 9). A hull is a little proud of the bad solid: safe for clearances."""
+    try:
+        import manifold3d
+        import trimesh
+        try:
+            from fastmesh import tessellate as _tess
+        except ImportError:
+            from .fastmesh import tessellate as _tess
+        solids = shape.solids()
+        if len(solids) < 1:
+            return None
+        parts = []
+        for so in solids:
+            mf = None
+            try:
+                v, t = _tess(so, tol, 0.3)
+            except Exception:                         # (faces fastmesh cannot read: each face on its own)
+                vs, ts, n0 = [], [], 0
+                for f in so.faces():
+                    try:
+                        vv, tt = f.tessellate(tol, 0.3)
+                    except Exception:
+                        got = _flat_face(f)           # (a flat face OCCT will not mesh: from its outline)
+                        if got is None:
+                            continue
+                        vs += got[0]
+                        ts += [(a_ + n0, b_ + n0, c_ + n0) for a_, b_, c_ in got[1]]
+                        n0 += len(got[0])
+                        continue
+                    vs += [(p_.X, p_.Y, p_.Z) for p_ in vv]
+                    ts += [(a_ + n0, b_ + n0, c_ + n0) for a_, b_, c_ in tt]
+                    n0 += len(vv)
+                v, t = vs, ts
+            if len(t):                                # (manifold3d's own merge closes the seams OCCT leaves between
+                try:                                  #  faces - a vendor model's solids stay themselves, bores and
+                    mesh = manifold3d.Mesh(vert_properties=np.asarray(v, dtype=np.float32),   # tapped holes kept)
+                                           tri_verts=np.asarray(t, dtype=np.uint32))
+                    mesh.merge()
+                    mf = manifold3d.Manifold(mesh)
+                    if not ok(mf):                    # (faces OCCT could not triangulate leave holes: filled)
+                        tm = trimesh.Trimesh(v, t, process=True)
+                        tm.merge_vertices(digits_vertex=4)
+                        trimesh.repair.fill_holes(tm)
+                        mesh = manifold3d.Mesh(vert_properties=np.asarray(tm.vertices, dtype=np.float32),
+                                               tri_verts=np.asarray(tm.faces, dtype=np.uint32))
+                        mesh.merge()
+                        mf = manifold3d.Manifold(mesh)
+                except Exception:
+                    mf = None
+            if (mf is None or not ok(mf)) and len(v) >= 4:   # (the last resort: its convex hull - proud, but safe
+                mf = mk(trimesh.PointCloud(v).convex_hull)   #  for clearances; its overlaps rechecked exactly)
+                _mark_envelope(shape)
+            if mf is not None and ok(mf):
+                parts.append(mf)
+        if not parts:
+            return None
+        out = manifold3d.Manifold.batch_boolean(parts, manifold3d.OpType.Add) if len(parts) > 1 else parts[0]
+        return out if ok(out) else None
     except Exception:
         return None
 
@@ -439,7 +593,7 @@ def soldered_leads_ok(found, shapes, joins):
 
 
 def confirm_exact(found: List[Dict], shapes: Dict[str, object], below: float = 25.0, frac: float = 0.02,
-                  budget_s: float = 15.0, joined=None, clock=None) -> List[Dict]:
+                  budget_s: float = 15.0, joined=None, clock=None, exact_for=None) -> List[Dict]:
     """Mesh overlaps that are small (under ``below`` mm3, or under ``frac`` of the smaller part) can be tessellation:
     a disc in a pocket with a 0.2 mm gap, a spigot 0.2 mm inside a spline-surfaced shell (chords of a curved surface
     cut the gap). Recheck those pairs with the exact B-rep intersection; drop the ones it finds empty, give the rest
@@ -453,9 +607,22 @@ def confirm_exact(found: List[Dict], shapes: Dict[str, object], below: float = 2
     joined = joined or set()
     is_j = lambda r: frozenset((r["a"], r["b"])) in joined
     out = []
-    for r in sorted(found, key=lambda r: not is_j(r)):
+    def threaded(r):                                   # (a screw in the part it threads into: threads are not
+        a, b = r["a"], r["b"]                          #  modelled, so its engagement overlaps; up to half the
+        sc = a if _is_fastener(a) else (b if _is_fastener(b) else None)   # screw's volume is that, not a clash -
+        if sc is None or (_is_fastener(a) and _is_fastener(b)):           # one through a part with no clearance
+            return False                                                   # hole overlaps far more; Dec 9: 110 of
+        try:                                                               # the YAM arm's 115 were threads)
+            return r["volume"] <= 0.5 * float(shapes[sc].volume)
+        except Exception:
+            return False
+    found = [r for r in found if not threaded(r)]
+    exact_for = exact_for or set()                     # (bought parts: a maker's file may only mesh as an envelope -
+    env = lambda r: (r["a"] in exact_for or r["b"] in exact_for or is_envelope(shapes.get(r["a"]))   # its
+                     or is_envelope(shapes.get(r["b"])))                                             #  overlaps rechecked exactly)
+    for r in sorted(found, key=lambda r: not (is_j(r) or env(r))):
         thin = r.get("thickness", 1e9) < THIN_LAYER_MM
-        j = is_j(r)
+        j = is_j(r) or env(r)                          # (an envelope's overlap is rechecked exactly, as a joined pair)
         want = r["volume"] < below or r.get("fraction", 1.0) < frac or thin or j
         if want and clock() - t0 >= budget_s * (3 if (thin or j) else 1):
             # (out of time: say so; a mesh estimate of flush or close parts is often a false overlap)

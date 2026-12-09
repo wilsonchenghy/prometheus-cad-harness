@@ -91,6 +91,11 @@ The method the agent follows, round by round. Read by `.claude/skills/prometheus
    rebuilding only its group - a one-link edit of the YAM arm 5.5 s at the look tier, from 22-74 s). The assembly's
    params are pushed into every part that declares the same name, so a shared size or a joint angle still flows
    through all of them; a unitless one is `(0, "")`. `scdesign.link_beam` draws a link's waisted, rounded beam.
+   The order is enforced: look first. The quick and full tiers refuse to run until the look of the design as it is
+   now is signed off: `agent_build --look`, go through `review_checklist` on look.png part by part
+   (`cad_bench.part_round BUILD GROUP DESIGN out.png` renders one part and its drawing in seconds), fix, then
+   `agent_build --sign-off PROG OUT "how each checklist point holds"`. Any edit after that needs a new look and
+   sign-off before checks: checks on a design that does not look professional yet are wasted time.
    Fasteners are drawn, never "(not modelled)": `d.bolt_circle(body, face, "+y", r, n, "M2.5", grip=t)` cuts the
    holes and counterbores and draws the screws; a motor's real pattern comes off its maker model (Damiao: 6 at r 12
    on the output, 4 at r 19 on the back). The look tier says NOT READY TO SHOW while a JOINS entry names screws the

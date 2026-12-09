@@ -971,10 +971,74 @@ def _warm_cli() -> int:
     return p.returncode
 
 
+def _design_files(prog: str) -> list:
+    """the files a design is: the program and the build scripts beside it (a SolidCraft design's *_build.py)"""
+    d = Path(prog).resolve().parent
+    return sorted({Path(prog).resolve(), *d.glob("*_build.py")})
+
+
+def _design_hash(prog: str) -> str:
+    import hashlib
+    h = hashlib.sha256()
+    for f in _design_files(prog):
+        try:
+            h.update(f.read_bytes())
+        except OSError:
+            pass
+    return h.hexdigest()[:16]
+
+
+def sign_off(prog: str, out: str, notes: str) -> int:
+    """the look approved, by checklist (REVIEW_CHECKLIST), for the design as it is now: the quick and full tiers
+    run only after it (Dec 9, the owner: agents jump ahead to checks and waste time before the look is professional)"""
+    look_png = Path(out) / "look.png"
+    newest = max((f.stat().st_mtime for f in _design_files(prog) if f.exists()), default=0.0)
+    if not look_png.exists() or look_png.stat().st_mtime < newest:
+        print("sign-off refused: no look of the design as it is now - run the look tier (--look) after the last edit, "
+              "go through review_checklist on look.png, then sign off", file=sys.stderr)
+        return 5
+    if len(notes.strip()) < 40:
+        print("sign-off refused: say how the look meets the checklist (form language, proportions, outlines, housed "
+              "parts, fasteners, edges, palette), point by point", file=sys.stderr)
+        return 5
+    (Path(out) / "look_signoff.json").write_text(json.dumps(
+        {"hash": _design_hash(prog), "notes": notes, "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+         "checklist": REVIEW_CHECKLIST}, indent=1))
+    print(f"look signed off for {Path(prog).name} ({_design_hash(prog)}): the quick tier may run")
+    return 0
+
+
+def _look_gate(prog: str, out: str) -> Optional[str]:
+    """why a checked round must wait (no sign-off of the look, or one older than the design's last edit), or None"""
+    if os.environ.get("PROMETHEUS_LOOK_GATE", "1") == "0":
+        return None
+    f = Path(out) / "look_signoff.json"
+    if not f.exists():
+        return ("the look is not signed off: checks come after the design looks professional. Run --look, go through "
+                "review_checklist on look.png, then `agent_build --sign-off PROG OUT \"notes per checklist point\"`")
+    try:
+        if json.loads(f.read_text()).get("hash") != _design_hash(prog):
+            return ("the design changed since its look was signed off: run --look again, check the change against "
+                    "review_checklist, and sign off again before checking")
+    except (OSError, ValueError):
+        return "look_signoff.json is unreadable: sign off again"
+    return None
+
+
 if __name__ == "__main__":
     if "--watch" in sys.argv:
         from cad_bench import watch
         sys.exit(watch.cli(sys.argv[1:]))
+    if "--sign-off" in sys.argv:
+        _s = [a for a in sys.argv[1:] if not a.startswith("--")]
+        sys.exit(sign_off(_s[0], _s[1], " ".join(_s[2:])))
+    if "--look" not in sys.argv:
+        _s = [a for a in sys.argv[1:] if not a.startswith("--")]
+        _why = _look_gate(_s[0], _s[1]) if len(_s) >= 2 else None
+        if _why:
+            print(json.dumps({"ok": False, "tier": "full" if "--full" in sys.argv else "quick", "gated": True,
+                              "error": f"NOT CHECKED: {_why}"}, indent=1))
+            sys.exit(5)
     import os as _os
     _a = [a for a in sys.argv[1:] if not a.startswith("--")]
     if _a and _os.environ.get("PROMETHEUS_REACTIVE", "1") != "0" and not _os.environ.get("STUDIO_WARM_INNER"):
