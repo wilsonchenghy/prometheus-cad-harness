@@ -11,6 +11,21 @@ build123d path (pcad) is SECONDARY: only when the person asks for it, or a desig
 do (say which, in a comment at the top of the program). It is frozen: bug fixes only, no new features - every new tool
 is written for SolidCraft first. Old build123d projects stay as they are; port one only when the person asks.
 
+## How to decide (Dec 10, the owner: "it is agent behaviour and decision making that need change, not every niche narrow decision")
+
+Every design decision - a new version, a fix, a response to a failed check - starts from what is already true:
+1. **Carry everything forward.** A new version or a fix keeps every quality the previous version, the reference
+   design and the owner's standards already had (joints held on both sides on bearings, bought actuators used as
+   housed parts on a plate, shaped links, the proportions and looks the owner picked). Before drawing, list them
+   from the previous build, the reference and these instructions; after, check each one is still there.
+2. **Design from function first, check second.** Decide the load path and how each joint is carried, then the
+   shape; the checks confirm a design, they do not define it. A passing check is not evidence the design is good.
+3. **Fix causes, not symptoms.** When something fails or looks wrong, find why in engineering terms (a one-sided
+   joint, too much mass far out) and fix that; never reach for a quick shape that makes the symptom go away
+   (sleeving a motor to make a bare link look finished), and never trade a standard for a number.
+4. **Look against the previous version.** Render the new and the previous side by side at the same view and name
+   what got better and anything that got worse; anything worse is fixed before it is shown.
+
 ## Done means signed (Dec 10, the owner: "did harness have a writeoff check where agent has to personally sign and vouch it is done")
 
 A design with joints or motors is not done - and is never shown as done - until `python -m cad_bench.signoff

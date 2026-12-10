@@ -56,6 +56,13 @@ def run(design, motors, tool, payload, tol, steps, budget, densities=(), checks=
     try:
         bodies = _bodies(s)
         real = [b["body"] for b in bodies if _real(b["body"])]
+        # 0. every placed part is there: a linked part that failed to insert leaves its component empty - nothing
+        #    to collide, nothing to weigh, so every other check passed without it (the bimanual's left wrist bracket)
+        comps = s.execute("component.list")
+        comps = comps.get("components", comps) if isinstance(comps, dict) else comps
+        empty = [c.get("name") for c in comps or [] if isinstance(c, dict) and c.get("occurrences") and
+                 c.get("features") and not c.get("bodies") and not c.get("children")]
+        out["checks"]["parts_present"] = {"ok": not empty, "empty_components": empty}
         # 1. the pose as saved
         t = time.time()
         if "interference" not in checks:
@@ -197,6 +204,8 @@ def main():
     for k in ("over_tol",):
         for x in out["checks"]["interference"].get(k, [])[:8]:
             print("   clash", x)
+    for x in out["checks"].get("parts_present", {}).get("empty_components", []):
+        print("   empty (a part that failed to insert):", x)
     for x in out["checks"]["joint_sweep"].get("clashes", [])[:8]:
         print("   sweep", x)
     print("SIGNED" if out["signed"] else "NOT SIGNED")
