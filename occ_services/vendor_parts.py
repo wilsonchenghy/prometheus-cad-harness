@@ -292,11 +292,14 @@ MAKER_MODELS = {
     "damiao_j4310": (_SHOP + "DAMIAO_DM_J4310_2EC_V1.1_Motor.stp?v=1757500077", "DM_J4310_2EC.stp", "maker's download"),
     "damiao_j4340": (_SHOP + "DAMIAO_DM_J4340_2EC_Motor.stp?v=1757500069", "DM_J4340_2EC.stp", "maker's download"),
     "damiao_j4340p": (_SHOP + "DAMIAO_DM_J4340P_2EC_Motor.stp?v=1757500069", "DM_J4340P_2EC.stp", "maker's download"),
+    "damiao_j8009p": (_SHOP + "DAMIAO_DM_J8009P_2EC_Motor.stp", "DM_J8009P_2EC.stp", "maker's download"),   # (OpenArm's
+    #   shoulder: 20 N m rated, 40 peak, 0.7 kg)
 }
 # an actuator's output face in its own file (centre, the way it looks): for actuator() to place it by
 MAKER_FRAMES = {"damiao_j4310": ((0.0, -0.5, 0.0), (0.0, -1.0, 0.0)),
                 "damiao_j4340": ((0.0, -0.1, 0.0), (0.0, -1.0, 0.0)),
-                "damiao_j4340p": ((0.0, -0.1, 0.0), (0.0, -1.0, 0.0))}
+                "damiao_j4340p": ((0.0, -0.1, 0.0), (0.0, -1.0, 0.0)),
+                "damiao_j8009p": ((0.0, 0.0, 0.0), (0.0, -1.0, 0.0))}   # (D98 x 61.7, its output at y 0)
 
 
 def maker_step(key: str, split_colours: bool = False):
