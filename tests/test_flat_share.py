@@ -173,3 +173,12 @@ def test_isogrid_node_holes_sit_between_the_cells():
     assert len(nodes) >= 8
     for x, y in nodes:                                  # (each relief hole clear of every triangle)
         assert all(Polygon(c).distance(Point(x, y).buffer(2.2)) >= 0.79 for c in cells)
+
+
+def test_solidcraft_is_the_default_engine(monkeypatch):
+    from occ_services.ai_prompts_v2 import solidcraft_default
+    monkeypatch.delenv("PROMETHEUS_ENGINE", raising=False)
+    assert solidcraft_default("make me an rc car")
+    assert not solidcraft_default("make me an rc car in build123d")
+    monkeypatch.setenv("PROMETHEUS_ENGINE", "build123d")
+    assert not solidcraft_default("make me an rc car")

@@ -3,6 +3,14 @@
 The method the agent follows, round by round. Read by `.claude/skills/prometheus-cad/SKILL.md` and `AGENTS.md`. A
 "build" is `python -m cad_bench.agent_build prog.py out/` (the quick tier; `--full` before calling it done).
 
+## Engine (Dec 10, the owner)
+
+SolidCraft is the default for every NEW design: a SolidCraft feature-tree assembly (scdesign: linked parts, features
+`into=` one body, Fusion-style joints, colours, its own renders) - the file the person opens and edits. The older pure
+build123d path (pcad) is SECONDARY: only when the person asks for it, or a design needs something SolidCraft cannot
+do (say which, in a comment at the top of the program). It is frozen: bug fixes only, no new features - every new tool
+is written for SolidCraft first. Old build123d projects stay as they are; port one only when the person asks.
+
 ## Loop
 
 00. **Ask before choosing materials, processes or bought parts.** Unless the request already says, ask the person (in

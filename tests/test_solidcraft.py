@@ -222,10 +222,11 @@ def test_a_build_hands_back_the_solidcraft_design(tmp_path):
     assert sc and (tmp_path / "out" / sc[0]["file"]).exists()
 
 
-def test_the_solidcraft_instruction_only_when_asked():
+def test_the_solidcraft_instruction_by_default():
     import ai_prompts_v2 as a
     assert "SOLIDCRAFT" in a.user_message_v2("a hinged box, in SolidCraft please")
-    assert "SOLIDCRAFT" not in a.user_message_v2("a hinged box")
+    assert "SOLIDCRAFT" in a.user_message_v2("a hinged box")          # (the default engine since Dec 10)
+    assert "SOLIDCRAFT" not in a.user_message_v2("a hinged box, in build123d")
 
 
 def test_loft_sweep_shell_pattern_build_what_build123d_builds(tmp_path):

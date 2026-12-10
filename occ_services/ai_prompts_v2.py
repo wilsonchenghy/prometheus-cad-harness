@@ -458,8 +458,8 @@ Real engineering parts: correct proportions, holes that go through, fillets wher
 
 
 SOLIDCRAFT_INSTRUCTION = r"""
-SOLIDCRAFT: the person wants this design in SolidCraft (an open-source parametric CAD app with a feature history),
-to open and edit it there. Write the geometry as a SolidCraft design inside the program, with occ_services/scdesign.py,
+SOLIDCRAFT (the default engine): the design is built in SolidCraft (an open-source parametric CAD app with a feature
+history), so the person can open and edit it there. Write the geometry as a SolidCraft design inside the program, with occ_services/scdesign.py,
 and take `parts` from it; every declaration (MOTION, JOINTS, OUTPUTS, REQUIRE, ...) stays as usual:
 
 ```python
@@ -493,9 +493,20 @@ drawn and posed in its own file, parts placed as drawn). Split by what moves tog
 """
 
 
+def solidcraft_default(prompt: str) -> bool:
+    """SolidCraft builds every new design (an editable feature-tree file, joints, its own renders); the older pure
+    build123d path only when the person names it or PROMETHEUS_ENGINE=build123d (old projects that need it)"""
+    import os
+    import re
+    if os.environ.get("PROMETHEUS_ENGINE", "").lower() == "build123d":
+        return False
+    return not re.search(r"build\s*123\s*d|pure\s+prometheus|no\s+solid\s*craft", prompt or "", re.I)
+
+
 def user_message_v2(prompt: str) -> str:
     import re
-    extra = SOLIDCRAFT_INSTRUCTION if re.search(r"solid\s*craft|\.sc\b", prompt or "", re.I) else ""
+    extra = "" if not solidcraft_default(prompt) else SOLIDCRAFT_INSTRUCTION   # (SolidCraft is the default engine:
+    #   build123d only when the person asks for it or PROMETHEUS_ENGINE=build123d - Dec 10, the owner)
     return (
         f"Request: {prompt}\n\n" + extra +
         "Write the DESIGN SPEC, then the single ```python block (params, `result`, optional `parts`, `SPEC`)."
