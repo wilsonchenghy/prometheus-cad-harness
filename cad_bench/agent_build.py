@@ -592,6 +592,20 @@ def look(prog: str, out: str, ref: str = None, size: int = 420, views=("iso", "f
         summary["structure_s"] = round(time.time() - t_s, 2)
     except Exception as e:                              # noqa: BLE001
         summary["structure_error"] = str(e)[:200]
+    try:                                                # bolted parts seated: a JOINS entry naming screws whose two
+        import numpy as _np                             #  parts stand apart (the YAM wrist 1.0 mm off J4's flange,
+        from scipy.spatial import cKDTree as _KD        #  the screws bridging the gap - Dec 9)
+        mesh_of2 = {n: [m for m, _ in segs if m is not None] for n, segs in named}
+        for j_ in (g.get("JOINS") if isinstance(g.get("JOINS"), (list, tuple)) else []):
+            if len(j_) < 3 or "screw" not in str(j_[2]).lower() or j_[0] not in mesh_of2 or j_[1] not in mesh_of2:
+                continue
+            import trimesh as _tm
+            ma, mb = (_tm.util.concatenate(mesh_of2[k]) for k in j_[:2])
+            gap_ = float(_KD(ma.sample(15000)).query(mb.sample(15000))[0].min())
+            if gap_ > 0.2:
+                not_ready.append(f"{j_[0]} - {j_[1]}: \"{j_[2]}\" but they stand {gap_:.2f} mm apart - seat them")
+    except Exception as e:                              # noqa: BLE001
+        summary["seat_error"] = str(e)[:200]
     try:                                                # (every junction close: look at junctions.png too)
         t_j2 = time.time()
         nj = junction_sheet(named, out_p / "junctions.png")
