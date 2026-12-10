@@ -174,6 +174,36 @@ def run(design, motors, tool, payload, tol, steps, budget, densities=(), checks=
     return out
 
 
+def _views(design, poses):
+    """the design from every side and in each key pose, SolidCraft's own render, on one sheet beside it"""
+    import subprocess
+    from PIL import Image
+    t = time.time()
+    base = str(design) + ".signoff"
+    shots = [(f"{base}.sides.png", ["--views", "iso,front,right,back,left,top"])]
+    for i, ps in enumerate(poses):
+        sets = []
+        for kv in [x.strip() for x in ps.split(";") if x.strip()]:
+            sets += ["--set", kv]
+        shots.append((f"{base}.pose{i + 1}.png", ["--views", "iso,front"] + sets))
+    ok = True
+    for path, args in shots:
+        r = subprocess.run([sys.executable, "-m", "cad_bench.sc_shot", str(design), path, "--size", "380", *args],
+                           capture_output=True, text=True, cwd=str(Path(__file__).resolve().parent.parent))
+        ok = ok and r.returncode == 0 and Path(path).exists()
+    if not ok:
+        return {"ok": False, "s": round(time.time() - t)}
+    ims = [Image.open(p) for p, _ in shots]
+    W = max(i.width for i in ims)
+    sheet = Image.new("RGB", (W, sum(i.height for i in ims)), "white")
+    y = 0
+    for im in ims:
+        sheet.paste(im, (0, y))
+        y += im.height
+    sheet.save(base + ".png")
+    return {"ok": True, "sheet": base + ".png", "s": round(time.time() - t)}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("design")
@@ -184,16 +214,23 @@ def main():
     ap.add_argument("--steps", type=int, default=7)
     ap.add_argument("--budget", type=float, default=300.0)
     ap.add_argument("--density", default="", help='"regex=g/cm3,..." by body name; the rest aluminium 2.7')
-    ap.add_argument("--checks", default="interference,joint_sweep,torque", help="a subset while iterating; signing runs all")
+    ap.add_argument("--checks", default="torque,views",
+                    help="the sign-off: torque + the views sheet (parts present always). interference / joint_sweep "
+                         "are the per-round collision checks - name them to run them here too")
+    ap.add_argument("--pose", action="append", default=[],
+                    help='a key pose for the views sheet: "LJ3=90 deg;RJ3=90 deg" (repeat for more)')
     ap.add_argument("--statement", default="")
     a = ap.parse_args()
     motors = dict(kv.split("=", 1) for kv in a.motors.split(",") if "=" in kv)
     dens = [(re.compile(k), float(v) * 1e-6) for k, v in (kv.split("=", 1) for kv in a.density.split(",") if "=" in kv)]
     ck = tuple(a.checks.split(","))
     out = run(a.design, motors, a.tool, a.payload, a.tol, a.steps, a.budget, dens, ck)
+    if "views" in ck:                                  # (the sign-off is the engineer looking at it from every side and in
+        out["checks"]["views"] = _views(a.design, a.pose)   #  its key poses, then saying pass or fail - the owner, Dec 10)
     ok = all(c.get("ok") is not False for c in out["checks"].values())
     out["passed"] = ok
-    out["signed"] = bool(ok and a.statement.strip() and len(ck) == 3)   # (a subset never signs)
+    out["signed"] = bool(ok and a.statement.strip() and "torque" in ck and out["checks"].get("views", {}).get("ok"))
+    #   (signs only with the views sheet made - to be looked at - and torque checked)
     out["statement"] = a.statement.strip() if ok else "NOT SIGNED: a check failed - fix it, then run again"
     Path(str(a.design) + ".signoff.json").write_text(json.dumps(out, indent=1))
     for k, c in out["checks"].items():
@@ -208,6 +245,8 @@ def main():
         print("   empty (a part that failed to insert):", x)
     for x in out["checks"]["joint_sweep"].get("clashes", [])[:8]:
         print("   sweep", x)
+    if out["checks"].get("views", {}).get("sheet"):
+        print("   views sheet (look at it before signing):", out["checks"]["views"]["sheet"])
     print("SIGNED" if out["signed"] else "NOT SIGNED")
     sys.exit(0 if out["signed"] else 1)
 

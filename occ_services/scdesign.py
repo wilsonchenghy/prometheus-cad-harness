@@ -268,8 +268,9 @@ class Design(Library):
                 continue
             L = math.hypot(xb - xa, yb - ya)
             ta, tb = ra * tan_len(i), rb * tan_len(j)
-            if ta + tb > L - 0.1 and ta + tb > 0:
-                f = (L - 0.1) / (ta + tb)
+            gap = min(1.0, 0.25 * L)                   # (1 mm of line left between two rounds: 0.1-0.2 built once,
+            if ta + tb > L - gap and ta + tb > 0:      #  then failed on every reload - a linked part came in empty and
+                f = (L - gap) / (ta + tb)              #  checks passed without it; the bimanual's shoulders, Dec 10)
                 rr[i], rr[j] = ra * f, rb * f
                 self.notes.append(f"profile {name}: corner rounds {ra:g} + {rb:g} fill the {L:g} mm edge between them; "
                                   f"drawn as {rr[i]:.2f} + {rr[j]:.2f} (SolidCraft's sketch needs a line left between)")
@@ -3774,16 +3775,41 @@ def assembly(out_path, build_part, names: Sequence[str], params: Optional[dict] 
     key = hashlib.sha1(json.dumps([list(names), params, instances, joints, colors, ground], sort_keys=True,
                                   default=str).encode()).hexdigest()
     kf = scraft.sidecar(out_path) / "assembly_key.txt"
+    src = {inst[0]: side / f"{nm}.sc" for nm in (instances or {}) for inst in instances[nm]}   # (occurrence -> its file)
+    src.update({nm: side / f"{nm}.sc" for nm in names if nm not in (instances or {})})
+
+    def _relink_empty(s):
+        """a linked part SolidCraft left without bodies (update_links called it 'unchanged'; the bimanual's shoulders
+        and v2's wrist bracket came in empty and every check passed without them) relinked from its file -> the names
+        still empty after that"""
+        cl = s.execute("component.list")
+        cl = cl.get("components", cl) if isinstance(cl, dict) else cl
+        empty = [c.get("name") for c in cl or [] if isinstance(c, dict) and c.get("occurrences") and
+                 c.get("features") and not c.get("bodies") and not c.get("children")]
+        still = []
+        for nm in empty:
+            if nm in src:
+                s.execute("component.relink", component=nm, path=str(src[nm]))
+                if not s.execute("component.properties", component=nm).get("body_count"):
+                    still.append(nm)
+            else:
+                still.append(nm)
+        return still
     if not connect and Path(out_path).exists() and kf.exists() and kf.read_text() == key:
         t0 = time.time()
         s = scraft.Session(design=Path(out_path))
-        try:
-            s.execute("component.update_links")
-            s.save(out_path)
+        try:                                           # (a refresh that left a part empty or failed is no fast path:
+            r = s.execute("component.update_links")    #  the shoulder's link came back empty and every check passed
+            empty = _relink_empty(s)                   #  without it - relinked, else the assembly made again)
+            ok = not (r or {}).get("failed") and not empty
+            if ok:
+                s.save(out_path)
         finally:
             s.close()
-        _round_time(t_parts, time.time() - t0, reused=True)
-        return notes
+        if ok:
+            _round_time(t_parts, time.time() - t0, reused=True)
+            return notes
+        print(f"[assembly] link refresh left {empty or (r or {}).get('failed')}: made again", file=sys.stderr)
     t0 = time.time()
     d = Design(target=out_path, connect=connect, log=log)
     if colors:                                         # (the parts' palette on the assembly's occurrences too: one
@@ -3838,9 +3864,17 @@ def assembly(out_path, build_part, names: Sequence[str], params: Optional[dict] 
     # each assembly parameter a part also declares is pushed into it when it changes (scraft: SolidCraft's link
     # overrides take values, not the assembly's expressions: component.set_link_parameters, 0.02 s a part)
     (scraft.sidecar(out_path) / "links.json").write_text(json.dumps(links, indent=1, sort_keys=True))
-    kf.write_text(key)
     notes += [n for n in d.notes if n not in notes]
     d.close()
+    s = scraft.Session(design=Path(out_path))          # (made, then the same check: an empty part relinked and saved)
+    try:
+        still = _relink_empty(s)
+        s.save(out_path)
+    finally:
+        s.close()
+    if still:
+        raise RuntimeError(f"assembly: these parts came in empty and would not relink: {still}")
+    kf.write_text(key)
     _round_time(t_parts, time.time() - t0, reused=False)
     return notes
 
