@@ -1771,7 +1771,8 @@ class Session:
 # SCRAFT_DAEMON_IDLE_S without a request; SCRAFT_DAEMON=0 keeps every session a process of its own, as before.
 
 DAEMON = os.environ.get("SCRAFT_DAEMON", "1") != "0"
-DAEMON_IDLE_S = float(os.environ.get("SCRAFT_DAEMON_IDLE_S", "1800"))
+DAEMON_IDLE_S = float(os.environ.get("SCRAFT_DAEMON_IDLE_S", "600"))   # (~80 MB a server, one per part: an
+#   assembly keeps 15; 10 min covers an edit loop (rounds ~30 s apart) and frees them 3x sooner than 30, Dec 10)
 _DAEMONS: dict = {}                                # key -> Session of this process (one HTTP client per server)
 
 
