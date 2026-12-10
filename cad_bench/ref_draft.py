@@ -35,6 +35,20 @@ def _largest(g):
 
 
 VIEWS = {"plan": (0, 1), "side": (0, 2), "front": (1, 2)}
+SNAP = 0.01                                            # (mm)
+
+
+def _snap(pts):
+    """points on a 0.01 mm grid, repeats dropped: traced corners 1e-4 apart (-24.0000001 / -23.99994) made faces
+    meant to coincide nearly coincide, and the third view's intersection failed (a Specialist base, Dec 10)"""
+    out = []
+    for x, y in pts:
+        q = (round(x / SNAP) * SNAP, round(y / SNAP) * SNAP)
+        if not out or q != out[-1]:
+            out.append(q)
+    if len(out) > 1 and out[0] == out[-1]:
+        out.pop()
+    return out
 
 
 def outlines(ref, tol: float = 0.25, views=("plan", "side", "front")) -> dict:
@@ -42,7 +56,7 @@ def outlines(ref, tol: float = 0.25, views=("plan", "side", "front")) -> dict:
     out = {}
     for v in views:
         p = _largest(_silhouette(m, VIEWS[v])).simplify(tol, preserve_topology=True)
-        pts = [tuple(map(float, q)) for q in list(p.exterior.coords)[:-1]]
+        pts = _snap([tuple(map(float, q)) for q in list(p.exterior.coords)[:-1]])
         out[v] = (pts, [0.0] * len(pts))
     return out
 
@@ -50,7 +64,7 @@ def outlines(ref, tol: float = 0.25, views=("plan", "side", "front")) -> dict:
 def holes(ref, view: str, tol: float = 0.25, min_area: float = 4.0) -> list:
     m = _mesh(ref)
     p = _largest(_silhouette(m, VIEWS[view])).simplify(tol, preserve_topology=True)
-    return [[tuple(map(float, q)) for q in list(r.coords)[:-1]] for r in p.interiors
+    return [_snap([tuple(map(float, q)) for q in list(r.coords)[:-1]]) for r in p.interiors
             if __import__("shapely.geometry", fromlist=["Polygon"]).Polygon(r).area >= min_area]
 
 
