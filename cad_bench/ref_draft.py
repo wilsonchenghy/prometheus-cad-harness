@@ -436,3 +436,53 @@ def upright(ref, span: float = 45.0, tol: float = 2.0):
             m.apply_transform(R)
             T = R @ T
     return (m, None) if np.allclose(T, np.eye(4)) else (m, np.linalg.inv(T))
+
+
+def face_cuts(ref, side: int = 1, step: float = 0.5, min_flat: float = 20.0, min_depth: float = 1.0,
+              tol: float = 0.3) -> list:
+    """the cuts open to the top (``side`` 1) or the bottom (-1) of an upright part, read as a heightmap: a ray down
+    (up) at every ``step`` mm finds the reference's first surface; the heights where ``min_flat`` mm2 or more sit
+    level are its flats (a channel's floor, a bay's ceiling, a ledge); for each, the region whose surface lies at
+    or beyond it is cut from the outer face to it -> [(points in plan, lo, hi)], the pockets_z format. Exact for
+    flat-floored open cuts and never cuts what the part has (above its first surface there is only air), where
+    slice-merged pockets keep the shape common to every slice (a tab low in a channel splits it to the top)."""
+    from shapely.geometry import box as _box
+    from shapely.ops import unary_union
+    m = _mesh(ref)
+    lo, hi = m.bounds
+    top = float(hi[2] if side > 0 else lo[2])
+    xs = np.arange(lo[0] + step / 2, hi[0], step)
+    ys = np.arange(lo[1] + step / 2, hi[1], step)
+    X, Y = np.meshgrid(xs, ys)
+    o = np.c_[X.ravel(), Y.ravel(), np.full(X.size, top + side * 2.0)]
+    d = np.tile([0.0, 0.0, -float(side)], (len(o), 1))
+    loc, ri, _ = m.ray.intersects_location(o, d, multiple_hits=False)
+    h = np.full(len(o), np.nan)
+    h[ri] = loc[:, 2]
+    depth = side * (top - h)                            # (how far below the face the first surface lies)
+    ok = ~np.isnan(h) & (depth > min_depth)
+    if not ok.any():
+        return []
+    P, D = o[ok][:, :2], depth[ok]
+    q = np.round(D / 0.25) * 0.25                       # (flats: a region at one depth min_flat mm2 and 3 mm+
+    flats = []                                          #  across - a slope's band at each depth is narrow)
+    for v in np.unique(q):
+        at = P[np.abs(D - v) < 0.13]
+        if len(at) * step * step < min_flat:
+            continue
+        reg = unary_union([_box(x - step / 2, y - step / 2, x + step / 2, y + step / 2) for x, y in at])
+        if any(c.area >= min_flat and not c.buffer(-1.5).is_empty for c in getattr(reg, "geoms", [reg])):
+            flats.append(float(v))
+    out = []
+    for f in flats:
+        sel = P[D >= f - 0.13]
+        reg = unary_union([_box(x - step / 2, y - step / 2, x + step / 2, y + step / 2) for x, y in sel])
+        reg = reg.buffer(-0.3).buffer(0.3)
+        for c in getattr(reg, "geoms", [reg]):
+            if c.area < min_flat:
+                continue
+            p = c.simplify(tol, preserve_topology=True)
+            z_in, z_out = top - side * f, top + side * 1.0
+            out.append((_snap([tuple(map(float, v)) for v in list(p.exterior.coords)[:-1]]),
+                        round(min(z_in, z_out), 2), round(max(z_in, z_out), 2)))
+    return out
