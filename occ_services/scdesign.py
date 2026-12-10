@@ -3679,7 +3679,7 @@ _ASSEMBLED: set = set()                              # assemblies built in this 
 
 
 def assembly(out_path, build_part, names: Sequence[str], params: Optional[dict] = None, connect: bool = False,
-             log: bool = False, instances: Optional[dict] = None) -> list:
+             log: bool = False, instances: Optional[dict] = None, colors: Optional[dict] = None) -> list:
     """The default shape of a SolidCraft build (the fast one): the design as linked parts. ``build_part((name, target,
     log))``, a top-level function of the build script, draws the part ``name`` into ``Design(target=target)`` and
     saves it there; every part is built in a process of its own at once (all the cores), each with its own warm
@@ -3712,6 +3712,8 @@ def assembly(out_path, build_part, names: Sequence[str], params: Optional[dict] 
     for got in got_all:
         notes += [n for n in (got or []) if n not in notes]
     d = Design(target=out_path, connect=connect, log=log)
+    if colors:                                         # (the parts' palette on the assembly's occurrences too: one
+        d.colors = dict(colors)                        #  palette, the file opening as the parts are painted)
     for k, v in (params or {}).items():             # (a value, or (value, unit): NOTCH 0 unitless is (0, ""))
         d.param(k, *v) if isinstance(v, tuple) else d.param(k, v)
     links = {}
