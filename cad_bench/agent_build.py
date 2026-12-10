@@ -474,7 +474,7 @@ LOOK_DIRS = {"iso": (1.0, -1.0, 0.7), "front": (0.0, -1.0, 0.0), "right": (1.0, 
 #   0.1 tilt showed every flat top edge-on as a dark strip that read as a ledge on every part - Dec 9, the owner)
 
 
-def look(prog: str, out: str, ref: str = None, size: int = 420, views=("iso", "front", "right", "back", "left"),
+def look(prog: str, out: str, ref: str = None, size: int = 420, views=("iso", "front", "right", "back", "left", "top"),
          hide=()) -> int:
     """the --look tier: the program's parts shaded in ``views`` (LOOK_DIRS names or "x,y,z"), no checks"""
     import os
@@ -693,7 +693,7 @@ def hexrgb(h):
     return (0.62, 0.64, 0.68)
 
 
-def _look_sheet(items, views=("iso", "front", "right", "back", "left"), size: int = 420, ref: str = None,
+def _look_sheet(items, views=("iso", "front", "right", "back", "left", "top"), size: int = 420, ref: str = None,
                 quiet: bool = True):
     """the look tier's sheet: ``items`` [(mesh or shape, rgb)] shaded by subd.look in each view (LOOK_DIRS names or
     "x,y,z"), one square tile a view, the reference photo (ref) first at the same height"""
