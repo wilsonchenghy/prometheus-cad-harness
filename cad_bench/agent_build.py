@@ -546,19 +546,19 @@ def look(prog: str, out: str, ref: str = None, size: int = 420, views=("iso", "f
         summary["fasteners_s"] = round(time.time() - t_j, 2)
     except Exception as e:                              # noqa: BLE001
         summary["fasteners_error"] = str(e)[:200]
-    try:                                                # RED FLAG: a made part that reads as boxes (Dec 9, the owner:
-        t_f = time.time()                               #  "if any user sees that they will give up forever"): its
-        bought = [str(p_) for p_ in (g.get("PURCHASED") or [])]   # flat faces' share of its area - sculpted shells
-        flat_ok = g.get("FLAT_OK") if isinstance(g.get("FLAT_OK"), dict) else {}   # are 10-15 %, box unions 40-85 %
+    try:                                                # RED FLAG: a made part that reads unfinished (Dec 9, the
+        t_f = time.time()                               #  owner: "if any user sees that they will give up forever"):
+        bought = [str(p_) for p_ in (g.get("PURCHASED") or [])]   # sharp edges - blocks unioned, shells creased
+        form_ok = g.get("FORM_OK") if isinstance(g.get("FORM_OK"), dict) else {}   # into each other, edges unbroken
         for n, s_ in parts.items():
-            if s_ is None or n in flat_ok or any(n == b_ or n.startswith(b_) for b_ in bought):
+            if s_ is None or n in form_ok or any(n == b_ or n.startswith(b_) for b_ in bought):
                 continue
-            fl = flat_share(s_)
-            if fl > FLAT_RED:
-                not_ready.append(f"RED FLAG {n}: {fl:.0%} of its surface is flat faces - it reads as blocks unioned, "
-                                 f"not a designed part: reshape it as one sculpted shell (scdesign.link_shell, drawn "
-                                 f"in 2D first with link_sketch), or declare FLAT_OK = {{{n!r}: \"why flat is its "
-                                 f"job\"}} (a mounting plate, a gripping face)")
+            sc_, worst = sharp_edges(s_)
+            if sc_ > SHARP_RED:
+                not_ready.append(f"RED FLAG {n}: sharp-edge score {sc_:.1f} (a finished part ~0-1): it reads as "
+                                 f"blocks unioned or unfinished - longest sharp edges (mm, at): {worst}. Draft it in "
+                                 f"views (scdesign.view_solid) and edge_break it, or one shell (link_shell); a sharp "
+                                 f"edge a job needs: FORM_OK = {{{n!r}: \"why\"}}")
         summary["form_s"] = round(time.time() - t_f, 2)
     except Exception as e:                              # noqa: BLE001
         summary["form_error"] = str(e)[:200]
@@ -592,19 +592,36 @@ def look(prog: str, out: str, ref: str = None, size: int = 420, views=("iso", "f
     return 4
 
 
-FLAT_RED = 0.35                                         # (a made part's flat share above this reads as boxes)
+SHARP_RED = 1.5                                         # (a made part's sharp-edge score above this reads unfinished)
 
 
-def flat_share(shape) -> float:
-    """the share of a shape's surface area on flat faces: 0.10-0.15 for a sculpted shell, 0.40-0.85 for a union of
-    boxes and plates (the YAM copy's links, Dec 9) - the look tier's red flag, ~0.05 s a part"""
-    tot = flat = 0.0
+def sharp_edges(shape, deg: float = 20.0):
+    """(score, edges): the length of a part's sharp edges - two faces meeting at over ``deg`` with no round between,
+    hole rims left out (circles, cylinders under r 8) - over the square root of its area, and the longest of them
+    as (length, mid point). A finished part rounds every edge but its mating faces': 0 for a bracket drawn in views
+    and edge-broken, ~1 for a good beam link; blocks unioned, creases where shells meet and unbroken edges 2-5
+    (the YAM copy, Dec 9). Flat faces alone are no defect: a bent bracket is 70 % flat."""
+    import math
+    owners = {}
     for f in shape.faces():
-        a_ = f.area
-        tot += a_
-        if f.geom_type.name == "PLANE":
-            flat += a_
-    return flat / tot if tot else 0.0
+        for e in f.edges():
+            owners.setdefault(e, []).append(f)
+    area = sum(f.area for f in shape.faces())
+    rows = []
+    for e, fl in owners.items():
+        if len(fl) != 2 or e.geom_type.name == "CIRCLE" or e.length <= 3.0:
+            continue
+        if any(f.geom_type.name == "CYLINDER" and f.radius < 8.0 for f in fl):
+            continue
+        p = e.position_at(0.5)
+        try:
+            a = fl[0].normal_at(p).get_angle(fl[1].normal_at(p))
+        except Exception:                               # noqa: BLE001
+            continue
+        if deg < a < 180.0 - 1e-3:
+            rows.append((round(e.length, 1), tuple(round(c, 1) for c in p)))
+    rows.sort(reverse=True)
+    return (sum(r[0] for r in rows) / math.sqrt(area) if area else 0.0), rows[:4]
 
 
 REVIEW_CHECKLIST = [                                    # the bar: would a designer with 10 years' experience make this

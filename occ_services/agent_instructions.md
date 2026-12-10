@@ -101,13 +101,15 @@ The method the agent follows, round by round. Read by `.claude/skills/prometheus
    on the output, 4 at r 19 on the back). The look tier says NOT READY TO SHOW while a JOINS entry names screws the
    model lacks, and the checked tiers fail it. Real bought parts: `vendor_parts.actuator(key, face, look)` (the
    maker's model, MAKER_MODELS), placed once per type and instanced (`assembly(..., instances=)`).
-   One form language, as a product: bought motors housed (never a bare can), each link ONE sculpted shell, never
-   blocks unioned: draw it in 2D first, as stations along it (`scdesign.link_sketch(stations, png)`: its side and
-   plan outlines; judge the proportions there), then `scdesign.link_shell(d, name, stations)` lofts exactly those
-   outlines (housings, waist and the flare between one surface; `axis="y"` for a clevis bridge), then fuse the
-   flange seats and cut the pockets and holes. The look tier's RED FLAG (NOT READY) names any made part whose surface
-   is over 35 % flat faces (shells are 10-15 %, box unions 40-85 %); flat by its job (a mounting plate) goes in
-   `FLAT_OK = {"part": "why"}`. The bar is a senior designer's eye on the part alone - most designs have no
+   One form language, as a product: bought motors housed (never a bare can), each made part ONE designed solid,
+   never blocks unioned. Draft it as an engineer does: brackets, yokes, cast links in views - `scdesign.view_solid(d,
+   name, side=, plan=, front=)` (outlines with every corner's radius, inside roots too; a design arc in one view
+   only, the edges rounded after by `edge_break`: a round in two views mitres) - or an organic link as ONE loft,
+   `scdesign.link_shell` (stations; `link_sketch` draws them in 2D first). Never union lofted shells: SolidCraft
+   cannot fillet the creases between them. Then fuse seats, cut pockets and holes. The look tier's RED FLAG (NOT
+   READY) names any made part whose sharp-edge score is over 1.5 (a finished part 0-1; blocks unioned, creases and
+   unbroken edges 2-5) with its longest sharp edges; a sharp edge a job needs goes in `FORM_OK = {"part": "why"}`.
+   The bar is a senior designer's eye on the part alone - most designs have no
    reference. `SC_TIMES=1` prints every SolidCraft feature slower than 0.5 s (to find a slow round).
    Gears in SolidCraft: `d.spur_gear` / `d.ring_gear` (SolidCraft's own editable Gear feature). A planetary:
    `scdesign.planetary(zs, zp, zr, n, m)` first: it refuses a layout that cannot be built (tooth sum, equal spacing,

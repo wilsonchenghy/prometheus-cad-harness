@@ -1,13 +1,14 @@
 """The look tier's red flag: a made part that reads as boxes (its flat share) - Dec 9."""
-from build123d import Box, Cylinder, Sphere
+from build123d import Box, Sphere
 
-from cad_bench.agent_build import FLAT_RED, flat_share
+from cad_bench.agent_build import SHARP_RED, sharp_edges
 
 
-def test_boxes_are_flagged_and_rounded_forms_are_not():
-    assert flat_share(Box(40, 20, 10) + Box(10, 10, 30)) > FLAT_RED
-    assert flat_share(Sphere(20)) < FLAT_RED
-    assert flat_share(Cylinder(20, 10)) > 0.3          # (a puck: two flat faces of three - a judgement, near the line)
+def test_unioned_blocks_are_flagged_and_rounded_forms_are_not():
+    assert sharp_edges(Box(40, 20, 10) + Box(10, 10, 30))[0] > SHARP_RED
+    assert sharp_edges(Sphere(20))[0] == 0
+    b = Box(40, 20, 10)
+    assert sharp_edges(b.fillet(3, b.edges()))[0] < SHARP_RED
 
 
 def test_link_curves_pass_through_every_station_without_overshoot(tmp_path):
@@ -23,3 +24,20 @@ def test_link_curves_pass_through_every_station_without_overshoot(tmp_path):
     assert (tmp_path / "s.png").exists() is False
     link_sketch(st, tmp_path / "s.png")
     assert (tmp_path / "s.png").stat().st_size > 1000
+
+
+def test_view_solid_is_the_intersection_of_its_views():
+    import os, sys
+    import pytest
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "occ_services"))
+    import scdesign
+    try:
+        d = scdesign.Design()
+    except Exception as e:                              # noqa: BLE001
+        pytest.skip(f"no SolidCraft: {e}")
+    # an L in side view (x, z) and a 20 wide strip in plan (x, y): a 20 thick L, sharp corners
+    side = ([(0, 0), (60, 0), (60, 10), (10, 10), (10, 50), (0, 50)], [0.0] * 6)
+    plan = ([(0, -10), (60, -10), (60, 10), (0, 10)], [0.0] * 4)
+    scdesign.view_solid(d, "l", side=side, plan=plan)
+    v = d.measure("l")["l"]["volume_mm3"]
+    assert abs(v - 20 * (60 * 10 + 10 * 40)) < 1.0

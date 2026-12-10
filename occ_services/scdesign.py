@@ -3355,6 +3355,45 @@ def hull_profile(circles) -> tuple:
     return pts, res_r
 
 
+def view_solid(d: "Design", name: Optional[str], side=None, plan=None, front=None, pad: float = 2.0) -> str:
+    """A part as an engineer drafts it: its outlines in up to three views, each ``(points, radii)`` with every
+    corner's radius (inside corners too: the bend of a bracket, the root of an arm) - ``side`` in (x, z), ``plan``
+    in (x, y), ``front`` in (y, z) - each extruded through the part and intersected: one solid whose transitions are
+    drawn, not a union of blocks. A design arc goes in ONE view (a round end in plan, a root in side); the edges'
+    rounding is ``edge_break`` after - the same round drawn in two views meets itself in a diagonal mitre (the YAM
+    wrist's R14 in side and front, Dec 9). Cut pockets and holes after.
+    Dec 9: the YAM copy's yoke as two views built in 4.6 s with every edge a designed round, where lofted shells
+    unioned left creases SolidCraft could not fillet (1 of 5)."""
+    import numpy as np
+    views = {k: v for k, v in (("side", side), ("plan", plan), ("front", front)) if v is not None}
+    if len(views) < 2:
+        raise ValueError("view_solid: two views at least")
+    ext = {"x": [], "y": [], "z": []}
+    for k, (pts, _r) in views.items():
+        a = np.asarray(pts, float)
+        u, v = {"side": ("x", "z"), "plan": ("x", "y"), "front": ("y", "z")}[k]
+        ext[u] += [a[:, 0].min(), a[:, 0].max()]
+        ext[v] += [a[:, 1].min(), a[:, 1].max()]
+    lo = {k: min(v) - pad for k, v in ext.items() if v}
+    hi = {k: max(v) + pad for k, v in ext.items() if v}
+    bodies = []
+    for k, (pts, radii) in views.items():
+        if k == "side":
+            pl = {"origin": [0.0, hi["y"], 0.0], "x_dir": [1.0, 0.0, 0.0], "y_dir": [0.0, 0.0, 1.0]}  # (toward -y)
+            t = hi["y"] - lo["y"]
+        elif k == "plan":
+            pl = {"origin": [0.0, 0.0, lo["z"]], "x_dir": [1.0, 0.0, 0.0], "y_dir": [0.0, 1.0, 0.0]}  # (toward +z)
+            t = hi["z"] - lo["z"]
+        else:
+            pl = {"origin": [lo["x"], 0.0, 0.0], "x_dir": [0.0, 1.0, 0.0], "y_dir": [0.0, 0.0, 1.0]}  # (toward +x)
+            t = hi["x"] - lo["x"]
+        bodies.append(d.profile(None, pts, radii, t, plane=pl))
+    out = bodies[0]
+    for b_ in bodies[1:]:                               # (one at a time: intersect with several tools takes their union)
+        out = d.intersect(out, b_)
+    return d.rename(out, name) if name else out
+
+
 def link_curves(stations):
     """the outlines of a link drawn as an engineer sketches one: ``stations`` [{"x", "yc", "hw", "zb", "zt"}] along the
     link (its centreline's y, half width, bottom and top), joined by shape-preserving curves (PCHIP: smooth, no
@@ -3409,7 +3448,8 @@ def link_shell(d: "Design", name: Optional[str], stations, n: float = 2.8, secti
     (Dec 9: the YAM copy's links read as boxes; the owner: "the worst cad"). Sections are superellipses of
     roundness ``n`` (2 = ellipse, 4+ = boxy), spaced closer where the outlines change fast. Cut the motor pockets and
     bolt holes after; see ``link_sketch`` to judge the design in 2D first. ``axis`` "y": lofted along world y (the
-    stations' "x" a position in y, "yc" / "hw" across world x) - a clevis's bridge and far tine."""
+    stations' "x" a position in y, "yc" / "hw" across world x) - a clevis's bridge and far tine; "z": an upright
+    (its "x" a height, "yc" / "hw" across world x, "zb" / "zt" its extent in world y)."""
     import numpy as np
     x0, x1, f = link_curves(stations)
     xs = np.linspace(x0, x1, 400)
@@ -3426,7 +3466,9 @@ def link_shell(d: "Design", name: Optional[str], stations, n: float = 2.8, secti
         yc, hw, zb, zt = f(x)
         secs.append(({"origin": [float(x), 0.0, 0.0], "x_dir": [0.0, 1.0, 0.0], "y_dir": [0.0, 0.0, 1.0]}
                      if axis == "x" else       # (axis "y": the stations' x runs along world y, yc / hw across x -
-                     {"origin": [0.0, float(x), 0.0], "x_dir": [1.0, 0.0, 0.0], "y_dir": [0.0, 0.0, 1.0]},  # a bridge)
+                     {"origin": [0.0, float(x), 0.0], "x_dir": [1.0, 0.0, 0.0], "y_dir": [0.0, 0.0, 1.0]}  # a bridge;
+                     if axis == "y" else       #  axis "z": along world z, yc / hw across x, zb / zt across y)
+                     {"origin": [0.0, 0.0, float(x)], "x_dir": [1.0, 0.0, 0.0], "y_dir": [0.0, 1.0, 0.0]},
                      ("spline", superellipse_section(max(hw, 0.5), zb, max(zt - zb, 1.0), n, n, k=k, y0=yc,
                                                      split=0.5))))
     if not rails:
