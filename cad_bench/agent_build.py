@@ -536,7 +536,28 @@ def look(prog: str, out: str, ref: str = None, size: int = 420, views=("iso", "f
                         + "\n")
         except OSError:
             pass
-    _look_sheet(items, views, size, ref).save(out_p / "look.png")
+    sc_design = g.get("SC_DESIGN")                     # a SolidCraft design: the look is SolidCraft's own render
+    shot_ok = False                                     #  (cad_bench.sc_shot, ~0.3 s a view: what the app shows -
+    if sc_design and os.environ.get("LOOK_SC_SHOT", "1") != "0" and not ref:   # real bought parts, colours, edges;
+        try:                                            #  Dec 10, the owner: "use this as the harness default")
+            from cad_bench.sc_shot import VIEWS, shot
+            from PIL import Image as _Im, ImageDraw as _Dr
+            vs = [v for v in views if v in VIEWS]
+            sheet = _Im.new("RGB", (size * len(vs), size), "white")
+            for i_, v in enumerate(vs):
+                f_ = str(out_p / f"_shot_{v}.png")
+                shot(str(sc_design), f_, *VIEWS[v], size=size)
+                im_ = _Im.open(f_).convert("RGB")
+                _Dr.Draw(im_).text((6, 6), v, fill=(40, 40, 40))
+                sheet.paste(im_, (i_ * size, 0))
+                os.remove(f_)
+            sheet.save(out_p / "look.png")
+            shot_ok = True
+            summary["look_renderer"] = "solidcraft"
+        except BaseException as e:                      # noqa: BLE001  (no moving joint, an old SolidCraft: the mesh
+            summary["sc_shot_error"] = str(e)[:200]     #  render below)
+    if not shot_ok:
+        _look_sheet(items, views, size, ref).save(out_p / "look.png")
     not_ready = []                                      # (fasteners first: a design shown to a person without the
     try:                                                #  screws JOINS names is not a design yet - Dec 9, the owner;
         import kinematics                               #  the check is a contact test, ~1 s)

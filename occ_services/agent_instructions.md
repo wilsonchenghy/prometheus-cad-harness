@@ -101,6 +101,11 @@ The method the agent follows, round by round. Read by `.claude/skills/prometheus
    on the output, 4 at r 19 on the back). The look tier says NOT READY TO SHOW while a JOINS entry names screws the
    model lacks, and the checked tiers fail it. Real bought parts: `vendor_parts.actuator(key, face, look)` (the
    maker's model, MAKER_MODELS), placed once per type and instanced (`assembly(..., instances=)`).
+   Pictures of a SolidCraft design come from SolidCraft itself: the look tier renders look.png with its headless
+   renderer (cad_bench.sc_shot, ~0.3 s a view - real bought parts, colours, edges, as the app shows them); a still
+   or a pose: `python -m cad_bench.sc_shot DESIGN.sc OUT.png [--yaw -0.3 --pitch 0.3] [--views iso,front,top]`.
+   The harness's mesh render is only the fallback (a design with no moving joint). Never show a hand-made mesh
+   render: one with boxes for motors that failed to mesh reached the owner (Dec 10).
    Showing a design to the user in SolidCraft: ALWAYS `python -m cad_bench.show_sc DESIGN.sc` (a fresh snapshot
    each time) - `open` on a design the app already has open shows the old version (Dec 9: the owner judged a
    version from rounds ago).
