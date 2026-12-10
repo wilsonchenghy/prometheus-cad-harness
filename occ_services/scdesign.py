@@ -1327,7 +1327,7 @@ class Design(Library):
 
     def _edge_break_now(self, body, size, keep, chamfer, max_len, budget_s) -> dict:
         if self.j is not None:
-            q = {"g": "edge_break", "body": body, "size": float(size), "chamfer": bool(chamfer),
+            q = {"g": "edge_break", "v": EB_VERSION, "body": body, "size": float(size), "chamfer": bool(chamfer),
                  "max_len": float(max_len), "budget_s": float(budget_s), "keep": _code_sig(keep)}
             note = self.j.group(q, lambda: self._edge_break_memo(body, size, keep, chamfer, max_len, budget_s))
             if self.j.replayed_group and isinstance(note, dict) and note.get("left_sharp"):
@@ -1551,7 +1551,7 @@ class Design(Library):
         sharp; ``edge`` is {"mid", "start", "end", "length", "edge" (build123d)}. When the whole set will not take
         the size at once, chains that will are found by halving, then the rest at half the size, as pcad does."""
         if self.j is not None:                        # (one journal entry: a replay skips the edge search and the
-            q = {"eb": body, "size": float(size), "chamfer": bool(chamfer), "max_len": float(max_len),
+            q = {"eb": body, "v": EB_VERSION, "size": float(size), "chamfer": bool(chamfer), "max_len": float(max_len),
                  "budget_s": float(budget_s), "keep": _code_sig(keep)}   #  fillet calls it made, when the body and
             return self.j.span(q, lambda: self._edge_break(body, size, keep, chamfer, max_len, budget_s))  # the rule
         return self._edge_break(body, size, keep, chamfer, max_len, budget_s)                          # are as before)
@@ -1632,6 +1632,32 @@ class Design(Library):
         whole_ok = os.environ.get("SC_EB_OCCT_FIRST", "1") == "0" or occt_all(rows, size)
         if whole_ok and attempt(rows, size):
             return {"edges": len(rows), "applied": len(rows), "size": size}
+        if whole_ok:                                   # (OCCT rounds it all, SolidCraft would not: the whole set at
+            for f_ in (0.5, 0.25):                      #  a smaller size first - every edge the same smaller round
+                if size * f_ >= 0.75 and attempt(rows, size * f_):   # reads finished; some rounded and some
+                    self.notes.append({"body": body, "asked": size, "edge_break_all_at": size * f_,   # sharp leaves
+                                       "edges": len(rows)})                                            # half-rounded
+                    return {"edges": len(rows), "applied": len(rows), "size": size * f_}               # corners)
+        if not whole_ok and os.environ.get("SC_EB_GREEDY", "1") != "0":
+            # the largest set OCCT rounds at this size (milliseconds a probe, longest edges first), asked of
+            # SolidCraft in one call; what is left at half the size, then a quarter - every edge rounded at the most
+            # it takes, none left sharp because SolidCraft's 5-20 s refusals ran out the budget (Dec 9: the YAM
+            # wrist 19 of 23 edges sharp, link3 11 of 12 - half-rounded corners, a round stopping dead)
+            good = []
+            for e in sorted(rows, key=lambda e_: -e_["length"]):
+                if occt_all(good + [e], size):
+                    good.append(e)
+            if good and attempt(good, size):
+                note = {"edges": len(rows), "applied": len(good), "size": size}
+                if len(good) < len(rows) and size / 2 >= 0.75:
+                    sub = self._edge_break(body, size / 2, keep, chamfer, max_len, budget_s)
+                    note["applied"] += int(sub.get("applied") or 0)
+                    note["then"] = sub
+                left = len(rows) - note["applied"]
+                if left > 0:
+                    note.update({"left_sharp": left, "body": body, "asked": size})
+                    self.notes.append(dict(note))
+                return note
 
         def halve(es, r, ok, budget):
             """the largest groups of ``es`` that take ``r`` under ``ok``, by halving; the rest"""
@@ -2138,7 +2164,10 @@ class _DiskMemo:
             pass
 
 
-_EB_MEMO = _DiskMemo("edge_break_memo2.jsonl")
+EB_VERSION = 4                                         # (the edge-break search's version: in its memo and journal
+#   keys, so a better search re-runs instead of replaying the old one's answers)
+_EB_MEMO = _DiskMemo(f"edge_break_memo{EB_VERSION}.jsonl")   # (the search's version: 3 = OCCT-greedy, Dec 9 - a better
+#   search must not replay the old one's answers)
 
 
 def _corner(solid) -> tuple:
