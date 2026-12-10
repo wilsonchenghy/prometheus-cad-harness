@@ -547,7 +547,11 @@ def look(prog: str, out: str, ref: str = None, size: int = 420, views=("iso", "f
         summary["fasteners_s"] = round(time.time() - t_j, 2)
     except Exception as e:                              # noqa: BLE001
         summary["fasteners_error"] = str(e)[:200]
-    try:                                                # RED FLAG: a made part that reads unfinished (Dec 9, the
+    if os.environ.get("FORM_PROBES") == "1":            # (narrow form probes - sharp edges, bulk - are tools to call
+        pass                                            #  when a view round shows something: cad_bench.form_probe;
+    try:                                                #  not gates every round, Dec 10 the owner) RED FLAG: a made
+        if os.environ.get("FORM_PROBES") != "1":        #  part that reads unfinished (Dec 9, the
+            raise _SkipProbes()
         t_f = time.time()                               #  owner: "if any user sees that they will give up forever"):
         bought = [str(p_) for p_ in (g.get("PURCHASED") or [])]   # sharp edges - blocks unioned, shells creased
         form_ok = g.get("FORM_OK") if isinstance(g.get("FORM_OK"), dict) else {}   # into each other, edges unbroken
@@ -577,6 +581,8 @@ def look(prog: str, out: str, ref: str = None, size: int = 420, views=("iso", "f
                                  f"or make it from bent sheet - set PROCESS for how it is made; FORM_OK if the mass "
                                  f"is its job")
         summary["form_s"] = round(time.time() - t_f, 2)
+    except _SkipProbes:
+        pass
     except Exception as e:                              # noqa: BLE001
         import traceback as _tb
         summary["form_error"] = _tb.format_exc()[-600:]
@@ -753,6 +759,10 @@ def sharp_edges(shape, deg: float = 20.0):
             rows.append((round(e.length, 1), tuple(round(c, 1) for c in p)))
     rows.sort(reverse=True)
     return (sum(r[0] for r in rows) / math.sqrt(area) if area else 0.0), rows[:4]
+
+
+class _SkipProbes(Exception):
+    """the look tier's narrow form probes are off by default (FORM_PROBES=1 runs them; cad_bench.form_probe on demand)"""
 
 
 REVIEW_CHECKLIST = [                                    # the bar: would a designer with 10 years' experience make this

@@ -110,6 +110,10 @@ The method the agent follows, round by round. Read by `.claude/skills/prometheus
    Targets: a round ~30 s, a fix done in 1-3 rounds as a professional mechanical engineer would - think first
    (every place the change touches, the part close up and from the top, its load path and neighbours), then make
    all related edits in ONE round; a round much slower than ~30 s is a regression to find at once (SC_TIMES=1).
+   Narrow checks are tools, not gates: the round shows the design (views, a top view, junctions.png) and the eye
+   judges it; when it sees something - a part that looks thick, a corner that looks unfinished - measure it with
+   `python -m cad_bench.form_probe DESIGN.sc PART` (sharp edges, bulk). A narrow rule that fires on good parts gets
+   trimmed (Dec 10, the owner: a radius-family count blocked a good yoke; a load-path metric flagged an L-shaped link).
    Choosing what to work on is judgement, not arithmetic: look at the renders as a senior designer and take the
    worst-LOOKING part first; what the user has said about a part outranks anything you compute (a part they called
    fine stays; one they called the worst comes first); scores and flags (RED FLAG, BUILD HABIT) only point at
