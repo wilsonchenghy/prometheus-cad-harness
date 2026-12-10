@@ -129,6 +129,10 @@ class Design(Library):
         t0 = time.time()
         got = self._io({"c": command, "p": params},
                        lambda: self.s.batch([{"command": command, "params": params}], verbose=True), mutating=True)
+        if os.environ.get("SC_TIMES"):                 # (and the time per command type: a hundred small commands of
+            _CMD_T.setdefault(command, [0, 0.0])        #  0.3 s - an assembly's placements and joints - never showed as
+            _CMD_T[command][0] += 1                     #  "slow" one by one; printed at exit)
+            _CMD_T[command][1] += time.time() - t0
         if os.environ.get("SC_TIMES") and time.time() - t0 > 0.5:   # (SC_TIMES=1: the slow features, for profiling)
             print(f"SC_TIMES {time.time() - t0:6.1f} s  {command} "
                   f"{ {k: v for k, v in params.items() if k in ('body_name', 'target', 'tools', 'bodies', 'name')} }",
@@ -1992,12 +1996,18 @@ class Design(Library):
         self._placed = True
         made = list((got or {}).get("created_bodies") or []) if isinstance(got, dict) else []
         parts_in = {re.sub(r" \(\d+\)$", "", b).split("#")[0] for b in made}
-        for b in ([] if keep_names else made):        # (the harness's names: a one-body part takes the placement's
+        bought = len(parts_in) == 1 and len(made) > 1   # (one part of several solids - a maker's motor model: its bodies
+        #   keep the file's names "motor#k"; which part a body belongs to is SolidCraft's component list, and renaming
+        #   16 motors' bodies one by one was most of a 46 s assembly - Dec 10)
+        for b in ([] if keep_names or bought else made):        # (the harness's names: a one-body part takes the placement's
             base = re.sub(r" \(\d+\)$", "", b)        #  name, a part file of several bodies names each
             if len(parts_in) == 1:                    #  <body>_<name>; one part of several solids "p#k" (a bought
                 new = name + (base[base.index("#"):] if "#" in base else "")   # motor) becomes "<name>#k": one
             else:                                     # part again in scraft.parts, not every copy merged into "p")
                 new = f"{base.split('#')[0]}_{name}" + (base[base.index("#"):] if "#" in base else "")
+            if base.startswith("screw_") or "#probe" in base:   # (screws and probes keep their part file's name: each
+                continue                               #  rename makes SolidCraft update every feature using the body,
+            #   so 554 of them cost 50 s of the bimanual's 60 s assembly; nothing finds a screw by its placement name)
             self.run("body.rename", body=b, name=new)
         if not keep_names and len(parts_in) == 1:    # (its exact shape is the part file's own: scraft reads that, not
             rel = os.path.relpath(path, self.target.parent) if self.target else path   # (relative: a clone works)
@@ -3878,6 +3888,18 @@ def assembly(out_path, build_part, names: Sequence[str], params: Optional[dict] 
     _round_time(t_parts, time.time() - t0, reused=False)
     return notes
 
+
+_CMD_T: dict = {}
+
+
+def _print_cmd_times():
+    if _CMD_T:
+        top = sorted(_CMD_T.items(), key=lambda kv: -kv[1][1])[:10]
+        print("SC_TIMES by command: " + ", ".join(f"{k} {n}x {t:.1f} s" for k, (n, t) in top), file=sys.stderr)
+
+
+import atexit as _atexit                              # noqa: E402
+_atexit.register(_print_cmd_times)
 
 ROUND_LIMIT_S = 30.0                                   # (the owner's round: ~30 s, a requirement, not a target)
 

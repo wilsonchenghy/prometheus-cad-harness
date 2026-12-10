@@ -48,7 +48,8 @@ def _occ_bodies(bodies, occ):
                                                                b["body"].split("#")[0] == comp)]
 
 
-def run(design, motors, tool, payload, tol, steps, budget, densities=(), checks=("interference", "joint_sweep", "torque")):
+def run(design, motors, tool, payload, tol, steps, budget, densities=(), checks=("interference", "joint_sweep", "torque"),
+        rating="rated"):
     sys.path[:0] = [str(Path(__file__).resolve().parent.parent / "occ_services")]
     import scraft
     s = scraft.Session(design=Path(design))
@@ -56,6 +57,11 @@ def run(design, motors, tool, payload, tol, steps, budget, densities=(), checks=
     try:
         bodies = _bodies(s)
         real = [b["body"] for b in bodies if _real(b["body"])]
+        owner = {}                                     # (each body's part, from SolidCraft's component list - never from
+        cl0 = s.execute("component.list")              #  a name suffix: names are only a convention, and a bought part's
+        for c in (cl0.get("components", cl0) if isinstance(cl0, dict) else cl0) or []:   # bodies keep their file's)
+            for b_ in (c.get("bodies") or []) if isinstance(c, dict) else []:
+                owner[b_] = c.get("name")
         # 0. every placed part is there: a linked part that failed to insert leaves its component empty - nothing
         #    to collide, nothing to weigh, so every other check passed without it (the bimanual's left wrist bracket)
         comps = s.execute("component.list")
@@ -92,8 +98,8 @@ def run(design, motors, tool, payload, tol, steps, budget, densities=(), checks=
             par = j["name"]                           # (the harness names a joint's parameter as the joint)
             if par not in params:
                 continue
-            a = _occ_bodies(bodies, j["a"].get("occurrence_name", ""))
-            b = _occ_bodies(bodies, j["b"].get("occurrence_name", ""))
+            a = [x["body"] for x in bodies if _real(x["body"]) and owner.get(x["body"]) == j["a"].get("occurrence_name", "").split(":")[0]]
+            b = [x["body"] for x in bodies if _real(x["body"]) and owner.get(x["body"]) == j["b"].get("occurrence_name", "").split(":")[0]]
             if not a or not b:
                 continue
             for v in np.linspace(lo, hi, steps):
@@ -124,18 +130,20 @@ def run(design, motors, tool, payload, tol, steps, budget, densities=(), checks=
 
             mot_vol = {}                               # (a motor's bodies share its datasheet mass by volume)
             for bn, (_, v_) in com.items():
-                if "motor_j" in bn and "#probe" not in bn:
-                    mot_vol[bn.split("#")[0]] = mot_vol.get(bn.split("#")[0], 0.0) + v_
+                ow = owner.get(bn, bn)
+                if "motor_j" in ow and "#probe" not in bn:
+                    mot_vol[ow] = mot_vol.get(ow, 0.0) + v_
 
             def mass_of(bn, vol):
-                mm = re.match(r"(.*)motor_j(\d)", bn)
+                ow = owner.get(bn, bn)
+                mm = re.match(r"(.*)motor_j(\d)", ow)
                 if mm:                                 # (the motor of joint N on this side: its type's sheet mass)
                     jn = next((n for n in jmap if n.startswith(mm.group(1).rstrip("_")) and n.endswith(mm.group(2))), None)
                     typ_ = next((v for rx, v in rules if jn and rx.search(jn)), None)
                     if typ_:
-                        return MOTORS[typ_][2] * vol / max(mot_vol.get(bn.split("#")[0], vol), 1e-9)
+                        return MOTORS[typ_][2] * vol / max(mot_vol.get(ow, vol), 1e-9)
                 for rx, rho in densities:
-                    if rx.search(bn):
+                    if rx.search(bn) or rx.search(owner.get(bn, "")):
                         return vol * rho
                 return vol * DENSITY
 
@@ -155,7 +163,7 @@ def run(design, motors, tool, payload, tol, steps, budget, densities=(), checks=
                     each revolute joint's origin to the next, then to the body's centre (lengths that do not change
                     with pose). Measured in the saved pose instead, the answer moved with the display pose (an elbow
                     bent in it hid 10 % - the owner's grippers turned down showed it, Dec 10)"""
-                    occ = next((k for k in comps if bname.endswith("_" + k) or bname.split("#")[0] == k), None)
+                    occ = owner.get(bname) if owner.get(bname) in comps else None
                     pts = [c]
                     while occ is not None and occ != ch:
                         jn, pa = parent_of.get(occ, (None, None))
@@ -166,7 +174,7 @@ def run(design, motors, tool, payload, tol, steps, budget, densities=(), checks=
                     return sum(float(np.linalg.norm(pts[i] - pts[i + 1])) for i in range(len(pts) - 1)) / 1000.0
 
                 for bname, (c, vol) in com.items():
-                    if "#probe" in bname or not any(bname.endswith("_" + k) or bname.split("#")[0] == k for k in comps):
+                    if "#probe" in bname or owner.get(bname) not in comps:
                         continue
                     m = mass_of(bname, vol)
                     m_tot += m
@@ -174,15 +182,16 @@ def run(design, motors, tool, payload, tol, steps, budget, densities=(), checks=
                 tool_d = 0.0
                 if tool and any(k.endswith(tool) for k in comps):
                     tk = next(k for k in comps if k.endswith(tool))
-                    tb = [(bn, c) for bn, (c, _) in com.items() if bn.endswith("_" + tk)]
+                    tb = [(bn, c) for bn, (c, _) in com.items() if owner.get(bn) == tk]
                     if tb:
                         tool_d = max(reach(bn, c) for bn, c in tb)
                 need = 9.81 * (mom + payload * tool_d)
                 rated = MOTORS[typ][0]
                 torque.append({"joint": name, "motor": typ, "need_Nm": round(need, 2), "rated_Nm": rated,
                                "peak_Nm": MOTORS[typ][1], "moving_kg": round(m_tot, 2),
-                               "ok": need <= rated})
+                               "ok": need <= (MOTORS[typ][1] if rating == "peak" else rated)})
         out["checks"]["torque"] = {"ok": all(t_["ok"] for t_ in torque) if torque else None, "payload_kg": payload,
+                                   "rating": rating, "pose": "fully stretched (worst case)",
                                    "joints": torque}
     finally:
         s.close()
@@ -234,12 +243,15 @@ def main():
                          "are the per-round collision checks - name them to run them here too")
     ap.add_argument("--pose", action="append", default=[],
                     help='a key pose for the views sheet: "LJ3=90 deg;RJ3=90 deg" (repeat for more)')
+    ap.add_argument("--rating", choices=("rated", "peak"), default="rated",
+                    help="the payload held at full stretch within the motors' rated (continuous) or peak torque - the "
+                         "owner's spec for the design (the bimanual: peak, as OpenArm rates its payload)")
     ap.add_argument("--statement", default="")
     a = ap.parse_args()
     motors = dict(kv.split("=", 1) for kv in a.motors.split(",") if "=" in kv)
     dens = [(re.compile(k), float(v) * 1e-6) for k, v in (kv.split("=", 1) for kv in a.density.split(",") if "=" in kv)]
     ck = tuple(a.checks.split(","))
-    out = run(a.design, motors, a.tool, a.payload, a.tol, a.steps, a.budget, dens, ck)
+    out = run(a.design, motors, a.tool, a.payload, a.tol, a.steps, a.budget, dens, ck, a.rating)
     if "views" in ck:                                  # (the sign-off is the engineer looking at it from every side and in
         out["checks"]["views"] = _views(a.design, a.pose)   #  its key poses, then saying pass or fail - the owner, Dec 10)
     ok = all(c.get("ok") is not False for c in out["checks"].values())
