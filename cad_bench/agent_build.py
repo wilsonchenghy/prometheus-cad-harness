@@ -560,9 +560,26 @@ def look(prog: str, out: str, ref: str = None, size: int = 420, views=("iso", "f
                                  f"blocks unioned or unfinished - longest sharp edges (mm, at): {worst}. Draft it in "
                                  f"views (scdesign.view_solid) and edge_break it, or one shell (link_shell); a sharp "
                                  f"edge a job needs: FORM_OK = {{{n!r}: \"why\"}}")
+        proc = g.get("PROCESS") if isinstance(g.get("PROCESS"), dict) else {}
+        for n, segs in named:                           # BULK: solid thicker than the part's process needs
+            if n in form_ok or any(n == b_ or n.startswith(b_) for b_ in bought) or n not in parts:
+                continue
+            ms = [m for m, _ in segs if m is not None]
+            if not ms:
+                continue
+            import trimesh as _tm
+            pr = str(proc.get(n, "fdm"))
+            mx = BULK_MAX.get(pr, 12.0)
+            sh, tk = bulk(_tm.util.concatenate(ms), mx)
+            if sh > 0.25:
+                not_ready.append(f"BULK {n}: {sh:.0%} of its surface backs onto solid thicker than {mx:g} mm (its "
+                                 f"process {pr!r}; thickest {tk:.0f} mm): hollow it (shell), pocket it, thin it, "
+                                 f"or make it from bent sheet - set PROCESS for how it is made; FORM_OK if the mass "
+                                 f"is its job")
         summary["form_s"] = round(time.time() - t_f, 2)
     except Exception as e:                              # noqa: BLE001
-        summary["form_error"] = str(e)[:200]
+        import traceback as _tb
+        summary["form_error"] = _tb.format_exc()[-600:]
     try:                                                # (joints held from one side: named for the review - a wrist
         import kinematics, trimesh                      #  may be, a shoulder or an elbow carrying the arm should not)
         t_s = time.time()
@@ -596,6 +613,27 @@ def look(prog: str, out: str, ref: str = None, size: int = 420, views=("iso", "f
 SHARP_RED = 1.5                                         # (a made part's sharp-edge score above this reads unfinished)
 
 
+BULK_MAX = {"fdm": 10.0, "sla": 8.0, "sheet": 4.0, "cast": 12.0, "cnc": 15.0, "machined": 15.0, "turned": 40.0,
+            "wood": 40.0}                               # (a made part's thickest sensible solid section, mm, by process)
+
+
+def bulk(mesh, max_t: float, n: int = 1500):
+    """(share, thickest): the share of a part's surface (sampled) whose solid behind it, measured by a ray straight
+    in, is thicker than ``max_t``, and the thickest such section (mm). A designer hollows, pockets or thins a part
+    by its process; solid blocks are a beginner's (Dec 9, the owner: a YAM wrist web 36 thick 'unnecessarily
+    thick ... should not have needed me to step in'). ~0.05 s a part."""
+    import numpy as np
+    pts, fi = mesh.sample(n, return_index=True)
+    nr = mesh.face_normals[fi]
+    org = pts - nr * 1e-3
+    loc, ri, _ = mesh.ray.intersects_location(org, -nr, multiple_hits=False)
+    if not len(ri):
+        return 0.0, 0.0
+    t = np.linalg.norm(loc - org[ri], axis=1)
+    thick = t[t > max_t]
+    return float(len(thick)) / n, float(t.max())
+
+
 def sharp_edges(shape, deg: float = 20.0):
     """(score, edges): the length of a part's sharp edges - two faces meeting at over ``deg`` with no round between,
     hole rims left out (circles, cylinders under r 8) - over the square root of its area, and the longest of them
@@ -612,7 +650,7 @@ def sharp_edges(shape, deg: float = 20.0):
     for e, fl in owners.items():
         if len(fl) != 2 or e.geom_type.name == "CIRCLE" or e.length <= 3.0:
             continue
-        if any(f.geom_type.name == "CYLINDER" and f.radius < 8.0 for f in fl):
+        if any(f.geom_type.name == "CYLINDER" and (f.radius or 1e9) < 8.0 for f in fl):
             continue
         p = e.position_at(0.5)
         try:
