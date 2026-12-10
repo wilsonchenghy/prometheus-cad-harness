@@ -453,7 +453,7 @@ def upright(ref, span: float = 45.0, tol: float = 2.0, about_x: float = None):
 
 
 def face_cuts(ref, side: int = 1, step: float = 0.5, min_flat: float = 20.0, min_depth: float = 1.0,
-              tol: float = 0.3) -> list:
+              tol: float = 0.3, axis: str = "z") -> list:
     """the cuts open to the top (``side`` 1) or the bottom (-1) of an upright part, read as a heightmap: a ray down
     (up) at every ``step`` mm finds the reference's first surface; the heights where ``min_flat`` mm2 or more sit
     level are its flats (a channel's floor, a bay's ceiling, a ledge); for each, the region whose surface lies at
@@ -463,6 +463,12 @@ def face_cuts(ref, side: int = 1, step: float = 0.5, min_flat: float = 20.0, min
     from shapely.geometry import box as _box
     from shapely.ops import unary_union
     m = _mesh(ref)
+    if axis != "z":                                     # (along x or y: the axes turned so it is z, the cuts then
+        perm = {"x": [1, 2, 0], "y": [0, 2, 1]}[axis]   #  in that axis's pockets format - points in its view, lo, hi)
+        m = m.copy()
+        m.vertices = m.vertices[:, perm]
+        if np.linalg.det(np.eye(3)[perm]) < 0:
+            m.invert()
     lo, hi = m.bounds
     top = float(hi[2] if side > 0 else lo[2])
     xs = np.arange(lo[0] + step / 2, hi[0], step)
