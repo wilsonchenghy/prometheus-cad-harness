@@ -3495,8 +3495,35 @@ def isogrid_cells(outline, cell: float = 24.0, rib: float = 3.0, margin: float =
     return max((grid(cell * i / 6, h * k / 4) for i in range(6) for k in range(4)), key=len)
 
 
+def isogrid_nodes(cells, outline, rib: float, node_r: float, margin: float, keep_out=()) -> list:
+    """the grid's nodes (where the cells' corners meet) that a relief hole of ``node_r`` fits at: inside the outline
+    less the margin, clear of the cells by half a rib and of the keep-outs - as a perforated plate is drawn"""
+    from shapely.geometry import Point, Polygon
+    area = Polygon(outline).buffer(-margin)
+    for (cx, cy), r in keep_out:
+        area = area.difference(Point(cx, cy).buffer(r + margin))
+    tris = [Polygon(c) for c in cells]
+    corners = [(x, y) for c in cells for x, y in c]
+    groups = []                                      # (a node: the corners of neighbouring cells around it)
+    for x, y in corners:
+        for g in groups:
+            if (g[0][0] - x) ** 2 + (g[0][1] - y) ** 2 < (2.2 * rib) ** 2:   # (corners around a node stand a
+                #   rib back from it each, ~1.7 ribs apart)
+                g.append((x, y))
+                break
+        else:
+            groups.append([(x, y)])
+    out = []
+    for vs in groups:
+        cx, cy = sum(v[0] for v in vs) / len(vs), sum(v[1] for v in vs) / len(vs)
+        hole = Point(cx, cy).buffer(node_r)
+        if len(vs) >= 2 and area.contains(hole) and all(t.distance(hole) >= max(0.8, rib * 0.2) for t in tris):
+            out.append((cx, cy))
+    return out
+
+
 def lighten(d: "Design", body: str, outline, plane: dict, depth: float, cell: float = 24.0, rib: float = 3.0,
-            margin: float = 5.0, keep_out=(), corner: float = 2.0) -> int:
+            margin: float = 5.0, keep_out=(), corner: float = 2.0, node_r: float = 0.0) -> int:
     """cut an isogrid of rounded triangular pockets ``depth`` deep into ``body`` inside ``outline`` (sketch
     coordinates of ``plane``, whose normal points INTO the part), each a feature cut - weight out, stiffness kept,
     the look of an engineered part (Dec 9, the owner: 'people put patterns on parts to reduce weight, like
@@ -3504,6 +3531,11 @@ def lighten(d: "Design", body: str, outline, plane: dict, depth: float, cell: fl
     cells = isogrid_cells(outline, cell, rib, margin, keep_out, corner)
     for c in cells:
         d.profile(None, c, [corner] * len(c), depth, plane=plane, into=body, op="cut")
+    if node_r > 0:                                   # (relief holes at the nodes, as a perforated plate has: the web's
+        for x, y in isogrid_nodes(cells, outline, rib, node_r, margin, keep_out):   # junctions lightened, no
+            d.profile(None, [(x - node_r, y - node_r), (x + node_r, y - node_r), (x + node_r, y + node_r),  # stress
+                             (x - node_r, y + node_r)], [node_r * 0.999] * 4, depth, plane=plane, into=body,  # knot)
+                      op="cut")
     return len(cells)
 
 

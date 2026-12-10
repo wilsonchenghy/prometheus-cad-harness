@@ -160,3 +160,16 @@ def test_assembly_joints_pose_the_parts_from_parameters(tmp_path):
     c = lambda **kw: [round(v, 1) for v in tuple(scraft.parts(out, **kw)["b"].center())]
     assert c(J="0 deg") == [60.0, 0.0, 5.0]
     assert c(J="90 deg") == [40.0, 20.0, 5.0]
+
+
+def test_isogrid_node_holes_sit_between_the_cells():
+    import os, sys
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "occ_services"))
+    from shapely.geometry import Point, Polygon
+    from scdesign import isogrid_cells, isogrid_nodes
+    o = [(0, 0), (120, 0), (120, 80), (0, 80)]
+    cells = isogrid_cells(o, 18, 4, 5)
+    nodes = isogrid_nodes(cells, o, 4, 2.2, 5)
+    assert len(nodes) >= 8
+    for x, y in nodes:                                  # (each relief hole clear of every triangle)
+        assert all(Polygon(c).distance(Point(x, y).buffer(2.2)) >= 0.79 for c in cells)
