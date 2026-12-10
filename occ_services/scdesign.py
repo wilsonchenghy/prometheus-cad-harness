@@ -1677,6 +1677,8 @@ class Design(Library):
             # wrist 19 of 23 edges sharp, link3 11 of 12 - half-rounded corners, a round stopping dead)
             good = []
             for e in sorted(rows, key=lambda e_: -e_["length"]):
+                if time.time() - t0 > budget_s / 2:  # (bounded: one OCCT probe an edge ran past 5 min on a
+                    break                             #  many-edged body - Dec 10)
                 if occt_all(good + [e], size):
                     good.append(e)
             if good and attempt(good, size):
