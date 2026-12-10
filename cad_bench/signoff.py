@@ -48,7 +48,7 @@ def _occ_bodies(bodies, occ):
                                                                b["body"].split("#")[0] == comp)]
 
 
-def run(design, motors, tool, payload, tol, steps, budget, densities=()):
+def run(design, motors, tool, payload, tol, steps, budget, densities=(), checks=("interference", "joint_sweep", "torque")):
     sys.path[:0] = [str(Path(__file__).resolve().parent.parent / "occ_services")]
     import scraft
     s = scraft.Session(design=Path(design))
@@ -58,11 +58,13 @@ def run(design, motors, tool, payload, tol, steps, budget, densities=()):
         real = [b["body"] for b in bodies if _real(b["body"])]
         # 1. the pose as saved
         t = time.time()
+        if "interference" not in checks:
+            budget = 0
         r = s.execute("inspect.interference", bodies=real, skip_within="occurrence", ignore_thread_engagement=True,
-                      budget_s=budget)
+                      budget_s=budget) if budget else {}
         bad = [(round(i.get("volume_mm3") or 0, 1), i.get("a"), i.get("b")) for i in r.get("interferences") or []
                if (i.get("volume_mm3") or 0) > tol]
-        out["checks"]["interference"] = {"ok": not bad and not r.get("budget_exceeded"), "over_tol": sorted(bad)[::-1][:20],
+        out["checks"]["interference"] = {"ok": (not bad and not r.get("budget_exceeded")) if budget else None, "over_tol": sorted(bad)[::-1][:20],
                                          "unchecked": len(r.get("unchecked") or []), "s": round(time.time() - t)}
         # 2. each joint through its range
         joints = []                                    # (the list's sides are ids: inspect gives names and frames)
@@ -76,7 +78,7 @@ def run(design, motors, tool, payload, tol, steps, budget, densities=()):
         params = {p["name"]: p.get("expression") for p in s.execute("parameters.list").get("parameters") or []}
         sweep = []
         t = time.time()
-        for j in joints:
+        for j in (joints if "joint_sweep" in checks else []):
             if j.get("type") != "revolute" or not j.get("limits"):
                 continue
             lo, hi = (float(v) for v in j["limits"])
@@ -93,7 +95,7 @@ def run(design, motors, tool, payload, tol, steps, budget, densities=()):
                 if hit:
                     sweep.append({"joint": j.get("name"), "at_deg": round(float(v), 1), "worst": max(hit)})
             s.execute("parameters.change", name=par, expression=params[par])
-        out["checks"]["joint_sweep"] = {"ok": not sweep, "clashes": sweep[:30], "s": round(time.time() - t)}
+        out["checks"]["joint_sweep"] = {"ok": (not sweep) if "joint_sweep" in checks else None, "clashes": sweep[:30], "s": round(time.time() - t)}
         # 3. torque: each driven joint, everything past it stretched level
         com = {b["body"]: (np.array(b["center"]), b.get("volume") or 0.0) for b in bodies}
         torque = []
@@ -175,18 +177,20 @@ def main():
     ap.add_argument("--steps", type=int, default=7)
     ap.add_argument("--budget", type=float, default=300.0)
     ap.add_argument("--density", default="", help='"regex=g/cm3,..." by body name; the rest aluminium 2.7')
+    ap.add_argument("--checks", default="interference,joint_sweep,torque", help="a subset while iterating; signing runs all")
     ap.add_argument("--statement", default="")
     a = ap.parse_args()
     motors = dict(kv.split("=", 1) for kv in a.motors.split(",") if "=" in kv)
     dens = [(re.compile(k), float(v) * 1e-6) for k, v in (kv.split("=", 1) for kv in a.density.split(",") if "=" in kv)]
-    out = run(a.design, motors, a.tool, a.payload, a.tol, a.steps, a.budget, dens)
+    ck = tuple(a.checks.split(","))
+    out = run(a.design, motors, a.tool, a.payload, a.tol, a.steps, a.budget, dens, ck)
     ok = all(c.get("ok") is not False for c in out["checks"].values())
     out["passed"] = ok
-    out["signed"] = bool(ok and a.statement.strip())
+    out["signed"] = bool(ok and a.statement.strip() and len(ck) == 3)   # (a subset never signs)
     out["statement"] = a.statement.strip() if ok else "NOT SIGNED: a check failed - fix it, then run again"
     Path(str(a.design) + ".signoff.json").write_text(json.dumps(out, indent=1))
     for k, c in out["checks"].items():
-        print(f"{k:13s} {'PASS' if c.get('ok') else ('-' if c.get('ok') is None else 'FAIL')}")
+        print(f"{k:13s} {'PASS' if c.get('ok') else ('skipped' if c.get('ok') is None else 'FAIL')}")
     for t_ in out["checks"].get("torque", {}).get("joints", []):
         print(f"   {t_['joint']:5s} {t_['motor']:7s} needs {t_['need_Nm']:5.2f} N m of {t_['rated_Nm']} rated "
               f"({t_['peak_Nm']} peak), moving {t_['moving_kg']} kg  {'ok' if t_['ok'] else 'OVER'}")
