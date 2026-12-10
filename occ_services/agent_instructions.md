@@ -26,6 +26,12 @@ Every design decision - a new version, a fix, a response to a failed check - sta
 4. **Look against the previous version.** Render the new and the previous side by side at the same view and name
    what got better and anything that got worse; anything worse is fixed before it is shown.
 
+## Working with the owner (Dec 10)
+Autonomous: keep working to the end - every part built, checked, looked at and signed - without asking; ask only a
+choice that is genuinely the owner's (a payload target, a budget). Keep each step short (about 30 s: one part's
+round, one check) so an owner who happens to be around can follow and redirect; answer their question at once, then
+carry on.
+
 ## Done means signed (Dec 10, the owner: "did harness have a writeoff check where agent has to personally sign and vouch it is done")
 
 A design with joints or motors is not done - and is never shown as done - until `python -m cad_bench.signoff
