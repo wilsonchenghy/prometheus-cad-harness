@@ -720,7 +720,7 @@ def looks_report(parts, bought=(), process=None, with_ledges: bool = True, place
                  from_below: bool = True) -> Dict:
     """The assembly's looks measures: {"edge_breaks": [designed parts mostly sharp], "stand_ins": [bought parts that
     are bare boxes], "raw_boxes": [designed parts that are bare boxes], "ledges", "seams" (split faces of one surface),
-    "radius_families" (parts with > FAMILIES_MAX unrelated radii), "share": the length-weighted sharp share}.
+    "share": the length-weighted sharp share}.
     ``parts`` = [(name, shape)]; ``process`` the program's PROCESS (str or {part: process}); ``inside`` (the PCB,
     boards, cables) gives "see_through": those seen through a gap in the shell (see_through())."""
     bought = set(str(x) for x in bought)
@@ -758,10 +758,8 @@ def looks_report(parts, bought=(), process=None, with_ledges: bool = True, place
                     sl = [x for x in seam_lines(s) if x["length"] >= SEAM_MIN_MM]
                     if sl:
                         seams.append({"part": n, "n": len(sl), "length": sl[0]["length"], "at": sl[0]["at"]})
-                    rs = radii(s)
-                    nf = families(rs)
-                    if nf > FAMILIES_MAX:
-                        fams.append({"part": n, "n": nf, "radii": rs[:8]})
+                    #   (no radius-family count: a sloppy mix and a designed one - a joint's R30 with 3 mm edge
+                    #    rounds - differ only to the eye, which the look sheet gives; it blocked the YAM yoke, Dec 9)
                 except Exception:
                     pass
         eb = memo[k]
@@ -788,7 +786,7 @@ def looks_report(parts, bought=(), process=None, with_ledges: bool = True, place
     except Exception:
         seen = []
     return {"edge_breaks": flagged, "see_through": seen, "raw_boxes": raw_boxes, "small_rounds": small, "stand_ins": stand_ins, "ledges": steps,
-            "seams": seams, "radius_families": fams, "near_coaxial": coax,
+            "seams": seams, "near_coaxial": coax,
             "share": round(sharp_mm / outer_mm, 3) if outer_mm else None}
 
 

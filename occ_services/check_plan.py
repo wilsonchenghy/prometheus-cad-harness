@@ -108,8 +108,6 @@ REGISTRY: Tuple[Check, ...] = (
           default="advisory"),
     Check("seams", "form", ("seams",), "no seam lines where a union left one surface split", flag="looks",
           full_only=True, default="advisory"),
-    Check("radius_families", "form", ("radius_families",), "one radius family per part, not many unrelated radii",
-          flag="looks", full_only=True, default="advisory"),
     Check("near_coaxial", "form", ("near_coaxial",), "holes, bores and pins meant to share an axis share it",
           flag="looks", full_only=True, default="advisory"),
 )

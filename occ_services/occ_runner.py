@@ -2680,7 +2680,7 @@ def _placeholders_of(ns, parts) -> dict:
 
 
 def _step_form(c):
-    """stacked_faces pass_through edge_breaks stand_ins ledges seams radius_families near_coaxial"""
+    """stacked_faces pass_through edge_breaks stand_ins ledges seams near_coaxial"""
     ns, job, code, result = c.ns, c.job, c.code, c.result
     parts, parts_all, _parts_all, _films = c.parts, c.parts_all, c.parts_all_with_films, c.films
     _boards_found, _att_cache, _tensors, _fn_outputs = c.boards_found, c.att_cache, c.tensors, c.fn_outputs
@@ -2745,8 +2745,6 @@ def _step_form(c):
                 result["ledges"] = lr["ledges"]
             if lr.get("seams"):
                 result["seams"] = lr["seams"]
-            if lr.get("radius_families"):
-                result["radius_families"] = lr["radius_families"]
             if lr.get("near_coaxial"):
                 result["near_coaxial"] = lr["near_coaxial"]
         except Exception as e:

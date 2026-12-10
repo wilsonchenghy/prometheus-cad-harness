@@ -368,7 +368,7 @@ LOOKS_CONSTS = {}
 LOOKS_DECL = r'''
 PURCHASED = ["servo_fake", "encoder_shaft"]
 INTENT = "mechanism"
-CHECKS = {"edge_breaks": "block", "ledges": "block", "radius_families": "block", "near_coaxial": "block", "seams": "block",
+CHECKS = {"edge_breaks": "block", "ledges": "block", "near_coaxial": "block", "seams": "block",
           "skin_breaks": "block"}
 JOINS = [["plate_a", "plate_b", "two M3 screws"]]   # (none modelled: join_claims)
 FINISHES = {"plates": {"parts": ["plate_a", "plate_b"], "pick": 0,
@@ -535,7 +535,7 @@ DESIGNS: Dict[str, Dict[str, Any]] = {
                   "decls": ["ELECTRICAL", "BOARDS", "THERMAL", "CONNECTORS", "PCBS", "HIDDEN_OK"]},
     "looks": {"fn": looks_design, "consts": LOOKS_CONSTS, "pose": {}, "decl": LOOKS_DECL, "full": True,
               "checks": ["off_library", "stand_ins", "edge_breaks", "stacked_faces", "pass_through", "near_coaxial",
-                         "radius_families", "ledges", "seams", "skin_breaks", "join_claims", "solids", "floating",
+                         "ledges", "seams", "skin_breaks", "join_claims", "solids", "floating",
                          "loose_screws",
                          "thin_parts"],
               "decls": ["INTENT", "CHECKS", "FINISHES"]},

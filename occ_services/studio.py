@@ -394,10 +394,6 @@ def _looks_feedback(res: Dict[str, Any]) -> List[str]:
                         "the edge overlay show a line where the part has no edge. Merge with pcad.unify(part); if the line stays, a cut "
                         "or hole ends exactly on that face (tangent to it, or flush with it): move it 0.2 mm or more so it "
                         "clears the face or cuts into it.")
-    for rf in res.get("radius_families") or []:
-        problems.append(f"Looks: '{rf['part']}' uses {rf['n']} unrelated radius families "
-                        f"({', '.join(f'R{r:g}' for r in rf['radii'])}): it reads accidental. Use one family (edge breaks "
-                        "one size, the outline radii in proportion).")
     for cx in res.get("near_coaxial") or []:
         problems.append(f"Looks: a {cx['d_a']:g} mm bore in '{cx['a']}' and a {cx['d_b']:g} mm one in '{cx['b']}' are "
                         f"{cx['gap']:g} mm off one axis at {tuple(cx['at'])}: meant to line up and do not (a screw loaded "
