@@ -316,7 +316,31 @@ def arcs_to_corners(segs):
     return _snap(out_p) if len(_snap(out_p)) == len(out_p) else out_p, out_r
 
 
-def outlines_arcs(ref, tol: float = 0.08, views=("plan", "side", "front")) -> dict:
+def profile_polygon(pts, radii, seg: int = 8):
+    """the outline a profile's (points, corner radii) draws, as a shapely polygon (each round as its arc)"""
+    from shapely.geometry import Polygon
+    P = np.array(pts, float)
+    n = len(P)
+    out = []
+    for i in range(n):
+        a, v, b = P[i - 1], P[i], P[(i + 1) % n]
+        r = radii[i] if i < len(radii) else 0.0
+        u1, u2 = v - a, b - v
+        l1, l2 = np.linalg.norm(u1), np.linalg.norm(u2)
+        if r <= 0 or l1 < 1e-9 or l2 < 1e-9:
+            out.append(tuple(v))
+            continue
+        u1, u2 = u1 / l1, u2 / l2
+        turn = np.arccos(np.clip(np.dot(u1, u2), -1, 1))
+        t = min(r * np.tan(turn / 2), 0.5 * l1, 0.5 * l2)
+        p0, p1 = v - u1 * t, v + u2 * t
+        for k in range(seg + 1):                       # (a quadratic Bezier through the corner: close to the arc)
+            w = k / seg
+            out.append(tuple((1 - w) ** 2 * p0 + 2 * (1 - w) * w * v + w ** 2 * p1))
+    return Polygon(out).buffer(0)
+
+
+def outlines_arcs(ref, tol: float = 0.08, views=("plan", "side", "front"), max_dev: float = 0.03) -> dict:
     """outlines as lines and true arcs (segment + arcs_to_corners): (points, radii) per view"""
     from shapely.geometry import Polygon
     m = _mesh(ref)
@@ -324,5 +348,66 @@ def outlines_arcs(ref, tol: float = 0.08, views=("plan", "side", "front")) -> di
     for v in views:
         p = _largest(_silhouette(m, VIEWS[v]))
         dense = np.array(Polygon(p.exterior).simplify(0.02, preserve_topology=True).exterior.coords)[:-1]
-        out[v] = arcs_to_corners(segment(dense, tol))
+        cand = arcs_to_corners(segment(dense, tol))
+        try:                                           # (checked against the reference's own outline: a view whose
+            dev = profile_polygon(*cand).symmetric_difference(Polygon(p.exterior)).area / Polygon(p.exterior).area
+        except Exception:                              # noqa: BLE001
+            dev = 1.0
+        if dev > max_dev:                              #  arcs mis-segment - a small part of sharp corners - falls
+            cand = rounded(p.exterior)                 #  back to the fitted-corner trace; Dec 10)
+        out[v] = cand
     return out
+
+
+def pocket_chains(ref, axis: str = "z", step: float = 1.0, min_area: float = 8.0, min_levels: int = 4) -> list:
+    """pockets whose shape changes gradually along ``axis`` (a sloped channel, a curved cradle): each followed from
+    slice to slice as a chain [(level, points)], for ``lofted_pocket`` - one smooth cut, not a stack of steps"""
+    from shapely.geometry import Polygon
+    from functools import reduce
+    m = _mesh(ref)
+    view, k = AXES[axis]
+    sil = _largest(_silhouette(m, VIEWS[view]))
+    lo, hi = float(m.bounds[0][k]), float(m.bounds[1][k])
+    normal = [0.0, 0.0, 0.0]
+    normal[k] = 1.0
+    open_, done = [], []
+    for z in np.arange(lo + step / 2, hi, step):
+        sec = m.section(plane_origin=[z if i == k else 0.0 for i in range(3)], plane_normal=normal)
+        rings = [] if sec is None else [Polygon(e[:, list(VIEWS[view])]) for e in sec.discrete if len(e) >= 3]
+        cover = reduce(lambda a, b: a.symmetric_difference(b), [r.buffer(0) for r in rings], Polygon())
+        hull = sil.intersection(_band(m, k, z, view))
+        miss = hull.difference(cover.buffer(0.05)).buffer(-0.3).buffer(0.3)
+        comps = [c for c in (miss.geoms if hasattr(miss, "geoms") else [miss])
+                 if c.area >= min_area and c.distance(hull.boundary) > 0.3]   # (inside the outline: a pocket)
+        nxt = []
+        for c in comps:
+            hit = next((ch for ch in open_ if ch[-1][1].intersects(c)), None)   # (the same pocket one slice on:
+            if hit is not None:                                               #  it overlaps its last section)
+                open_.remove(hit)
+                hit.append((float(z), c))
+                nxt.append(hit)
+            else:
+                nxt.append([(float(z), c)])
+        done += open_
+        open_ = nxt
+    done += open_
+    out = []
+    for ch in done:
+        if len(ch) >= min_levels:
+            out.append([(z, _resample(c, 32)) for z, c in ch])
+    return out
+
+
+def _resample(poly, n: int = 32) -> list:
+    """a polygon's outline as n points evenly along it, starting from its point of greatest x+y (so sections of
+    one chain start alike and the loft between them does not twist)"""
+    from shapely.geometry import LinearRing
+    p = _largest(poly).simplify(0.1, preserve_topology=True)
+    ring = LinearRing(p.exterior.coords)
+    if not ring.is_ccw:
+        ring = LinearRing(list(ring.coords)[::-1])
+    L = ring.length
+    pts = [ring.interpolate(L * i / n) for i in range(n)]
+    xy = [(q.x, q.y) for q in pts]
+    s = max(range(n), key=lambda i: xy[i][0] + xy[i][1])
+    return [tuple(map(float, q)) for q in xy[s:] + xy[:s]]
