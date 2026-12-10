@@ -95,3 +95,23 @@ def test_isogrid_cells_fit_inside_and_clear_keep_outs():
     for c in cells:
         t = Polygon(c)
         assert inner.contains(t) and t.distance(Point(60, 30)) >= 10 + 5 - 1e-6
+
+
+def test_saved_design_is_coloured_and_hides_its_probes(tmp_path):
+    import os, sys
+    import pytest
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "occ_services"))
+    import scdesign, scraft
+    from build123d import Box, Pos
+    try:
+        d = scdesign.Design()
+    except Exception as e:                              # noqa: BLE001
+        pytest.skip(f"no SolidCraft: {e}")
+    d.box_corner("plate", (40, 20, 5), (0, 0, 0))
+    d.shape("motor_m", Pos(10, 10, 5) * Box(8, 8, 8))
+    p = str(tmp_path / "t.sc")
+    d.save(p)
+    look = lambda b: [s["look"] for s in d.run("appearance.chain", target={"body": b})["steps"] if s.get("look")][0]
+    assert look("plate")["color"] in ("#eeece8", [238, 236, 232])
+    assert look("motor_m")["color"] in ("#1b1c1f", [27, 28, 31])
+    assert sorted(scraft.parts(p)) == ["motor_m", "plate"]          # (the hidden probe still places the bought part)

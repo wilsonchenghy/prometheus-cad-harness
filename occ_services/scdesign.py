@@ -1044,6 +1044,13 @@ class Design(Library):
                 self.run("appearance.assign", bodies=bs, color=c)
             except scraft.SolidCraftError as e:      # (colour is no reason to lose a build: noted)
                 self.notes.append({"paint": c, "error": str(e)[:160]})
+        try:                                          # the harness's own helpers out of sight: each bought part's
+            probes = [b_ for b_ in self.bodies() if str(b_).endswith("#probe")]   # placement tetrahedron (98 on
+            if probes:                                #  the YAM arm: dots floating in the model, Dec 9) and the
+                self.run("browser.visibility", visible=False, items=probes)   # sketches the features were drawn on
+            self.run("browser.visibility", visible=False, folder="sketches")
+        except scraft.SolidCraftError as e:
+            self.notes.append({"hide": "probes / sketches", "error": str(e)[:160]})
 
     def fuse(self, target: str, *tools: str, feature=None) -> str:
         tools = [t for t in tools if t]
