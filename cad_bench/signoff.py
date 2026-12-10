@@ -109,11 +109,12 @@ def run(design, motors, tool, payload, tol, steps, budget, densities=(), checks=
         if motors:
             rules = [(re.compile(k), v) for k, v in motors.items()]
             jmap = {j.get("name"): j for j in joints if j.get("type") == "revolute"}
-            children = {}
+            children, parent_of = {}, {}
             for j in joints:
                 pa = j["a"].get("occurrence_name", "").split(":")[0]
                 ch = j["b"].get("occurrence_name", "").split(":")[0]
                 children.setdefault(pa, []).append(ch)
+                parent_of[ch] = (j.get("name"), pa)
 
             def subtree(c):
                 out_ = [c]
@@ -148,20 +149,34 @@ def run(design, motors, tool, payload, tol, steps, budget, densities=(), checks=
                 ch = (j["b"]["occurrence_name"]).split(":")[0]
                 comps = subtree(ch)
                 m_tot, mom = 0.0, 0.0
+
+                def reach(bname, c):
+                    """the farthest the body can be from this joint's axis in ANY pose: the chain stretched straight -
+                    each revolute joint's origin to the next, then to the body's centre (lengths that do not change
+                    with pose). Measured in the saved pose instead, the answer moved with the display pose (an elbow
+                    bent in it hid 10 % - the owner's grippers turned down showed it, Dec 10)"""
+                    occ = next((k for k in comps if bname.endswith("_" + k) or bname.split("#")[0] == k), None)
+                    pts = [c]
+                    while occ is not None and occ != ch:
+                        jn, pa = parent_of.get(occ, (None, None))
+                        if jn in jmap:
+                            pts.append(np.array(jmap[jn]["a"]["frame"]["origin"]))
+                        occ = pa
+                    pts.append(o)
+                    return sum(float(np.linalg.norm(pts[i] - pts[i + 1])) for i in range(len(pts) - 1)) / 1000.0
+
                 for bname, (c, vol) in com.items():
                     if "#probe" in bname or not any(bname.endswith("_" + k) or bname.split("#")[0] == k for k in comps):
                         continue
                     m = mass_of(bname, vol)
-                    r = c - o
-                    d = float(np.linalg.norm(r - np.dot(r, z) * z)) / 1000.0   # (m: off the axis - level, the worst case)
                     m_tot += m
-                    mom += m * d
+                    mom += m * reach(bname, c)
                 tool_d = 0.0
                 if tool and any(k.endswith(tool) for k in comps):
-                    tb = [c for bn, (c, _) in com.items() if bn.endswith("_" + next(k for k in comps if k.endswith(tool)))]
+                    tk = next(k for k in comps if k.endswith(tool))
+                    tb = [(bn, c) for bn, (c, _) in com.items() if bn.endswith("_" + tk)]
                     if tb:
-                        r = max(tb, key=lambda c: np.linalg.norm((c - o) - np.dot(c - o, z) * z)) - o
-                        tool_d = float(np.linalg.norm(r - np.dot(r, z) * z)) / 1000.0
+                        tool_d = max(reach(bn, c) for bn, c in tb)
                 need = 9.81 * (mom + payload * tool_d)
                 rated = MOTORS[typ][0]
                 torque.append({"joint": name, "motor": typ, "need_Nm": round(need, 2), "rated_Nm": rated,
