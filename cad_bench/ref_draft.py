@@ -377,8 +377,10 @@ def pocket_chains(ref, axis: str = "z", step: float = 1.0, min_area: float = 8.0
         cover = reduce(lambda a, b: a.symmetric_difference(b), [r.buffer(0) for r in rings], Polygon())
         hull = sil.intersection(_band(m, k, z, view))
         miss = hull.difference(cover.buffer(0.05)).buffer(-0.3).buffer(0.3)
-        comps = [c for c in (miss.geoms if hasattr(miss, "geoms") else [miss])
-                 if c.area >= min_area and c.distance(hull.boundary) > 0.3]   # (inside the outline: a pocket)
+        comps = [c for c in (miss.geoms if hasattr(miss, "geoms") else [miss])   # (inside the outline: a pocket;
+                 if c.area >= min_area and (c.distance(hull.boundary) > 0.3 or    #  open through it - a channel, a
+                                            2 * c.area / c.length >= 3.0)]       #  bay - when 3 mm+ wide: a thin
+        #   miss along the outline is a curved outer face, not a cut; the tilted mount's channel, Dec 10)
         nxt = []
         for c in comps:
             hit = next((ch for ch in open_ if ch[-1][1].intersects(c)), None)   # (the same pocket one slice on:
