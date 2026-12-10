@@ -3766,6 +3766,25 @@ def assembly(out_path, build_part, names: Sequence[str], params: Optional[dict] 
               file=sys.stderr)
     for got in got_all:
         notes += [n for n in (got or []) if n not in notes]
+    t_parts = time.time() - t_asm
+    # the assembly itself (placements, joints, parameters) is made again only when what defines it changed: unchanged,
+    # the saved design refreshes its links to the rebuilt parts and is saved - seconds, where making ~50 placements and
+    # ~50 joints again took ~60 s every round however small the edit (Dec 10, the owner: "what would even be the
+    # motivation for a non fast path ... remove any non fast path")
+    key = hashlib.sha1(json.dumps([list(names), params, instances, joints, colors, ground], sort_keys=True,
+                                  default=str).encode()).hexdigest()
+    kf = scraft.sidecar(out_path) / "assembly_key.txt"
+    if not connect and Path(out_path).exists() and kf.exists() and kf.read_text() == key:
+        t0 = time.time()
+        s = scraft.Session(design=Path(out_path))
+        try:
+            s.execute("component.update_links")
+            s.save(out_path)
+        finally:
+            s.close()
+        _round_time(t_parts, time.time() - t0, reused=True)
+        return notes
+    t0 = time.time()
     d = Design(target=out_path, connect=connect, log=log)
     if colors:                                         # (the parts' palette on the assembly's occurrences too: one
         d.colors = dict(colors)                        #  palette, the file opening as the parts are painted)
@@ -3819,9 +3838,26 @@ def assembly(out_path, build_part, names: Sequence[str], params: Optional[dict] 
     # each assembly parameter a part also declares is pushed into it when it changes (scraft: SolidCraft's link
     # overrides take values, not the assembly's expressions: component.set_link_parameters, 0.02 s a part)
     (scraft.sidecar(out_path) / "links.json").write_text(json.dumps(links, indent=1, sort_keys=True))
+    kf.write_text(key)
     notes += [n for n in d.notes if n not in notes]
     d.close()
+    _round_time(t_parts, time.time() - t0, reused=False)
     return notes
+
+
+ROUND_LIMIT_S = 30.0                                   # (the owner's round: ~30 s, a requirement, not a target)
+
+
+def _round_time(t_parts: float, t_asm: float, reused: bool) -> None:
+    """every assembly build says where its time went, and says so loudly past the owner's 30 s round - a slow path
+    nobody notices is how rounds drifted to 95 s"""
+    tot = t_parts + t_asm
+    msg = (f"[assembly] parts {t_parts:.1f} s, assembly {'links refreshed' if reused else 'made'} {t_asm:.1f} s, "
+           f"total {tot:.1f} s")
+    if tot > ROUND_LIMIT_S:
+        slow = "parts" if t_parts >= t_asm else ("assembly (placements / joints changed)" if not reused else "links")
+        msg += f"  OVER THE {ROUND_LIMIT_S:.0f} s ROUND - slowest: {slow}"
+    print(msg, file=sys.stderr)
 
 
 def in_processes(fn, jobs, workers: int | None = None) -> list:
