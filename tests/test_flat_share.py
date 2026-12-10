@@ -115,3 +115,12 @@ def test_saved_design_is_coloured_and_hides_its_probes(tmp_path):
     assert look("plate")["color"] in ("#eeece8", [238, 236, 232])
     assert look("motor_m")["color"] in ("#1b1c1f", [27, 28, 31])
     assert sorted(scraft.parts(p)) == ["motor_m", "plate"]          # (the hidden probe still places the bought part)
+
+
+def test_gripper_sizing_finds_the_rail_limit():
+    import os, sys
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "occ_services"))
+    from sizing import rack_pinion_gripper
+    s = rack_pinion_gripper("damiao_j4310", 1.0, 16, payload_kg=1.5, max_object_mm=60)
+    assert 180 < s["force_per_finger_rated_n"] < 200 and 30 < s["force_needed_n"] < 45
+    assert s["reach_mm"] == 80 and any("cap the gripper motor" in w for w in s["warnings"])
