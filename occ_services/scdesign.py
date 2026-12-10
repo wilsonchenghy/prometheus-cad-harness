@@ -1023,6 +1023,28 @@ class Design(Library):
             if self.steps:
                 self.steps.pop()
 
+    def _paint(self) -> None:
+        """each body's colour set in the design (SolidCraft's appearance.assign), as the renders show it: ``colors``
+        ({body: "#rrggbb"}) first, then bought parts (inserted shapes, BOUGHT_PREFIXES) graphite, the rest
+        BODY_COLOR - one call per colour. A design opened in SolidCraft looks as it renders."""
+        try:
+            names = [b_ for b_ in self.bodies() if not str(b_).startswith("_")]
+        except scraft.SolidCraftError:
+            return
+        own = dict(getattr(self, "colors", None) or {})
+        bought = {r[0] for r in (getattr(self, "_inserted", None) or [])}
+        groups = {}
+        for n in names:
+            base = str(n).split("#")[0]
+            c = own.get(n) or own.get(base) or (BOUGHT_COLOR if base in bought or base.startswith(BOUGHT_PREFIXES)
+                                                else BODY_COLOR)
+            groups.setdefault(c, []).append(n)
+        for c, bs in groups.items():
+            try:
+                self.run("appearance.assign", bodies=bs, color=c)
+            except scraft.SolidCraftError as e:      # (colour is no reason to lose a build: noted)
+                self.notes.append({"paint": c, "error": str(e)[:160]})
+
     def fuse(self, target: str, *tools: str, feature=None) -> str:
         tools = [t for t in tools if t]
         bought = {r[0] for r in (getattr(self, "_inserted", None) or [])}
@@ -1980,6 +2002,7 @@ class Design(Library):
             if self.j.unchanged() and Path(path).exists() and side_ok:
                 return {"unchanged": True}
         self._refuse_monolithic(path)
+        self._paint()
         for t_, n_ in (getattr(self, "_fused", None) or {}).items():
             if n_ >= UNION_WARN and not os.environ.get("SC_UNIONS") and not getattr(self, "allow_unions", False):
                 raise scraft.SolidCraftError(              # (mandatory, Dec 9 the owner: model as a CAD engineer)
@@ -3472,6 +3495,11 @@ def lighten(d: "Design", body: str, outline, plane: dict, depth: float, cell: fl
     for c in cells:
         d.profile(None, c, [corner] * len(c), depth, plane=plane, into=body, op="cut")
     return len(cells)
+
+
+BODY_COLOR, BOUGHT_COLOR = "#e8e6e1", "#2b2e33"          # (every design coloured in SolidCraft itself: made parts
+BOUGHT_PREFIXES = ("motor", "flange", "screw", "brg", "rail", "carriage", "bearing", "nut", "washer")   # warm
+#   white, bought parts graphite - Dec 9, the owner: "SolidCraft also not coloured")
 
 
 UNION_WARN = 3                                         # (a made part fused from this many separate bodies: noted)
