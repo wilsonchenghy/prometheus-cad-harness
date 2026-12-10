@@ -1512,8 +1512,8 @@ class Design(Library):
         if key and os.environ.get("SC_EB_NEAR", "1") != "0":
             near_key = "near:" + hashlib.sha256(json.dumps(
                 [str(self.target), body, size, chamfer, max_len]).encode()).hexdigest()[:24]
-        memo = _EB_MEMO.get(key) if key else None
-        if memo:
+        memo = _EB_MEMO.get(key) if key and not os.environ.get("SC_EB_COLD") else None   # (SC_EB_COLD=1: search
+        if memo:                                       #  afresh - to time the search itself; a build never sets it)
             n0 = len(self.steps)
             try:
                 for kind, picks, r, *kw in memo["calls"]:   # (kw: the call's options, tangent_chain=False...)
@@ -1676,6 +1676,12 @@ class Design(Library):
                 return True
             except scraft.SolidCraftError as e:
                 err[0] = str(e)
+                if chain and not chamfer and "tangent_chain" in err[0] and time.time() - t0 <= budget_s:
+                    try:                               # (SolidCraft's refusal names its own remedy - the tangent chain
+                        do(body, pts, r, tangent_chain=False)   # ran into a wall: retry this set at once with it off,
+                        return True                    #  where the search moved on and spent 6-10 s a refusal; a wrist
+                    except scraft.SolidCraftError as e2:   #  bracket rounded 4 of 18 edges in 37 s - Dec 10)
+                        err[0] = str(e2)
                 return False
 
         # OCCT first (milliseconds): when it will not round the whole set, SolidCraft is not asked for it either -
