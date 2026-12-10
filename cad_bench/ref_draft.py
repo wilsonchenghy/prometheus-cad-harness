@@ -415,7 +415,7 @@ def _resample(poly, n: int = 32) -> list:
     return [tuple(map(float, q)) for q in xy[s:] + xy[:s]]
 
 
-def upright(ref, span: float = 45.0, tol: float = 2.0):
+def upright(ref, span: float = 45.0, tol: float = 2.0, about_x: float = None):
     """a part modelled tilted (a mount set at 20 deg, a sloped base) as its designer drew it: the rotation about x,
     then y, then z that makes its box smallest - its main faces square to the axes, so the three views and slices
     read flats as flats, not as stairs. -> (the mesh upright, the 4x4 matrix that puts it back) or (mesh, None)
@@ -424,6 +424,10 @@ def upright(ref, span: float = 45.0, tol: float = 2.0):
     import trimesh
     m = _mesh(ref).copy()
     T = np.eye(4)
+    if about_x is not None:                             # (a known design angle - read off the STEP's cylinder axes,
+        R = trimesh.transformations.rotation_matrix(np.radians(about_x), (1, 0, 0))   #  which a box search on an
+        m.apply_transform(R)                            #  odd shape can miss: the base's 20 deg cradle read as 36)
+        return m, np.linalg.inv(R)
     for axis in ((1, 0, 0), (0, 1, 0), (0, 0, 1)):
         def vol(a):
             R = trimesh.transformations.rotation_matrix(np.radians(a), axis)
