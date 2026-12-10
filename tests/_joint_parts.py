@@ -15,3 +15,20 @@ def build_part(job):
     n = list(d.notes)
     d.close()
     return n
+
+
+def build_pair(job):
+    """two fingers on a base for the gear-coupling test"""
+    import scdesign
+    group, out_path, log = job
+    d = scdesign.Design(target=out_path, log=log)
+    if group == "base":
+        d.box_corner("base", (60, 20, 5), (-30, -10, -5))
+    elif group == "fl":
+        d.box_corner("fl", (6, 30, 5), (-23, 0, 0))     # (a finger along +y from its pivot at x -20)
+    else:
+        d.box_corner("fr", (6, 30, 5), (17, 0, 0))
+    d.save(out_path)
+    n = list(d.notes)
+    d.close()
+    return n

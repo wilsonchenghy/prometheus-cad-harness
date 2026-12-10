@@ -37,7 +37,9 @@ def shot(design, out, yaw=-0.3, pitch=0.3, distance=None, target=None, size=1000
     if not joint:
         raise SystemExit("sc_shot: the design has no moving joint (SolidCraft's headless renderer is its motion "
                          "exporter): add one, or use the look tier's render")
-    p.update({"joint": joint, "from": 0, "to": 0.01})
+    v0 = (params or {}).get(joint)                     # (driven from its own value: driven from 0 it reset a posed
+    p.update({"joint": joint, "from": v0 if v0 is not None else 0,   #  joint - the Specialist's right finger, Dec 10)
+              "to": f"({v0}) + 0.01 deg" if v0 is not None else 0.01})
     scraft._daemon_batch(D, params or {}, [{"command": "motion.export_animation", "params": p}])
     shutil.move(os.path.join(tmp, "frame-0001.png"), out)
     shutil.rmtree(tmp, ignore_errors=True)

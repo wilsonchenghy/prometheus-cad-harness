@@ -3766,7 +3766,8 @@ def assembly(out_path, build_part, names: Sequence[str], params: Optional[dict] 
         own = set(json.loads(pf.read_text())) if pf.exists() else set()
         if own & set(params or {}):
             links[nm] = sorted(own & set(params or {}))
-    js_ = list(joints or [])                         # (rigid first, then the revolutes from the tip back to the base:
+    gears = [j for j in (joints or []) if j.get("type") == "gear"]   # (couplings: made after the joints they tie)
+    js_ = [j for j in (joints or []) if j.get("type") != "gear"]   # (rigid first, then the revolutes from the tip back to the base:
     js_ = ([j for j in js_ if j.get("type") == "rigid"] +   # each made while its two parts are still where they were
            [j for j in js_ if j.get("type") != "rigid"][::-1])   # drawn - a frame is given in world, and a joint made
     #   base-first swung the next part away from it before its own joint was made; joints list base -> tip)
@@ -3777,14 +3778,17 @@ def assembly(out_path, build_part, names: Sequence[str], params: Optional[dict] 
         #   (the frame's x given, the same both sides: left out, SolidCraft picked each side's own and a rigid joint
         #    turned a motor 90 deg off its link - Dec 10)
         kw = {}                                      #  at the zero pose; a revolute joint at each axis, its angle the
-        if j.get("type", "revolute") == "revolute":  #  parameter's expression - a pose is the parameters, SolidCraft
-            kw["value"] = j.get("value", "0 deg")    #  places the parts (Dec 10: parts posing themselves by
+        if j.get("type", "revolute") == "revolute" and j.get("value", "0 deg") is not None:  #  parameter's expression -
+            kw["value"] = j.get("value", "0 deg")    #  a pose is the parameters, SolidCraft places the parts (parts posing themselves by
             if j.get("limits"):                      #  parameters came apart in a new pose; the owner: "use proper
                 kw["limits"] = [[f"{j['limits'][0]} deg", f"{j['limits'][1]} deg"]]   # joints like Fusion 360")
         kw["flip"] = bool(j.get("flip", True))     # (one frame given both sides, where the parts are: flip keeps the
         #   child in place - unflipped, SolidCraft mates the frames face to face and turns the child over the joint)
         d.run("joint.create", type=j.get("type", "revolute"), name=j.get("name"),
               a={"occurrence": f"{j['parent']}:1", "frame": fr}, b={"occurrence": f"{j['child']}:1", "frame": fr}, **kw)
+    for g_ in gears:                                 # a gear pair: joint b driven by joint a (opposite turn unless
+        d.run("joint.gear", a=g_["a"], b=g_["b"], ra=g_.get("ra", 1.0), rb=g_.get("rb", 1.0),   # internal) - meshed
+              internal=bool(g_.get("internal", False)))   # fingers, a gear train: one parameter drives both
     for k, v in inst_meta.items():                   # (after the groups' meta: a group's stale entry for a part it
         d.meta[k] = v                                #  no longer holds hid an instance's record; Dec 9)
     d.save(out_path)

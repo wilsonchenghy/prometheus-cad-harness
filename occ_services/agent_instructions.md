@@ -136,7 +136,10 @@ is written for SolidCraft first. Old build123d projects stay as they are; port o
    by parameters), `scdesign.assembly(..., joints=[{name, parent, child, origin, axis, value: "J2", limits}],
    ground=BASE)` - a revolute joint at each axis whose angle is the parameter, bought parts and sub-parts rigid to
    the part that carries them ({"type": "rigid"}). A pose is the parameters; SolidCraft places the parts, the
-   checks and the app move the same joints, and the user can drag them. List the joints base -> tip.
+   checks and the app move the same joints, and the user can drag them. List the joints base -> tip. Meshed
+   gears / a gear train: {"type": "gear", "a": "LF", "b": "RF", "ra": .., "rb": ..} (joint b driven by a, its
+   own value None) - one parameter drives both, as the real gears do; create it at the zero pose.
+   Recreating a part from a reference STEP: `cad_bench.ref_draft` (outlines -> view_solid, holes, pockets).
    Model as a mechanical engineer does, a feature tree on ONE body: sketch the main silhouette (exact arcs and
    tangents) and extrude it, then each feature sketched and extruded INTO it - `d.profile(..., into=part,
    op="join"|"cut", taper=deg)` (bosses, ribs, pockets, lightening cut-outs, draft for a cast look) - then fillets,

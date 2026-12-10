@@ -182,3 +182,24 @@ def test_solidcraft_is_the_default_engine(monkeypatch):
     assert not solidcraft_default("make me an rc car in build123d")
     monkeypatch.setenv("PROMETHEUS_ENGINE", "build123d")
     assert not solidcraft_default("make me an rc car")
+
+
+def test_gear_coupled_fingers_open_symmetrically(tmp_path):
+    import os, sys
+    import pytest
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "occ_services"))
+    sys.path.insert(0, os.path.dirname(__file__))
+    import scdesign, scraft
+    from _joint_parts import build_pair
+    try:
+        scdesign.Design()
+    except Exception as e:                              # noqa: BLE001
+        pytest.skip(f"no SolidCraft: {e}")
+    out = str(tmp_path / "g.sc")
+    scdesign.assembly(out, build_pair, ["base", "fl", "fr"], {"GRIP": "0 deg"}, ground="base", joints=[
+        {"name": "LF", "parent": "base", "child": "fl", "origin": (-20, 0, 0), "axis": (0, 0, 1), "value": "GRIP"},
+        {"name": "RF", "parent": "base", "child": "fr", "origin": (20, 0, 0), "axis": (0, 0, 1), "value": None},
+        {"type": "gear", "a": "LF", "b": "RF"}])
+    p = scraft.parts(out, GRIP="30 deg")
+    xl, xr = p["fl"].center().X, p["fr"].center().X
+    assert abs(xl + xr) < 0.2 and xl < -21                 # (mirror images, both turned)
