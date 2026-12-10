@@ -137,3 +137,4 @@ def test_junction_sheet_finds_where_parts_meet(tmp_path):
     c = trimesh.creation.box((10, 10, 10)); c.apply_translation((100, 0, 0))         # (apart)
     named = [("plate", [(a, (230, 230, 230))]), ("block", [(b, (90, 95, 100))]), ("far", [(c, (90, 95, 100))])]
     assert junction_sheet(named, tmp_path / "j.png") == 1 and (tmp_path / "j.png").exists()
+
