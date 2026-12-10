@@ -413,3 +413,26 @@ def _resample(poly, n: int = 32) -> list:
     xy = [(q.x, q.y) for q in pts]
     s = max(range(n), key=lambda i: xy[i][0] + xy[i][1])
     return [tuple(map(float, q)) for q in xy[s:] + xy[:s]]
+
+
+def upright(ref, span: float = 45.0, tol: float = 2.0):
+    """a part modelled tilted (a mount set at 20 deg, a sloped base) as its designer drew it: the rotation about x,
+    then y, then z that makes its box smallest - its main faces square to the axes, so the three views and slices
+    read flats as flats, not as stairs. -> (the mesh upright, the 4x4 matrix that puts it back) or (mesh, None)
+    when no rotation is worth more than ``tol`` degrees. Trace the upright mesh, build it, then ``transform`` the
+    body by the matrix."""
+    import trimesh
+    m = _mesh(ref).copy()
+    T = np.eye(4)
+    for axis in ((1, 0, 0), (0, 1, 0), (0, 0, 1)):
+        def vol(a):
+            R = trimesh.transformations.rotation_matrix(np.radians(a), axis)
+            v = trimesh.transform_points(m.convex_hull.vertices, R)
+            return float(np.prod(v.max(0) - v.min(0)))
+        coarse = min(np.arange(-span, span + 0.01, 1.0), key=vol)
+        best = min(np.arange(coarse - 1.0, coarse + 1.01, 0.1), key=vol)
+        if abs(best) > tol and vol(best) < 0.97 * vol(0.0):
+            R = trimesh.transformations.rotation_matrix(np.radians(best), axis)
+            m.apply_transform(R)
+            T = R @ T
+    return (m, None) if np.allclose(T, np.eye(4)) else (m, np.linalg.inv(T))

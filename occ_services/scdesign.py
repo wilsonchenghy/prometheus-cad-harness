@@ -1340,6 +1340,26 @@ class Design(Library):
                 self.notes.append({"body": body, "blend_inside": r, "edges": len(picks), "made": made})
             return {"edges": len(picks), "made": made}
 
+    def heal_slivers(self, body: str, width: float = 0.3) -> int:
+        """the faces under ``width`` mm wide that two near-coincident cuts leave (a 0.06 mm step along a channel's
+        edge reads as a hairline across the part in every render): each deleted and its gap healed (SolidCraft's
+        Delete Face), one at a time so a refusal keeps the rest. -> how many went."""
+        pts = []
+        for f in self.body_shape(body).faces():
+            bb = f.bounding_box()
+            span = max(bb.size.X, bb.size.Y, bb.size.Z)
+            if span > 2 * width and f.area / span < width:
+                c = f.center()
+                pts.append([c.X, c.Y, c.Z])
+        done = 0
+        for p in pts:
+            try:
+                self.run("face.delete", faces=[p], body=body)
+                done += 1
+            except scraft.SolidCraftError:
+                pass
+        return done
+
     def edge_break(self, body: str, size: float, keep: Optional[Callable[[dict], bool]] = None,
                    chamfer: bool = False, max_len: float = 0.0, budget_s: float = 30.0) -> dict:
         """``_edge_break_search``, remembered: the search is the slow part of a build (each fillet SolidCraft
