@@ -79,3 +79,94 @@ def compare(ref, shape) -> dict:
     d, _ = cKDTree(a.sample(20000)).query(b.sample(20000))
     return {"ref_cm3": round(a.volume / 1000, 2), "draft_cm3": round(b.volume / 1000, 2),
             "max_gap_mm": round(float(d.max()), 2), "p95_gap_mm": round(float(np.percentile(d, 95)), 2)}
+
+
+AXES = {"z": ("plan", 2), "y": ("side", 1), "x": ("front", 0)}
+_SIL = {}
+
+
+def _band(m, k, z, view):
+    """the region of ``view``'s plane the OTHER two views allow at level ``z`` along axis ``k``: each of them cut by
+    the line at z gives intervals of one in-plane coordinate; their product is the three-view solid's slice"""
+    from shapely.geometry import LineString, box
+    from shapely.ops import unary_union
+    ax = VIEWS[view]
+    big = 1e4
+    region = box(-big, -big, big, big)
+    for other, (i, j) in VIEWS.items():
+        if other == view:
+            continue
+        key = (id(m), other)
+        if key not in _SIL:
+            _SIL[key] = _largest(_silhouette(m, (i, j)))
+        sil = _SIL[key]
+        along, cross = (i, j) if j == k else (j, i)   # (the other view's axes: one is k, the other in our plane)
+        line = LineString([(-big, z), (big, z)]) if j == k else LineString([(z, -big), (z, big)])
+        cut = sil.intersection(line)
+        segs = list(cut.geoms) if hasattr(cut, "geoms") else ([cut] if not cut.is_empty else [])
+        ivs = []
+        for sg in segs:
+            cs = [c[0] if j == k else c[1] for c in sg.coords]
+            if len(cs) >= 2:
+                ivs.append((min(cs), max(cs)))
+        coord = along if along != k else cross        # (the in-plane coordinate these intervals measure)
+        u = 0 if ax[0] == coord else 1
+        strips = [box(a_, -big, b_, big) if u == 0 else box(-big, a_, big, b_) for a_, b_ in ivs]
+        region = region.intersection(unary_union(strips)) if strips else region.intersection(box(0, 0, 0, 0))
+    return region
+
+
+def pockets(ref, axis: str = "z", step: float = 0.5, tol: float = 0.3, min_area: float = 6.0,
+            merge: float = 0.3, min_depth: float = 1.5) -> list:
+    """the pockets the outlines miss, as an engineer reads them off a part: the reference sliced along ``axis``
+    every ``step`` mm; at each level, what the view's outline covers but the slice does not is a pocket there;
+    levels with the same pocket shape merge into one depth range -> [(points in the view's plane, lo, hi)], each one
+    ``into=`` cut (the outline extruded from lo to hi along the axis). Exact for stepped prismatic pockets."""
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+    m = _mesh(ref)
+    view, k = AXES[axis]
+    sil = _largest(_silhouette(m, VIEWS[view]))
+    lo, hi = float(m.bounds[0][k]), float(m.bounds[1][k])
+    normal = [0.0, 0.0, 0.0]
+    normal[k] = 1.0
+    open_, done = [], []                                # [poly, z0, z1] being extended / finished
+    for z in np.arange(lo + step / 2, hi, step):
+        sec = m.section(plane_origin=[z if i == k else 0.0 for i in range(3)], plane_normal=normal)
+        if sec is None:
+            cover = Polygon()
+        else:
+            pts = [p for e in sec.discrete for p in [e[:, list(VIEWS[view])]]]
+            rings = [Polygon(p) for p in pts if len(p) >= 3]
+            cover = unary_union([r.buffer(0) for r in rings if r.is_valid or r.buffer(0).area > 0])
+            # (a section's rings: outer loops and holes - their symmetric union is the solid's cut face)
+            from functools import reduce
+            cover = reduce(lambda a, b: a.symmetric_difference(b), [r.buffer(0) for r in rings], Polygon())
+        hull = sil.intersection(_band(m, k, z, view))   # (the three-view solid's own slice: a slope the other views
+        miss = hull.difference(cover.buffer(0.05)).buffer(-0.2).buffer(0.2)   # already cut is not a pocket)
+        comps = [c for c in (miss.geoms if hasattr(miss, "geoms") else [miss]) if c.area >= min_area]
+        edge = hull.boundary                            # (a thin miss on the outline is a curved OUTER face, not a
+        comps = [(c, c.distance(edge) < 0.3) for c in comps]   # pocket: stepped it read as grooves; Dec 10)
+        nxt = []
+        for c, on_edge in comps:
+            hit = next((o for o in open_ if o[0].symmetric_difference(c).area < merge * max(c.area, o[0].area)), None)
+            if hit is not None:                       # (levels alike merge; the range keeps their common shape -
+                open_.remove(hit)                     #  a curved wall stepped, never overcut)
+                hit[0] = hit[0].intersection(c).buffer(0)
+                hit[2] = z + step / 2
+                hit[3] = hit[3] and on_edge
+                nxt.append(hit)
+            else:
+                nxt.append([c, z - step / 2, z + step / 2, on_edge])
+        done += open_
+        open_ = nxt
+    done += open_
+    out = []
+    for c, z0, z1, on_edge in done:
+        if z1 - z0 < min_depth or c.is_empty or c.area < min_area or (on_edge and z1 - z0 < 3.0):
+            continue
+        if hasattr(c, "geoms"):
+            c = _largest(c)
+        p = c.simplify(tol, preserve_topology=True)
+        out.append((_snap([tuple(map(float, q)) for q in list(p.exterior.coords)[:-1]]), round(z0, 2), round(z1, 2)))
+    return out
