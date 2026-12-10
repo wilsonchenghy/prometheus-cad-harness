@@ -1027,6 +1027,9 @@ class Design(Library):
         """each body's colour set in the design (SolidCraft's appearance.assign), as the renders show it: ``colors``
         ({body: "#rrggbb"}) first, then bought parts (inserted shapes, BOUGHT_PREFIXES) graphite, the rest
         BODY_COLOR - one call per colour. A design opened in SolidCraft looks as it renders."""
+        if getattr(self, "_placed", None) and not getattr(self, "colors", None):
+            return                                    # (an assembly shows its linked parts in their own colours: its
+            #   save painted every occurrence the default white over them - Dec 9, the brackets white in SolidCraft)
         try:
             names = [b_ for b_ in self.bodies() if not str(b_).startswith("_")]
         except scraft.SolidCraftError:

@@ -37,9 +37,11 @@ def main():
     parts = scraft.parts(str(sc))
     import trimesh
     pm = []
+    from scdesign import BOUGHT_PREFIXES
     for n, shp in parts.items():
-        try:
-            v, f = shp.tessellate(0.05, 0.08)
+        try:                                             # (the part being designed meshed fine; a bought part - a
+            tol = (0.6, 0.5) if n.split("#")[0].startswith(BOUGHT_PREFIXES) else (0.05, 0.08)   # maker's 10 MB
+            v, f = shp.tessellate(*tol)                  #  motor model - coarse: at 0.05 mm one took 6 min, Dec 9)
             pm.append((n, trimesh.Trimesh([(p.X, p.Y, p.Z) for p in v], f)))
         except Exception:                                # noqa: BLE001
             pass

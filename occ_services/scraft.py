@@ -1294,7 +1294,7 @@ def _session_export(design: Path, out_dir: Path, params: dict) -> None:
     _session_set(e, design, params)
     sess = e["s"]
     info = sess.call("inspect_design", measure=False, sketches=False)
-    names = [b["name"] for b in (info.get("bodies") or []) if b.get("visible", True)]
+    names = [b["name"] for b in (info.get("bodies") or []) if b.get("visible", True) or str(b["name"]).endswith("#probe")]   # (probes are hidden in the design, read here)
     files, cmds = {}, []
     for i, n in enumerate(names):
         f = out_dir / f"{i:03d}.step"
@@ -1405,7 +1405,7 @@ def _daemon_export(design: Path, out_dir: Path, params: dict) -> bool:
         if got is None:
             return False
         info = got[-1] if isinstance(got[-1], dict) else {}
-        names = [b["name"] for b in (info.get("bodies") or []) if b.get("visible", True)]
+        names = [b["name"] for b in (info.get("bodies") or []) if b.get("visible", True) or str(b["name"]).endswith("#probe")]   # (probes are hidden in the design, read here)
         _NAMES[(str(design), mt)] = names
     files, cmds = {}, []
     for i, n in enumerate(names):

@@ -114,7 +114,10 @@ def test_saved_design_is_coloured_and_hides_its_probes(tmp_path):
     look = lambda b: [s["look"] for s in d.run("appearance.chain", target={"body": b})["steps"] if s.get("look")][0]
     assert look("plate")["color"] in ("#eeece8", [238, 236, 232])
     assert look("motor_m")["color"] in ("#1b1c1f", [27, 28, 31])
-    assert sorted(scraft.parts(p)) == ["motor_m", "plate"]          # (the hidden probe still places the bought part)
+    ps = scraft.parts(p)
+    assert sorted(ps) == ["motor_m", "plate"]                      # (the hidden probe still places the bought part,
+    assert len(ps["motor_m"].faces()) == 6                         #  exact: not SolidCraft's faceted re-export -
+    #   hiding probes once made a bearing come back as 37 162 triangles and a part round take 6 min, Dec 9)
 
 
 def test_gripper_sizing_finds_the_rail_limit():

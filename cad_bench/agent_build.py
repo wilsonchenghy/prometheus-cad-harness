@@ -676,6 +676,10 @@ REVIEW_CHECKLIST = [                                    # the bar: would a desig
     "8 Seams and gaps deliberate and even; nothing floating; nothing poking through a skin",
     "9 A product palette: one body colour, one dark, one sparing accent; bought parts in their own colours",
     "10 Part by part (cad_bench.part_round): no lumps of material beyond the job, no parts that read as blocks unioned",
+    "12 Members on their load path: a beam between a clevis's tines runs centred between them, a link joins its "
+    "joints along the line between them; any offset has a stated reason (Dec 9: a forearm hugging one tine)",
+    "11 Every junction looked at CLOSE (a crop where two parts or two features meet): no lip, ledge, sliver or step - "
+    "a whole-arm view hides them (Dec 9: a disc wider than the yoke rode out under it as a lip, called fine from afar)",
 ]
 _REACTIVE_LAST: dict = {}
 _T_WALL = [0.0]                                         # when this command started (a dead worker's round is logged too)
