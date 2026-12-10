@@ -3497,7 +3497,11 @@ def lighten(d: "Design", body: str, outline, plane: dict, depth: float, cell: fl
     return len(cells)
 
 
-BODY_COLOR, BOUGHT_COLOR = "#e8e6e1", "#2b2e33"          # (every design coloured in SolidCraft itself: made parts
+STUDIO = {"shell": "#eeece8", "bracket": "#5d6168", "bought": "#1b1c1f", "steel": "#a9adb2", "dark": "#2c2f33"}
+#   (the default palette, by what a part is made of - covers and shells a calm warm white, machined brackets gunmetal,
+#    motors and fasteners near-black, rails and gears steel; an accent only on something small, if at all. Dec 9:
+#    saturated colour on whole parts read as a toy - the owner: "think more")
+BODY_COLOR, BOUGHT_COLOR = STUDIO["shell"], STUDIO["bought"]          # (every design coloured in SolidCraft itself: made parts
 BOUGHT_PREFIXES = ("motor", "flange", "screw", "brg", "rail", "carriage", "bearing", "nut", "washer")   # warm
 #   white, bought parts graphite - Dec 9, the owner: "SolidCraft also not coloured")
 
