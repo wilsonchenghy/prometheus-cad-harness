@@ -184,18 +184,31 @@ class Design(Library):
                  body_name=name, name=feature)
         return name
 
-    def box_corner(self, name: Optional[str], size: Sequence[Num], corner: Sequence[Num], feature=None) -> str:
+    def box_corner(self, name: Optional[str], size: Sequence[Num], corner: Sequence[Num], feature=None,
+                   into: Optional[str] = None, op: str = "join") -> str:
+        """``into``: a feature of that body (``op`` join / cut), as ``profile``'s"""
+        if into is not None:
+            self.run("solid.box", length=_v(size[0]), width=_v(size[1]), height=_v(size[2]), corner=_p3(corner),
+                     name=feature, operation=op, targets=[into])
+            return into
         name = name or self.tmp("box")
         self.run("solid.box", length=_v(size[0]), width=_v(size[1]), height=_v(size[2]), corner=_p3(corner),
                  body_name=name, name=feature)
+        self.__dict__.setdefault("_prims", set()).add(name)
         return name
 
     def cylinder(self, name: Optional[str], r: Num, h: Num, base: Sequence[Num] = (0, 0, 0), axis="Z",
-                 feature=None) -> str:
-        """A cylinder from the centre of its bottom face ``base`` along ``axis`` (X / Y / Z or [x, y, z])."""
-        name = name or self.tmp("cyl")
+                 feature=None, into: Optional[str] = None, op: str = "join") -> str:
+        """A cylinder from the centre of its bottom face ``base`` along ``axis`` (X / Y / Z or [x, y, z]).
+        ``into``: a feature of that body (``op`` join: a boss / seat; cut: a bore, pocket, seat), as ``profile``'s."""
         ax = axis if isinstance(axis, str) else [_v(a) for a in axis]
+        if into is not None:
+            self.run("solid.cylinder", radius=_v(r), height=_v(h), base=_p3(base), axis=ax, name=feature,
+                     operation=op, targets=[into])
+            return into
+        name = name or self.tmp("cyl")
         self.run("solid.cylinder", radius=_v(r), height=_v(h), base=_p3(base), axis=ax, body_name=name, name=feature)
+        self.__dict__.setdefault("_prims", set()).add(name)
         return name
 
     def cyl_y(self, name: Optional[str], r: Num, y0: float, y1: float, x: Num = 0.0, z: Num = 0.0) -> str:
@@ -296,6 +309,7 @@ class Design(Library):
             return into
         self.run("solid.extrude", distance=_v(height), body_name=name, name=feature, direction=direction,
                  sketch=sk, **kw)
+        self.__dict__.setdefault("_prims", set()).add(name)
         return name
 
     def _fix_loose(self, made) -> list:
@@ -1013,7 +1027,9 @@ class Design(Library):
         tools = [t for t in tools if t]
         bought = {r[0] for r in (getattr(self, "_inserted", None) or [])}
         fu = self.__dict__.setdefault("_fused", {})      # (made bodies fused into each part: a CAD designer adds
-        fu[target] = fu.get(target, 0) + sum(1 for t in tools if t not in bought)   # features, ``into=`` - Dec 9)
+        fu[target] = fu.get(target, 0) + sum(1 for t in tools if t not in bought
+                                             and t in self.__dict__.get("_prims", ()))   # (drawn primitives only: a
+        #   loft or shell fused in is no habit - it cannot be a feature)
         if tools:
             self._verified(target, tools, "join", lambda: self._combine(target, tools, "join", feature))
         return target
@@ -1937,7 +1953,14 @@ class Design(Library):
             side_ok = not (self.exact or self.own or self.meta) or scraft.sidecar(path).exists()
             if self.j.unchanged() and Path(path).exists() and side_ok:
                 return {"unchanged": True}
-        self._refuse_monolithic(path)                 # (after the unchanged return: it asks the server its bodies)            # (and its sidecar: the bought parts' shapes, as written)            # (replayed whole, nothing edited: the file holds it already)
+        self._refuse_monolithic(path)
+        for t_, n_ in (getattr(self, "_fused", None) or {}).items():
+            if n_ >= UNION_WARN and not os.environ.get("SC_UNIONS") and not getattr(self, "allow_unions", False):
+                raise scraft.SolidCraftError(              # (mandatory, Dec 9 the owner: model as a CAD engineer)
+                    f"{t_}: {n_} separately drawn bodies fused into it - model it as a feature tree: one sketch "
+                    f"extruded, then each feature drawn INTO it (profile / cylinder / box_corner with into={t_!r}, "
+                    f"op='join'|'cut'), or view_solid. A special case: Design.allow_unions = True (or SC_UNIONS=1) "
+                    f"with the reason in a comment")                 # (after the unchanged return: it asks the server its bodies)            # (and its sidecar: the bought parts' shapes, as written)            # (replayed whole, nothing edited: the file holds it already)
         kw = {"linked_bodies": False} if self._placed else {}   # (an assembly keeps its links, not its parts' bodies:
         got = self.s.save(str(Path(path).resolve()), overwrite=overwrite, **kw)   # its parts' files hold them)
         # SolidCraft leaves its model cache (every feature's result: an open then reads the bodies instead of

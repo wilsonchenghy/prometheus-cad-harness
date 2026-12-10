@@ -6,6 +6,7 @@ import os
 os.environ.setdefault("PROMETHEUS_LOOK_GATE", "0")   # (tests run checked rounds directly; agents sign off the look first)
 os.environ.setdefault("SC_MONOLITHIC", "1")   # (test fixtures hold many parts in one design on purpose; agents' designs
 #   are refused: tests/test_monolithic.py)
+os.environ.setdefault("SC_UNIONS", "1")       # (fixtures fuse drawn bodies on purpose; agents' designs model features)
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "occ_services"))

@@ -58,3 +58,26 @@ def test_profile_into_a_body_is_one_feature_tree():
     assert sorted(d.bodies()) == ["p"]
     v = d.measure("p")["p"]["volume_mm3"]
     assert abs(v - (60 * 40 * 10 + 20 * 20 * 15 - 10 * 10 * 10)) < 1.0
+
+
+def test_fused_primitives_are_refused_and_features_are_not(tmp_path, monkeypatch):
+    import os, sys
+    import pytest
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "occ_services"))
+    import scdesign, scraft
+    monkeypatch.delenv("SC_UNIONS", raising=False)
+    try:
+        d = scdesign.Design()
+    except Exception as e:                              # noqa: BLE001
+        pytest.skip(f"no SolidCraft: {e}")
+    b = d.box_corner("p", (60, 40, 10), (0, 0, 0))
+    d.cylinder(None, 8, 20, (30, 20, 10), into=b)                  # (a boss, a feature)
+    d.cylinder(None, 4, 10, (10, 10, 0), into=b, op="cut")         # (a hole, a feature)
+    assert sorted(d.bodies()) == ["p"]
+    d.save(str(tmp_path / "ok.sc"))
+    d2 = scdesign.Design()
+    p = d2.box_corner("p", (60, 40, 10), (0, 0, 0))
+    d2.fuse(p, d2.cylinder(None, 8, 20, (30, 20, 10)), d2.cylinder(None, 8, 20, (10, 20, 10)),
+            d2.box_corner(None, (5, 5, 5), (50, 30, 10)))
+    with pytest.raises(scraft.SolidCraftError, match="feature tree"):
+        d2.save(str(tmp_path / "bad.sc"))
