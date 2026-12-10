@@ -3750,7 +3750,7 @@ def assembly(out_path, build_part, names: Sequence[str], params: Optional[dict] 
     notes = []
     jobs = [(nm, str(side / f"{nm}.sc"), log) for nm in names]
     t_asm = time.time()
-    warm = str(out_path) in _ASSEMBLED and os.environ.get("SC_ASSEMBLY_WARM", "1") == "1"
+    warm = str(out_path) in _ASSEMBLED                 # (no switch back to the slow path: the owner, Dec 10)
     if warm:
         got_all = []
         for j in jobs:

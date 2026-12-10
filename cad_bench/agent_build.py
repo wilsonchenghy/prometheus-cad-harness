@@ -1165,7 +1165,7 @@ def _warm_cli() -> int:
     """run this command in a warm worker (occ_services/warm_runner.py: libraries and harness already imported), its
     stdout / stderr this process's own; None when there is no warm server (then it runs here, as before)"""
     import os
-    if os.environ.get("STUDIO_WARM_INNER") or os.environ.get("STUDIO_WARM", "1") == "0":
+    if os.environ.get("STUDIO_WARM_INNER"):            # (always warm: no switch back to the cold path - Dec 10)
         return None
     try:
         import warm_runner

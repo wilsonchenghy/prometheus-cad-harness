@@ -797,7 +797,7 @@ def _memguard():
 
 
 def enabled() -> bool:
-    return os.environ.get("STUDIO_WARM", "1") != "0" and hasattr(socket, "send_fds") and hasattr(os, "fork")
+    return hasattr(socket, "send_fds") and hasattr(os, "fork")   # (no STUDIO_WARM=0 switch: always warm - Dec 10)
 
 
 def _connect(sp: Path, timeout: float = 5.0) -> Optional[socket.socket]:

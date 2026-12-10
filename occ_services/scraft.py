@@ -1768,9 +1768,9 @@ class Session:
 # own "many local clients share one warm session"), so a build script's next run, a MOTION pose's export in a
 # forked worker and the viewer's next round all find the design computed, instead of each starting a CLI and
 # recomputing it (6-30 s on the gallery's designs). Started on demand under a small Python keeper that stops it after
-# SCRAFT_DAEMON_IDLE_S without a request; SCRAFT_DAEMON=0 keeps every session a process of its own, as before.
+# SCRAFT_DAEMON_IDLE_S without a request (always: the switch to a process per session is gone - Dec 10).
 
-DAEMON = os.environ.get("SCRAFT_DAEMON", "1") != "0"
+DAEMON = True                                      # (the warm server always: no switch back to a CLI per session)
 DAEMON_IDLE_S = float(os.environ.get("SCRAFT_DAEMON_IDLE_S", "600"))   # (~80 MB a server, one per part: an
 #   assembly keeps 15; 10 min covers an edit loop (rounds ~30 s apart) and frees them 3x sooner than 30, Dec 10)
 _DAEMONS: dict = {}                                # key -> Session of this process (one HTTP client per server)
