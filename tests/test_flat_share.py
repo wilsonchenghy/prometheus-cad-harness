@@ -41,3 +41,20 @@ def test_view_solid_is_the_intersection_of_its_views():
     scdesign.view_solid(d, "l", side=side, plan=plan)
     v = d.measure("l")["l"]["volume_mm3"]
     assert abs(v - 20 * (60 * 10 + 10 * 40)) < 1.0
+
+
+def test_profile_into_a_body_is_one_feature_tree():
+    import os, sys
+    import pytest
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "occ_services"))
+    import scdesign
+    try:
+        d = scdesign.Design()
+    except Exception as e:                              # noqa: BLE001
+        pytest.skip(f"no SolidCraft: {e}")
+    b = d.profile("p", [(0, 0), (60, 0), (60, 40), (0, 40)], 0.0, 10.0)
+    d.profile(None, [(20, 10), (40, 10), (40, 30), (20, 30)], 0.0, 15.0, z0=10.0, into=b)          # (a boss, flush on it)
+    d.profile(None, [(5, 5), (15, 5), (15, 15), (5, 15)], 0.0, 10.0, z0=0.0, into=b, op="cut")    # (a hole through)
+    assert sorted(d.bodies()) == ["p"]
+    v = d.measure("p")["p"]["volume_mm3"]
+    assert abs(v - (60 * 40 * 10 + 20 * 20 * 15 - 10 * 10 * 10)) < 1.0

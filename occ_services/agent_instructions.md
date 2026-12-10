@@ -101,6 +101,11 @@ The method the agent follows, round by round. Read by `.claude/skills/prometheus
    on the output, 4 at r 19 on the back). The look tier says NOT READY TO SHOW while a JOINS entry names screws the
    model lacks, and the checked tiers fail it. Real bought parts: `vendor_parts.actuator(key, face, look)` (the
    maker's model, MAKER_MODELS), placed once per type and instanced (`assembly(..., instances=)`).
+   Model as a mechanical engineer does, a feature tree on ONE body: sketch the main silhouette (exact arcs and
+   tangents) and extrude it, then each feature sketched and extruded INTO it - `d.profile(..., into=part,
+   op="join"|"cut", taper=deg)` (bosses, ribs, pockets, lightening cut-outs, draft for a cast look) - then fillets,
+   shell, patterns. Never build separate primitive bodies and fuse them (code-CAD habit): part_round prints BUILD
+   HABIT for a part fused from 3+ bodies.
    One form language, as a product: bought motors housed (never a bare can), each made part ONE designed solid,
    never blocks unioned. Draft it as an engineer does: brackets, yokes, cast links in views - `scdesign.view_solid(d,
    name, side=, plan=, front=)` (outlines with every corner's radius, inside roots too; a design arc in one view

@@ -221,9 +221,14 @@ class Design(Library):
         return name
 
     def profile(self, name: Optional[str], points: Sequence[Sequence[float]], radii=0.0, height: Num = 1.0,
-                z0: Num = 0.0, plane: Optional[dict] = None, feature=None, direction: str = "positive") -> str:
+                z0: Num = 0.0, plane: Optional[dict] = None, feature=None, direction: str = "positive",
+                into: Optional[str] = None, op: str = "join", taper: Optional[Num] = None) -> str:
         """pcad's ``rounded_profile``: a closed polygon (sketch x, y) with each corner rounded (one radius or one per
         corner, 0 = sharp), extruded ``height`` along the sketch normal. Default plane: XY at z = ``z0``.
+        ``into``: a feature of that body, as a CAD designer builds a part - the sketch extruded straight into it
+        (``op`` "join" adds, "cut" removes), no second body fused on after (Dec 9: unions of separate bodies left
+        coincident-face failures, the 0.5 mm offsets that dodged them, and creases); returns ``into``. ``taper``:
+        the walls' draft angle in degrees (positive: the far end larger) - a cast part's look.
         ``plane``: {origin, x_dir, y_dir} (numbers) for any other."""
         name = name or self.tmp("prof")
         pts = [_pt2(x, y) for x, y in points]              # expressions: the point follows its parameters
@@ -284,8 +289,13 @@ class Design(Library):
             raise scraft.SolidCraftError(f"profile {name}: the sketch is left with {dof} degrees of freedom: it would "
                                          f"move when a parameter changes")
         self.run("sketch.finish")
+        kw = {"taper": _v(taper)} if taper is not None else {}
+        if into is not None:
+            self.run("solid.extrude", distance=_v(height), name=feature, direction=direction, sketch=sk,
+                     operation=op, targets=[into], **kw)
+            return into
         self.run("solid.extrude", distance=_v(height), body_name=name, name=feature, direction=direction,
-                 sketch=sk)
+                 sketch=sk, **kw)
         return name
 
     def _fix_loose(self, made) -> list:
@@ -1001,6 +1011,9 @@ class Design(Library):
 
     def fuse(self, target: str, *tools: str, feature=None) -> str:
         tools = [t for t in tools if t]
+        bought = {r[0] for r in (getattr(self, "_inserted", None) or [])}
+        fu = self.__dict__.setdefault("_fused", {})      # (made bodies fused into each part: a CAD designer adds
+        fu[target] = fu.get(target, 0) + sum(1 for t in tools if t not in bought)   # features, ``into=`` - Dec 9)
         if tools:
             self._verified(target, tools, "join", lambda: self._combine(target, tools, "join", feature))
         return target
@@ -1960,6 +1973,13 @@ class Design(Library):
                 (side / "meta.json").write_text(_json.dumps(self.meta, indent=1, sort_keys=True))
             elif (side / "meta.json").exists():
                 (side / "meta.json").unlink()
+            for t_, n_ in (getattr(self, "_fused", None) or {}).items():
+                if n_ >= UNION_WARN and not any(isinstance(x, dict) and x.get("union_of_bodies") == t_
+                                                for x in self.notes):
+                    self.notes.append({"union_of_bodies": t_, "fused": n_, "how": (
+                        f"{t_} is {n_ + 1} separate bodies fused: build it as a CAD designer does - one sketch "
+                        f"extruded, then features into it (profile(..., into={t_!r}, op='join'|'cut')), or "
+                        f"view_solid - unions leave slivers, offsets and creases")})
             notes = side / "notes.json"             # (edge_break fallbacks: the build's "rounding" check reads them,
             if self.notes:                          #  as it reads pcad's FILLET_LOG for a build123d program)
                 notes.write_text(_json.dumps(self.notes, indent=1, default=str))
@@ -3353,6 +3373,9 @@ def hull_profile(circles) -> tuple:
     for k in order:                                     #  where its leaving line starts - all at its radius)
         res_r += [float(circles[k][1])] * (sum(1 for x in seq if x[2] == k) + 1)
     return pts, res_r
+
+
+UNION_WARN = 3                                         # (a made part fused from this many separate bodies: noted)
 
 
 def view_solid(d: "Design", name: Optional[str], side=None, plan=None, front=None, pad: float = 2.0) -> str:

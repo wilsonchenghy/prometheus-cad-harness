@@ -67,6 +67,13 @@ def main():
     except Exception as e:                               # noqa: BLE001
         print(f"drawing: {e}")
     print(f"{a.group}: built {t_build:.1f} s, round {time.time() - t0:.1f} s, {len(pm)} parts -> {a.out}")
+    try:                                                 # (how the part was built: separate bodies fused is a
+        import json as _json                             #  code-CAD habit, not a designer's feature tree)
+        for n_ in _json.loads((scraft.sidecar(str(sc)) / "notes.json").read_text()):
+            if isinstance(n_, dict) and n_.get("union_of_bodies"):
+                print("BUILD HABIT:", n_["how"])
+    except (OSError, ValueError):
+        pass
 
 
 if __name__ == "__main__":
