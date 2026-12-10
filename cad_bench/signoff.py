@@ -24,6 +24,18 @@ import numpy as np
 # rated (continuous) / peak torque N m, mass kg: the makers' sheets
 MOTORS = {"DM4340": (9.0, 27.0, 0.362), "DM4310": (3.0, 7.0, 0.300), "DM3507": (0.6, 1.8, 0.100),
           "DM6248": (12.0, 30.0, 0.740), "DM8009": (20.0, 40.0, 0.700)}
+MOTOR_LEN = {"DM4340": 53.4, "DM4310": 46.0, "DM3507": 30.0, "DM6248": 48.0, "DM8009": 61.7}   # mm, the makers' models
+
+
+def _motor_type(occ, motors):
+    """the motor type of a motor occurrence ("L_motor_j3" -> the rule matching joint "LJ3")"""
+    m = re.match(r"(.*?)_?motor_j(\d)", occ or "")
+    if not m:
+        return None
+    jn = f"{m.group(1)}J{m.group(2)}"
+    return next((v for k, v in (motors or {}).items() if re.search(k, jn)), None)
+
+
 DENSITY = 2.7e-6                                       # kg/mm3: aluminium - the worst case for a printed part
 
 
@@ -55,13 +67,15 @@ def run(design, motors, tool, payload, tol, steps, budget, densities=(), checks=
     s = scraft.Session(design=Path(design))
     out = {"design": str(design), "when": time.strftime("%Y-%m-%d %H:%M"), "checks": {}}
     try:
-        bodies = _bodies(s)
-        real = [b["body"] for b in bodies if _real(b["body"])]
-        owner = {}                                     # (each body's part, from SolidCraft's component list - never from
+        owner, place = {}, {}                          # (each body's part, from SolidCraft's component list - never from
         cl0 = s.execute("component.list")              #  a name suffix: names are only a convention, and a bought part's
         for c in (cl0.get("components", cl0) if isinstance(cl0, dict) else cl0) or []:   # bodies keep their file's)
             for b_ in (c.get("bodies") or []) if isinstance(c, dict) else []:
                 owner[b_] = c.get("name")
+            for oc in (c.get("occurrences") or []) if isinstance(c, dict) else []:
+                place[c.get("name")] = np.array(oc.get("transform"), float)   # (row vectors: its last row the origin)
+        bodies = [{"body": b_} for b_ in owner]
+        real = [b["body"] for b in bodies if _real(b["body"])]
         # 0. every placed part is there: a linked part that failed to insert leaves its component empty - nothing
         #    to collide, nothing to weigh, so every other check passed without it (the bimanual's left wrist bracket)
         comps = s.execute("component.list")
@@ -80,14 +94,19 @@ def run(design, motors, tool, payload, tol, steps, budget, densities=(), checks=
         out["checks"]["interference"] = {"ok": (not bad and not r.get("budget_exceeded")) if budget else None, "over_tol": sorted(bad)[::-1][:20],
                                          "unchecked": len(r.get("unchecked") or []), "s": round(time.time() - t)}
         # 2. each joint through its range
-        joints = []                                    # (the list's sides are ids: inspect gives names and frames)
+        occ_name = {}                                  # (occurrence id -> name, from the component list: one call,
+        for c in (cl0.get("components", cl0) if isinstance(cl0, dict) else cl0) or []:   # where a joint.inspect
+            for oc in (c.get("occurrences") or []) if isinstance(c, dict) else []:          # per joint cost 3.5 s -
+                occ_name[oc.get("id")] = oc.get("name")                                       # 120 of a 126 s sign-off)
+        joints = []
         for j in s.execute("joint.list").get("joints") or []:
             if j.get("suppressed"):
                 continue
-            ins = (s.execute("joint.inspect", joint=j["name"]).get("joints") or [{}])[0]
             v0 = (j.get("values") or [{}])[0]
+            fa = j.get("frame_a") or {}
             joints.append({"name": j["name"], "type": j.get("type"), "limits": v0.get("limits"),
-                           "a": ins.get("a", {}), "b": ins.get("b", {})})
+                           "a": {"occurrence_name": occ_name.get(j.get("a"), ""), "frame": fa},
+                           "b": {"occurrence_name": occ_name.get(j.get("b"), ""), "frame": j.get("frame_b") or fa}})
         params = {p["name"]: p.get("expression") for p in s.execute("parameters.list").get("parameters") or []}
         sweep = []
         t = time.time()
@@ -110,7 +129,18 @@ def run(design, motors, tool, payload, tol, steps, budget, densities=(), checks=
             s.execute("parameters.change", name=par, expression=params[par])
         out["checks"]["joint_sweep"] = {"ok": (not sweep) if "joint_sweep" in checks else None, "clashes": sweep[:30], "s": round(time.time() - t)}
         # 3. torque: each driven joint, everything past it stretched level
-        com = {b["body"]: (np.array(b["center"]), b.get("volume") or 0.0) for b in bodies}
+        # centres: exact for the parts; a motor (a maker's model, many detailed bodies: 1.1 s each to measure, 120 of
+        # a 125 s sign-off) at its sheet mass, half its length behind its face - its part file's origin, looking +z
+        parts_b = [b_ for b_ in real if "motor" not in (owner.get(b_) or "")]
+        com = {b["body"]: (np.array(b["center"]), b.get("volume") or 0.0)
+               for b in (s.execute("inspect.center_of_mass", bodies=parts_b).get("bodies") or [])} if parts_b else {}
+        for ow, T in place.items():
+            if "motor" in ow and T.shape == (4, 4):
+                typ_ = _motor_type(ow, motors)
+                L = MOTOR_LEN.get(typ_, 46.0)
+                kg = MOTORS[typ_][2] if typ_ in MOTORS else 0.30   # (a motor on no driven joint - the gripper's -
+                com[ow + "#com"] = (T[3, :3] - 0.5 * L * T[2, :3], kg / DENSITY)   #  a DM-J4310's 0.30 kg)
+                owner[ow + "#com"] = ow
         torque = []
         if motors:
             rules = [(re.compile(k), v) for k, v in motors.items()]
