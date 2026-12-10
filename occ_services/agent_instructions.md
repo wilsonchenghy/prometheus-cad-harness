@@ -11,6 +11,16 @@ build123d path (pcad) is SECONDARY: only when the person asks for it, or a desig
 do (say which, in a comment at the top of the program). It is frozen: bug fixes only, no new features - every new tool
 is written for SolidCraft first. Old build123d projects stay as they are; port one only when the person asks.
 
+## Done means signed (Dec 10, the owner: "did harness have a writeoff check where agent has to personally sign and vouch it is done")
+
+A design with joints or motors is not done - and is never shown as done - until `python -m cad_bench.signoff
+DESIGN.sc --motors 'REGEX=DM4340,...' --density 'REGEX=g/cm3,...' --tool hand --payload KG --statement "..."`
+prints SIGNED. It checks interference at the saved pose, sweeps every joint through its limits, and holds each motor
+to the worst-case torque; it refuses to sign while one fails. The statement says what you checked by eye and why you
+vouch for it. A failing check is fixed in the design (a lighter part, a bigger motor, a limit) - never by loosening
+the check. (The bimanual was called done with its elbow bending into its upper arm and every shoulder motor over its
+rating.)
+
 ## Loop
 
 00. **Ask before choosing materials, processes or bought parts.** Unless the request already says, ask the person (in
