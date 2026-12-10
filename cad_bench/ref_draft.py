@@ -170,3 +170,56 @@ def pockets(ref, axis: str = "z", step: float = 0.5, tol: float = 0.3, min_area:
         p = c.simplify(tol, preserve_topology=True)
         out.append((_snap([tuple(map(float, q)) for q in list(p.exterior.coords)[:-1]]), round(z0, 2), round(z1, 2)))
     return out
+
+
+def _fit_circle(P):
+    """least-squares circle through points P (n x 2) -> (cx, cy, r, rms residual)"""
+    x, y = P[:, 0], P[:, 1]
+    A = np.c_[2 * x, 2 * y, np.ones(len(P))]
+    b = x * x + y * y
+    (cx, cy, c), *_ = np.linalg.lstsq(A, b, rcond=None)
+    r = float(np.sqrt(max(c + cx * cx + cy * cy, 0.0)))
+    res = float(np.sqrt(np.mean((np.hypot(x - cx, y - cy) - r) ** 2)))
+    return cx, cy, r, res
+
+
+def rounded(ring, coarse: float = 1.2, fine: float = 0.05, fit_tol: float = 0.12):
+    """a traced outline as a designer draws it: a coarse polygon of lines, each corner rounded by the radius of the
+    reference's own curve there (a least-squares circle through the original points near the corner, kept when they
+    fit it within ``fit_tol``) - smooth arcs where the part is curved, sharp corners where it is sharp, no facets
+    (Dec 10: polyline traces faceted the Specialist's fingers). ``ring``: a shapely LinearRing / Polygon exterior."""
+    from shapely.geometry import LinearRing, Polygon
+    lr = ring if isinstance(ring, LinearRing) else LinearRing(ring)
+    dense = np.array(Polygon(lr).simplify(fine, preserve_topology=True).exterior.coords)[:-1]
+    cpts = _snap([tuple(map(float, q)) for q in list(Polygon(lr).simplify(coarse, preserve_topology=True)
+                                                     .exterior.coords)[:-1]])
+    n = len(cpts)
+    C = np.array(cpts)
+    radii = []
+    for i in range(n):
+        a, v, b = C[i - 1], C[i], C[(i + 1) % n]
+        la, lb = np.linalg.norm(v - a), np.linalg.norm(b - v)
+        u1, u2 = (v - a) / (la or 1), (b - v) / (lb or 1)
+        turn = float(np.arccos(np.clip(np.dot(u1, u2), -1, 1)))
+        if turn < np.radians(8) or turn > np.radians(172):
+            radii.append(0.0)
+            continue
+        near = dense[np.linalg.norm(dense - v, axis=1) < 0.45 * min(la, lb)]
+        if len(near) < 4:
+            radii.append(0.0)
+            continue
+        *_, r, res = _fit_circle(near)
+        tmax = 0.45 * min(la, lb)                      # (the round must leave each edge half for its neighbour)
+        rmax = tmax / max(np.tan(turn / 2), 1e-6)
+        radii.append(round(min(r, rmax), 2) if res < fit_tol and r < 5 * min(la, lb) else 0.0)
+    return cpts, radii
+
+
+def outlines_rounded(ref, coarse: float = 1.2, views=("plan", "side", "front")) -> dict:
+    """outlines() with each corner's radius fitted to the reference (rounded): (points, radii) per view"""
+    m = _mesh(ref)
+    out = {}
+    for v in views:
+        p = _largest(_silhouette(m, VIEWS[v]))
+        out[v] = rounded(p.exterior, coarse=coarse)
+    return out
