@@ -497,7 +497,8 @@ def face_cuts(ref, side: int = 1, step: float = 0.5, min_flat: float = 20.0, min
     for f in flats:
         sel = P[D >= f - 0.13]
         reg = unary_union([_box(x - step / 2, y - step / 2, x + step / 2, y + step / 2) for x, y in sel])
-        reg = reg.buffer(-0.3).buffer(0.3)
+        reg = reg.buffer(-0.3).buffer(0.3).buffer(-step / 2)   # (within the points measured open: a cell's square
+        #   past its centre reaches over a wall's edge, and a deep cut notches it - teeth along the mount's channel)
         for c in getattr(reg, "geoms", [reg]):
             if c.area < min_flat:
                 continue
