@@ -26,6 +26,11 @@ Every design decision - a new version, a fix, a response to a failed check - sta
 4. **Look against the previous version.** Render the new and the previous side by side at the same view and name
    what got better and anything that got worse; anything worse is fixed before it is shown.
 
+## Say why (Dec 10, the owner)
+Every check, feature, tool or option added to the harness carries a short note where it lives: why it exists (the
+failure it prevents, the case that showed it) and what it is for - two or three lines, not an essay. Anything without
+a stated reason is a candidate for removal, and nothing is kept "just in case".
+
 ## Working with the owner (Dec 10)
 Autonomous: keep working to the end - every part built, checked, looked at and signed - without asking; ask only a
 choice that is genuinely the owner's (a payload target, a budget). Keep each step short (about 30 s: one part's
