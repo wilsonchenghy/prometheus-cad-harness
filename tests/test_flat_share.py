@@ -81,3 +81,17 @@ def test_fused_primitives_are_refused_and_features_are_not(tmp_path, monkeypatch
             d2.box_corner(None, (5, 5, 5), (50, 30, 10)))
     with pytest.raises(scraft.SolidCraftError, match="feature tree"):
         d2.save(str(tmp_path / "bad.sc"))
+
+
+def test_isogrid_cells_fit_inside_and_clear_keep_outs():
+    import os, sys
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "occ_services"))
+    from shapely.geometry import Polygon, Point
+    from scdesign import isogrid_cells
+    outline = [(0, 0), (120, 0), (120, 60), (0, 60)]
+    cells = isogrid_cells(outline, cell=20, rib=3, margin=5, keep_out=[((60, 30), 10)])
+    assert len(cells) > 6
+    inner = Polygon(outline).buffer(-5)
+    for c in cells:
+        t = Polygon(c)
+        assert inner.contains(t) and t.distance(Point(60, 30)) >= 10 + 5 - 1e-6

@@ -3398,6 +3398,53 @@ def hull_profile(circles) -> tuple:
     return pts, res_r
 
 
+def isogrid_cells(outline, cell: float = 24.0, rib: float = 3.0, margin: float = 5.0, keep_out=(),
+                   corner: float = 2.0) -> list:
+    """the triangles of an isogrid that fit inside ``outline`` (2D points) less ``margin``, away from each
+    ``keep_out`` ((x, y), r) circle (bosses, bores) by ``margin``: each cell an equilateral triangle of side ``cell``
+    shrunk by half the ``rib`` - the pockets a designer cuts to take weight out of a plate and keep it stiff"""
+    import math
+    from shapely.geometry import Polygon, Point
+    area = Polygon(outline).buffer(-margin)
+    for (cx, cy), r in keep_out:
+        area = area.difference(Point(cx, cy).buffer(r + margin))
+    if area.is_empty:
+        return []
+    x0, y0, x1, y1 = area.bounds
+    h = cell * math.sqrt(3) / 2
+
+    def grid(dx, dy):
+        out = []
+        j = 0
+        y = y0 - h + dy
+        while y < y1:
+            x = x0 - cell + dx + (cell / 2) * (j % 2)
+            while x < x1:
+                for tri in (((x, y), (x + cell, y), (x + cell / 2, y + h)),
+                            ((x + cell / 2, y + h), (x + cell, y), (x + 1.5 * cell, y + h))):
+                    t = Polygon(tri).buffer(-rib / 2, join_style=2)
+                    if not t.is_empty and t.area > 0.1 * cell * cell and area.contains(t):
+                        out.append([tuple(map(float, q)) for q in list(t.exterior.coords)[:-1]])
+                x += cell
+            y += h
+            j += 1
+        return out
+    # (the grid placed as a designer lays it out: the offset that fills the region with the most whole cells)
+    return max((grid(cell * i / 6, h * k / 4) for i in range(6) for k in range(4)), key=len)
+
+
+def lighten(d: "Design", body: str, outline, plane: dict, depth: float, cell: float = 24.0, rib: float = 3.0,
+            margin: float = 5.0, keep_out=(), corner: float = 2.0) -> int:
+    """cut an isogrid of rounded triangular pockets ``depth`` deep into ``body`` inside ``outline`` (sketch
+    coordinates of ``plane``, whose normal points INTO the part), each a feature cut - weight out, stiffness kept,
+    the look of an engineered part (Dec 9, the owner: 'people put patterns on parts to reduce weight, like
+    triangular patterns'). Returns the number of pockets."""
+    cells = isogrid_cells(outline, cell, rib, margin, keep_out, corner)
+    for c in cells:
+        d.profile(None, c, [corner] * len(c), depth, plane=plane, into=body, op="cut")
+    return len(cells)
+
+
 UNION_WARN = 3                                         # (a made part fused from this many separate bodies: noted)
 
 
