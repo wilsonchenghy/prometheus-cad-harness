@@ -367,7 +367,11 @@ def _close_from(lo: int, keep) -> None:
 SESSION: Dict[str, object] = {}
 SESSION_IDLE_S = float(os.environ.get("STUDIO_WARM_SESSION_IDLE_S", "900"))
 DRAIN_S = 2.0                                          # a finished job's output still in flight, at most this long
-MAX_SESSIONS = int(os.environ.get("STUDIO_WARM_MAX_SESSIONS", "0")) or max(4, int(__import__("machine").ram_gb() / 4))
+if str(HERE) not in sys.path:                          # (machine.py sits beside this file: started as a server or as
+    sys.path.insert(0, str(HERE))                      #  -m occ_services.warm_runner it was not importable, the server
+#   never started and every warm round fell back to the cold path unnoticed - Dec 10)
+import machine                                         # noqa: E402
+MAX_SESSIONS = int(os.environ.get("STUDIO_WARM_MAX_SESSIONS", "0")) or max(4, int(machine.ram_gb() / 4))
 HOLDER_INH: List[Optional[int]] = [None]
 
 
