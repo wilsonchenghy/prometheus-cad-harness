@@ -47,6 +47,9 @@ vouch for it. A failing check is fixed in the design (a lighter part, a bigger m
 the check. (The bimanual was called done with its elbow bending into its upper arm and every shoulder motor over its
 rating.)
 
+Collisions are a per-round check, not the sign-off's: after changing a joint or the parts beside it, run
+`python -m cad_bench.joint_check DESIGN.sc LJ3 ...` on the joints touched (both limits and the middle).
+
 ## Loop
 
 00. **Ask before choosing materials, processes or bought parts.** Unless the request already says, ask the person (in
