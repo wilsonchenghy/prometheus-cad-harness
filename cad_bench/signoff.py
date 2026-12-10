@@ -1,0 +1,203 @@
+"""the sign-off a design needs before it is called done: the agent runs it, reads it, and signs it with what it
+checked - it refuses to sign while a check fails. Three checks on the SolidCraft design as it is posed:
+
+- interference: no two bodies of different occurrences overlap more than ``--tol`` mm3 (screws and their probes
+  left out: a screw in an untapped motor housing is a modelling detail, not a clash);
+- joint sweep: each revolute joint stepped through its limits, its child occurrence against its parent - the
+  posed check alone passed an elbow that bent into its upper arm everywhere but the pose (Dec 10);
+- torque: each motor-driven joint holds the worst case - everything past it stretched out level, at
+  ``--payload`` kg on the tool - within its motor's rated (continuous) torque.
+
+    python -m cad_bench.signoff DESIGN.sc --motors "J[0-3]$=DM4340,J[4-6]$=DM4310" --tool hand \\
+        --payload 1.5 --statement "what I checked and why I vouch for it"
+
+Writes DESIGN.signoff.json; exit 0 only when every check passes and a statement is given."""
+import argparse
+import json
+import re
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+# rated (continuous) / peak torque N m, mass kg: the makers' sheets
+MOTORS = {"DM4340": (9.0, 27.0, 0.362), "DM4310": (3.0, 7.0, 0.300), "DM3507": (0.6, 1.8, 0.100),
+          "DM6248": (12.0, 30.0, 0.740), "DM8009": (20.0, 40.0, 0.700)}
+DENSITY = 2.7e-6                                       # kg/mm3: aluminium - the worst case for a printed part
+
+
+def _bodies(s):
+    return [b for b in (s.execute("inspect.center_of_mass").get("bodies") or [])]
+
+
+def _real(name):
+    return "#probe" not in name and not name.startswith("screw_")
+
+
+def _overlap(s, a, b, budget):
+    r = s.execute("inspect.interference", bodies=a, against=b, ignore_thread_engagement=True, budget_s=budget)
+    return [(round(i.get("volume_mm3") or 0, 1), i.get("a"), i.get("b")) for i in r.get("interferences") or []]
+
+
+def _occ_bodies(bodies, occ):
+    """the bodies of an occurrence: their world names end with the component's name or start with it (a placed
+    part file ``link2_L_link2``, a motor instance ``L_motor_j6#1``)"""
+    comp = occ.split(":")[0]
+    return [b["body"] for b in bodies if _real(b["body"]) and (b["body"].endswith("_" + comp) or
+                                                               b["body"].split("#")[0] == comp)]
+
+
+def run(design, motors, tool, payload, tol, steps, budget, densities=()):
+    sys.path[:0] = [str(Path(__file__).resolve().parent.parent / "occ_services")]
+    import scraft
+    s = scraft.Session(design=Path(design))
+    out = {"design": str(design), "when": time.strftime("%Y-%m-%d %H:%M"), "checks": {}}
+    try:
+        bodies = _bodies(s)
+        real = [b["body"] for b in bodies if _real(b["body"])]
+        # 1. the pose as saved
+        t = time.time()
+        r = s.execute("inspect.interference", bodies=real, skip_within="occurrence", ignore_thread_engagement=True,
+                      budget_s=budget)
+        bad = [(round(i.get("volume_mm3") or 0, 1), i.get("a"), i.get("b")) for i in r.get("interferences") or []
+               if (i.get("volume_mm3") or 0) > tol]
+        out["checks"]["interference"] = {"ok": not bad and not r.get("budget_exceeded"), "over_tol": sorted(bad)[::-1][:20],
+                                         "unchecked": len(r.get("unchecked") or []), "s": round(time.time() - t)}
+        # 2. each joint through its range
+        joints = []                                    # (the list's sides are ids: inspect gives names and frames)
+        for j in s.execute("joint.list").get("joints") or []:
+            if j.get("suppressed"):
+                continue
+            ins = (s.execute("joint.inspect", joint=j["name"]).get("joints") or [{}])[0]
+            v0 = (j.get("values") or [{}])[0]
+            joints.append({"name": j["name"], "type": j.get("type"), "limits": v0.get("limits"),
+                           "a": ins.get("a", {}), "b": ins.get("b", {})})
+        params = {p["name"]: p.get("expression") for p in s.execute("parameters.list").get("parameters") or []}
+        sweep = []
+        t = time.time()
+        for j in joints:
+            if j.get("type") != "revolute" or not j.get("limits"):
+                continue
+            lo, hi = (float(v) for v in j["limits"])
+            par = j["name"]                           # (the harness names a joint's parameter as the joint)
+            if par not in params:
+                continue
+            a = _occ_bodies(bodies, j["a"].get("occurrence_name", ""))
+            b = _occ_bodies(bodies, j["b"].get("occurrence_name", ""))
+            if not a or not b:
+                continue
+            for v in np.linspace(lo, hi, steps):
+                s.execute("parameters.change", name=par, expression=f"{v:.1f} deg")
+                hit = [x for x in _overlap(s, a, b, 60) if x[0] > tol]
+                if hit:
+                    sweep.append({"joint": j.get("name"), "at_deg": round(float(v), 1), "worst": max(hit)})
+            s.execute("parameters.change", name=par, expression=params[par])
+        out["checks"]["joint_sweep"] = {"ok": not sweep, "clashes": sweep[:30], "s": round(time.time() - t)}
+        # 3. torque: each driven joint, everything past it stretched level
+        com = {b["body"]: (np.array(b["center"]), b.get("volume") or 0.0) for b in bodies}
+        torque = []
+        if motors:
+            rules = [(re.compile(k), v) for k, v in motors.items()]
+            jmap = {j.get("name"): j for j in joints if j.get("type") == "revolute"}
+            children = {}
+            for j in joints:
+                pa = j["a"].get("occurrence_name", "").split(":")[0]
+                ch = j["b"].get("occurrence_name", "").split(":")[0]
+                children.setdefault(pa, []).append(ch)
+
+            def subtree(c):
+                out_ = [c]
+                for k in children.get(c, []):
+                    out_ += subtree(k)
+                return out_
+
+            mot_vol = {}                               # (a motor's bodies share its datasheet mass by volume)
+            for bn, (_, v_) in com.items():
+                if "motor_j" in bn and "#probe" not in bn:
+                    mot_vol[bn.split("#")[0]] = mot_vol.get(bn.split("#")[0], 0.0) + v_
+
+            def mass_of(bn, vol):
+                mm = re.match(r"(.*)motor_j(\d)", bn)
+                if mm:                                 # (the motor of joint N on this side: its type's sheet mass)
+                    jn = next((n for n in jmap if n.startswith(mm.group(1).rstrip("_")) and n.endswith(mm.group(2))), None)
+                    typ_ = next((v for rx, v in rules if jn and rx.search(jn)), None)
+                    if typ_:
+                        return MOTORS[typ_][2] * vol / max(mot_vol.get(bn.split("#")[0], vol), 1e-9)
+                for rx, rho in densities:
+                    if rx.search(bn):
+                        return vol * rho
+                return vol * DENSITY
+
+            for name, j in jmap.items():
+                typ = next((v for rx, v in rules if rx.search(name)), None)
+                if typ is None:
+                    continue
+                o = np.array(j["a"]["frame"]["origin"])
+                z = np.array(j["a"]["frame"]["z"], float)
+                z /= np.linalg.norm(z)
+                ch = (j["b"]["occurrence_name"]).split(":")[0]
+                comps = subtree(ch)
+                m_tot, mom = 0.0, 0.0
+                for bname, (c, vol) in com.items():
+                    if "#probe" in bname or not any(bname.endswith("_" + k) or bname.split("#")[0] == k for k in comps):
+                        continue
+                    m = mass_of(bname, vol)
+                    r = c - o
+                    d = float(np.linalg.norm(r - np.dot(r, z) * z)) / 1000.0   # (m: off the axis - level, the worst case)
+                    m_tot += m
+                    mom += m * d
+                tool_d = 0.0
+                if tool and any(k.endswith(tool) for k in comps):
+                    tb = [c for bn, (c, _) in com.items() if bn.endswith("_" + next(k for k in comps if k.endswith(tool)))]
+                    if tb:
+                        r = max(tb, key=lambda c: np.linalg.norm((c - o) - np.dot(c - o, z) * z)) - o
+                        tool_d = float(np.linalg.norm(r - np.dot(r, z) * z)) / 1000.0
+                need = 9.81 * (mom + payload * tool_d)
+                rated = MOTORS[typ][0]
+                torque.append({"joint": name, "motor": typ, "need_Nm": round(need, 2), "rated_Nm": rated,
+                               "peak_Nm": MOTORS[typ][1], "moving_kg": round(m_tot, 2),
+                               "ok": need <= rated})
+        out["checks"]["torque"] = {"ok": all(t_["ok"] for t_ in torque) if torque else None, "payload_kg": payload,
+                                   "joints": torque}
+    finally:
+        s.close()
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("design")
+    ap.add_argument("--motors", default="", help='"regex=MOTOR,..." matched against joint names')
+    ap.add_argument("--tool", default="hand", help="the occurrence the payload hangs from (name ends with it)")
+    ap.add_argument("--payload", type=float, default=0.0)
+    ap.add_argument("--tol", type=float, default=20.0)
+    ap.add_argument("--steps", type=int, default=7)
+    ap.add_argument("--budget", type=float, default=300.0)
+    ap.add_argument("--density", default="", help='"regex=g/cm3,..." by body name; the rest aluminium 2.7')
+    ap.add_argument("--statement", default="")
+    a = ap.parse_args()
+    motors = dict(kv.split("=", 1) for kv in a.motors.split(",") if "=" in kv)
+    dens = [(re.compile(k), float(v) * 1e-6) for k, v in (kv.split("=", 1) for kv in a.density.split(",") if "=" in kv)]
+    out = run(a.design, motors, a.tool, a.payload, a.tol, a.steps, a.budget, dens)
+    ok = all(c.get("ok") is not False for c in out["checks"].values())
+    out["passed"] = ok
+    out["signed"] = bool(ok and a.statement.strip())
+    out["statement"] = a.statement.strip() if ok else "NOT SIGNED: a check failed - fix it, then run again"
+    Path(str(a.design) + ".signoff.json").write_text(json.dumps(out, indent=1))
+    for k, c in out["checks"].items():
+        print(f"{k:13s} {'PASS' if c.get('ok') else ('-' if c.get('ok') is None else 'FAIL')}")
+    for t_ in out["checks"].get("torque", {}).get("joints", []):
+        print(f"   {t_['joint']:5s} {t_['motor']:7s} needs {t_['need_Nm']:5.2f} N m of {t_['rated_Nm']} rated "
+              f"({t_['peak_Nm']} peak), moving {t_['moving_kg']} kg  {'ok' if t_['ok'] else 'OVER'}")
+    for k in ("over_tol",):
+        for x in out["checks"]["interference"].get(k, [])[:8]:
+            print("   clash", x)
+    for x in out["checks"]["joint_sweep"].get("clashes", [])[:8]:
+        print("   sweep", x)
+    print("SIGNED" if out["signed"] else "NOT SIGNED")
+    sys.exit(0 if out["signed"] else 1)
+
+
+if __name__ == "__main__":
+    main()

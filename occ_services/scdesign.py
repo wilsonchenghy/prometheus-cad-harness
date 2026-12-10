@@ -3802,6 +3802,10 @@ def assembly(out_path, build_part, names: Sequence[str], params: Optional[dict] 
             kw["value"] = j.get("value", "0 deg")    #  a pose is the parameters, SolidCraft places the parts (parts posing themselves by
             if j.get("limits"):                      #  parameters came apart in a new pose; the owner: "use proper
                 kw["limits"] = [[f"{j['limits'][0]} deg", f"{j['limits'][1]} deg"]]   # joints like Fusion 360")
+        if j.get("type", "revolute") == "revolute":
+            kw["angle"] = 0                          # (SolidCraft's default is "a half turn where that turns b less": the
+            #   bimanual's elbow came out 180 deg off its drawn pose, every pose bending the forearm into the upper arm -
+            #   the owner caught it, Dec 10. At 0 the child is where it was drawn.)
         kw["flip"] = bool(j.get("flip", True))     # (one frame given both sides, where the parts are: flip keeps the
         #   child in place - unflipped, SolidCraft mates the frames face to face and turns the child over the joint)
         d.run("joint.create", type=j.get("type", "revolute"), name=j.get("name"),
