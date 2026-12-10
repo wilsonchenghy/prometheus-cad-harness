@@ -101,6 +101,9 @@ The method the agent follows, round by round. Read by `.claude/skills/prometheus
    on the output, 4 at r 19 on the back). The look tier says NOT READY TO SHOW while a JOINS entry names screws the
    model lacks, and the checked tiers fail it. Real bought parts: `vendor_parts.actuator(key, face, look)` (the
    maker's model, MAKER_MODELS), placed once per type and instanced (`assembly(..., instances=)`).
+   Showing a design to the user in SolidCraft: ALWAYS `python -m cad_bench.show_sc DESIGN.sc` (a fresh snapshot
+   each time) - `open` on a design the app already has open shows the old version (Dec 9: the owner judged a
+   version from rounds ago).
    Every junction is looked at CLOSE: the look tier draws each place two parts meet in junctions.png, and the
    sign-off is refused when that sheet is older than the last edit - a whole-model view hides lips, ledges and
    offsets (Dec 9: a base offset and a lip called fine from a thumbnail, twice).
