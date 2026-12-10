@@ -74,10 +74,20 @@ def compare(ref, shape) -> dict:
     import trimesh
     from scipy.spatial import cKDTree
     a = _mesh(ref)
-    v, f = shape.tessellate(0.05, 0.1)
-    b = trimesh.Trimesh([(p.X, p.Y, p.Z) for p in v], f)
+    try:
+        v, f = shape.tessellate(0.05, 0.1)
+        b = trimesh.Trimesh([(p.X, p.Y, p.Z) for p in v], f)
+    except AttributeError:                              # (a face OCCT cannot mesh - a 0.2 mm2 sliver - fails the
+        ms = []                                         #  whole shape: mesh face by face, that one left out)
+        for fc in shape.faces():
+            try:
+                v, f = fc.tessellate(0.05, 0.1)
+                ms.append(trimesh.Trimesh([(p.X, p.Y, p.Z) for p in v], f))
+            except AttributeError:
+                pass
+        b = trimesh.util.concatenate(ms)
     d, _ = cKDTree(a.sample(20000)).query(b.sample(20000))
-    return {"ref_cm3": round(a.volume / 1000, 2), "draft_cm3": round(b.volume / 1000, 2),
+    return {"ref_cm3": round(a.volume / 1000, 2), "draft_cm3": round(shape.volume / 1000, 2),
             "max_gap_mm": round(float(d.max()), 2), "p95_gap_mm": round(float(np.percentile(d, 95)), 2)}
 
 
@@ -489,4 +499,53 @@ def face_cuts(ref, side: int = 1, step: float = 0.5, min_flat: float = 20.0, min
             z_in, z_out = top - side * f, top + side * 1.0
             out.append((_snap([tuple(map(float, v)) for v in list(p.exterior.coords)[:-1]]),
                         round(min(z_in, z_out), 2), round(max(z_in, z_out), 2)))
+    return out
+
+
+def analytic_bores(step: str, min_span: float = 300.0) -> list:
+    """the round holes and recesses as the STEP itself states them: its concave cylinder faces (the surface faces its
+    axis), faces of one bore (same axis and radius, a hole is often two half faces) pooled, kept when they wrap
+    ``min_span`` deg or more -> [(base point, axis direction, radius, length)], each a ``cylinder(.., into=, op="cut")``
+    exact where a traced outline is a polygon (a jagged rim on a round recess). A partial one (a cradle's side, a
+    fillet) is left to the trace: cutting its full circle would take what the part has."""
+    from build123d import import_step
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.GeomAbs import GeomAbs_Cylinder
+    bores = []
+    for f in import_step(step).faces():
+        a = BRepAdaptor_Surface(f.wrapped)
+        if a.GetType() != GeomAbs_Cylinder:
+            continue
+        c = a.Cylinder()
+        ax = c.Axis()
+        o = np.array([ax.Location().X(), ax.Location().Y(), ax.Location().Z()])
+        d = np.array([ax.Direction().X(), ax.Direction().Y(), ax.Direction().Z()])
+        u0, u1 = a.FirstUParameter(), a.LastUParameter()
+        v0, v1 = a.FirstVParameter(), a.LastVParameter()
+        pm = a.Value((u0 + u1) / 2, (v0 + v1) / 2)
+        p = np.array([pm.X(), pm.Y(), pm.Z()])
+        n = f.normal_at(f.center())
+        radial = p - o - np.dot(p - o, d) * d
+        if np.dot([n.X, n.Y, n.Z], radial) >= 0:        # (normal away from the axis: a boss, not a bore)
+            continue
+        ts = [np.dot(np.array([v.X, v.Y, v.Z]) - o, d) for v in f.vertices()] or [v0, v1]
+        span = np.degrees(u1 - u0)
+        for b in bores:                                 # (one bore: parallel, the same radius and axis line)
+            if abs(b["r"] - c.Radius()) < 0.01 and abs(abs(np.dot(b["d"], d)) - 1) < 1e-4 and \
+                    np.linalg.norm(np.cross(o - b["o"], b["d"])) < 0.01:
+                s = np.sign(np.dot(b["d"], d))
+                b["span"] += span
+                b["t"] += [np.dot(o - b["o"], b["d"]) + s * t for t in ts]
+                break
+        else:
+            bores.append({"o": o, "d": d, "r": c.Radius(), "span": span, "t": list(ts)})
+    out = []
+    for b in bores:
+        if b["span"] < min_span:
+            continue
+        t0, t1 = min(b["t"]), max(b["t"])
+        if t1 - t0 < 0.2:
+            continue
+        out.append(((b["o"] + t0 * b["d"]).round(4).tolist(), b["d"].round(6).tolist(), round(b["r"], 4),
+                    round(t1 - t0, 4)))
     return out

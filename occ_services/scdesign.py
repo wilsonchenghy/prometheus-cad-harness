@@ -1348,7 +1348,7 @@ class Design(Library):
         for f in self.body_shape(body).faces():
             bb = f.bounding_box()
             span = max(bb.size.X, bb.size.Y, bb.size.Z)
-            if span > 2 * width and f.area / span < width:
+            if (span > 2 * width and f.area / span < width) or f.area < 0.5:   # (or tiny: a 0.2 mm2 face OCCT cannot mesh)
                 c = f.center()
                 pts.append([c.X, c.Y, c.Z])
         done = 0
