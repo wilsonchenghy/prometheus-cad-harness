@@ -223,3 +223,106 @@ def outlines_rounded(ref, coarse: float = 1.2, views=("plan", "side", "front")) 
         p = _largest(_silhouette(m, VIEWS[v]))
         out[v] = rounded(p.exterior, coarse=coarse)
     return out
+
+
+def _line_dev(P):
+    a, b = P[0], P[-1]
+    d = b - a
+    L = np.linalg.norm(d)
+    if L < 1e-9:
+        return float(np.max(np.linalg.norm(P - a, axis=1)))
+    nrm = np.array([-d[1], d[0]]) / L
+    return float(np.max(np.abs((P - a) @ nrm)))
+
+
+def segment(dense, tol: float = 0.08, min_arc_pts: int = 5):
+    """a closed outline (n x 2, no repeat) split into lines and circular arcs, each within ``tol``: greedy, from the
+    sharpest corner -> [("line", P) | ("arc", P, (cx, cy, r))] with P the run's points (first == last of previous)"""
+    n = len(dense)
+    v1 = dense - np.roll(dense, 1, axis=0)
+    v2 = np.roll(dense, -1, axis=0) - dense
+    ang = np.abs(np.arctan2(v1[:, 0] * v2[:, 1] - v1[:, 1] * v2[:, 0], (v1 * v2).sum(1)))
+    s = int(np.argmax(ang))
+    P = np.vstack([np.roll(dense, -s, axis=0), dense[s:s + 1]])   # (closed: from the sharpest corner back to it)
+    out, i = [], 0
+    while i < len(P) - 1:
+        j = i + 1
+        while j + 1 < len(P) and _line_dev(P[i:j + 2]) < tol:
+            j += 1
+        jl = j
+        ja, circ = i, None
+        k = i + min_arc_pts - 1
+        while k < len(P):
+            cx, cy, r, _ = _fit_circle(P[i:k + 1])
+            dev = np.max(np.abs(np.hypot(P[i:k + 1, 0] - cx, P[i:k + 1, 1] - cy) - r))
+            if dev >= tol or r > 1e4:
+                break
+            ja, circ = k, (cx, cy, r)
+            k += 1
+        if circ is not None and ja - i > jl - i and ja - i >= min_arc_pts - 1:
+            out.append(("arc", P[i:ja + 1], circ))
+            i = ja
+        else:
+            out.append(("line", P[i:jl + 1]))
+            i = jl
+    return out
+
+
+def _isect(p, d, q, e):
+    """intersection of the line p + t d with q + u e (None when parallel)"""
+    M = np.array([[d[0], -e[0]], [d[1], -e[1]]])
+    if abs(np.linalg.det(M)) < 1e-9:
+        return None
+    t, _ = np.linalg.solve(M, q - p)
+    return p + t * d
+
+
+def arcs_to_corners(segs):
+    """the segments as a profile's (points, radii): line-line junctions sharp corners; each arc split into pieces of
+    90 deg or less, each piece one corner at its end tangents' intersection with the arc's radius - the sketch a
+    designer would draw, one R30 arc not a run of small rounds"""
+    pts, radii = [], []
+    for sg in segs:
+        if sg[0] == "line":
+            pts.append(tuple(sg[1][0])); radii.append(0.0)
+            continue
+        P, (cx, cy, r) = sg[1], sg[2]
+        c = np.array([cx, cy])
+        a0 = np.arctan2(*(P[0] - c)[::-1])
+        a1 = np.arctan2(*(P[-1] - c)[::-1])
+        mid = P[len(P) // 2] - c
+        sweep = (a1 - a0 + np.pi) % (2 * np.pi) - np.pi
+        am = np.arctan2(mid[1], mid[0])
+        if abs(((am - a0 + np.pi) % (2 * np.pi) - np.pi)) > abs(sweep) + 1e-6:   # (the long way round)
+            sweep = sweep - np.sign(sweep) * 2 * np.pi
+        k = max(1, int(np.ceil(abs(sweep) / (np.pi / 2) - 1e-9)))
+        sgn = np.sign(sweep) or 1.0
+        pts.append(tuple(P[0])); radii.append(0.0)    # (the arc's start: a tangent point, dropped below if smooth)
+        for m_ in range(k):
+            t0, t1 = a0 + sweep * m_ / k, a0 + sweep * (m_ + 1) / k
+            p0, p1 = c + r * np.array([np.cos(t0), np.sin(t0)]), c + r * np.array([np.cos(t1), np.sin(t1)])
+            d0 = sgn * np.array([-np.sin(t0), np.cos(t0)])
+            d1 = sgn * np.array([-np.sin(t1), np.cos(t1)])
+            x = _isect(p0, d0, p1, d1)
+            if x is not None:
+                pts.append(tuple(x)); radii.append(float(r))
+    out_p, out_r = [], []                              # (tangent points on a straight run add nothing: dropped)
+    n = len(pts)
+    for i in range(n):
+        a, b, c_ = np.array(pts[i - 1]), np.array(pts[i]), np.array(pts[(i + 1) % n])
+        if radii[i] == 0.0 and _line_dev(np.array([a, b, c_])) < 1e-3 and np.dot(b - a, c_ - b) > 0:
+            continue
+        out_p.append(tuple(map(float, pts[i]))); out_r.append(round(radii[i], 3))
+    return _snap(out_p) if len(_snap(out_p)) == len(out_p) else out_p, out_r
+
+
+def outlines_arcs(ref, tol: float = 0.08, views=("plan", "side", "front")) -> dict:
+    """outlines as lines and true arcs (segment + arcs_to_corners): (points, radii) per view"""
+    from shapely.geometry import Polygon
+    m = _mesh(ref)
+    out = {}
+    for v in views:
+        p = _largest(_silhouette(m, VIEWS[v]))
+        dense = np.array(Polygon(p.exterior).simplify(0.02, preserve_topology=True).exterior.coords)[:-1]
+        out[v] = arcs_to_corners(segment(dense, tol))
+    return out
