@@ -3805,8 +3805,22 @@ def in_processes(fn, jobs, workers: int | None = None) -> list:
     import multiprocessing as mp
     from concurrent.futures import ProcessPoolExecutor
     n = workers or int(os.environ.get("SC_JOBS", "0")) or min(len(jobs), os.cpu_count() or 1)
-    with ProcessPoolExecutor(max_workers=n, mp_context=mp.get_context("spawn")) as ex:
+    with ProcessPoolExecutor(max_workers=n, mp_context=mp.get_context("spawn"), initializer=_worker_init,
+                             initargs=(os.getpid(),)) as ex:
         return list(ex.map(_call_in_script, [(fn.__globals__["__file__"], fn.__name__, j) for j in jobs]))
+
+
+def _worker_init(parent: int) -> None:
+    """a build's worker exits with its build: a killed build's orphaned workers kept their parts' server locks and
+    every later build waited on them forever at 0 % CPU (Dec 10: 16 orphans, a bimanual build hung)"""
+    import threading
+
+    def watch():
+        while True:
+            if os.getppid() != parent:
+                os._exit(1)
+            time.sleep(0.5)
+    threading.Thread(target=watch, daemon=True).start()
 
 
 def _call_in_script(job):

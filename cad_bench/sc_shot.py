@@ -2,7 +2,7 @@
 edges, real bought parts - not the harness's mesh render (Dec 10, the owner: "screenshot from SolidCraft").
 
   python -m cad_bench.sc_shot DESIGN.sc OUT.png [--yaw -0.3] [--pitch 0.3] [--distance D] [--target x,y,z]
-         [--size 1000] [--views iso,front,right,top]   (several views: one sheet)
+         [--size 1000] [--views iso,front,right,top] [--set J2="50 deg" ...]   (a sheet; a pose by parameters)
 
 The camera: yaw / pitch in radians; target and distance (mm) default to SolidCraft's own framing of the model.
 Rendered as a 2-frame motion export of the first moving joint over 0.01 deg (SolidCraft's headless renderer is the
@@ -18,12 +18,12 @@ VIEWS = {"iso": (-0.3, 0.3), "front": (-1.5708, 0.0), "right": (0.0, 0.0), "back
          "left": (3.1416, 0.0), "top": (-1.5708, 1.5)}
 
 
-def shot(design, out, yaw=-0.3, pitch=0.3, distance=None, target=None, size=1000, joint=None):
+def shot(design, out, yaw=-0.3, pitch=0.3, distance=None, target=None, size=1000, joint=None, params=None):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "occ_services"))
     import scraft
     D = Path(design).resolve()
     if joint is None:                                # (a moving joint to drive 0.01 deg: the headless renderer is
-        js = scraft._daemon_batch(D, {}, [{"command": "joint.list", "params": {"moving_only": True,   # the motion
+        js = scraft._daemon_batch(D, params or {}, [{"command": "joint.list", "params": {"moving_only": True,   # the motion
                                                                                   "quiet": True}}])[0]  # exporter's)
         js = (js or {}).get("joints") or [] if isinstance(js, dict) else []
         joint = js[0].get("name") if js else None
@@ -38,7 +38,7 @@ def shot(design, out, yaw=-0.3, pitch=0.3, distance=None, target=None, size=1000
         raise SystemExit("sc_shot: the design has no moving joint (SolidCraft's headless renderer is its motion "
                          "exporter): add one, or use the look tier's render")
     p.update({"joint": joint, "from": 0, "to": 0.01})
-    scraft._daemon_batch(D, {}, [{"command": "motion.export_animation", "params": p}])
+    scraft._daemon_batch(D, params or {}, [{"command": "motion.export_animation", "params": p}])
     shutil.move(os.path.join(tmp, "frame-0001.png"), out)
     shutil.rmtree(tmp, ignore_errors=True)
     return out
@@ -50,16 +50,18 @@ def main(argv) -> int:
     ap.add_argument("--yaw", type=float, default=-0.3); ap.add_argument("--pitch", type=float, default=0.3)
     ap.add_argument("--distance", type=float); ap.add_argument("--target")
     ap.add_argument("--size", type=int, default=1000); ap.add_argument("--views")
+    ap.add_argument("--set", action="append", default=[], help="NAME=VALUE: a parameter for this shot (a pose)")
     a = ap.parse_args(argv)
     tg = [float(v) for v in a.target.split(",")] if a.target else None
+    prm = dict(kv.split("=", 1) for kv in a.set)
     if not a.views:
-        print(shot(a.design, a.out, a.yaw, a.pitch, a.distance, tg, a.size))
+        print(shot(a.design, a.out, a.yaw, a.pitch, a.distance, tg, a.size, params=prm))
         return 0
     from PIL import Image, ImageDraw
     names = a.views.split(",")
     sheet = Image.new("RGB", (a.size * len(names), a.size), "white")
     for i, v in enumerate(names):
-        f = shot(a.design, a.out + f".{v}.png", *VIEWS[v], a.distance, tg, a.size)
+        f = shot(a.design, a.out + f".{v}.png", *VIEWS[v], a.distance, tg, a.size, params=prm)
         im = Image.open(f).convert("RGB"); ImageDraw.Draw(im).text((8, 8), v, fill=(30, 30, 30))
         sheet.paste(im, (i * a.size, 0)); os.remove(f)
     sheet.save(a.out)
