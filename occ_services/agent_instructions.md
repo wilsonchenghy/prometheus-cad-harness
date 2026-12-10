@@ -111,7 +111,11 @@ The method the agent follows, round by round. Read by `.claude/skills/prometheus
    op="join"|"cut", taper=deg)` (bosses, ribs, pockets, lightening cut-outs, draft for a cast look) - then fillets,
    shell, patterns. Never build separate primitive bodies and fuse them (code-CAD habit): part_round prints BUILD
    HABIT for a part fused from 3+ bodies.
-   One form language, as a product: bought motors housed (never a bare can), each made part ONE designed solid,
+   Every gram has a job: a bought actuator (Damiao, servo) is a complete housed part - mount it by a plate on its
+   bolt face, never wrap it in a cover that carries no load (Dec 9, the owner: 'is it necessary, or only a plate
+   to screw on - save material and weight'); a cover only with a stated job (sealing, cable routing, a finger
+   guard). Size walls by the part's PROCESS and load (the look tier's BULK names solid thicker than that).
+   One form language, as a product: a bare can (a motor without its own housing) housed, each made part ONE designed solid,
    never blocks unioned. Draft it as an engineer does: brackets, yokes, cast links in views - `scdesign.view_solid(d,
    name, side=, plan=, front=)` (outlines with every corner's radius, inside roots too; a design arc in one view
    only, the edges rounded after by `edge_break`: a round in two views mitres) - or an organic link as ONE loft,
