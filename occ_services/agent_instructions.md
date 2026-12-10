@@ -101,6 +101,11 @@ The method the agent follows, round by round. Read by `.claude/skills/prometheus
    on the output, 4 at r 19 on the back). The look tier says NOT READY TO SHOW while a JOINS entry names screws the
    model lacks, and the checked tiers fail it. Real bought parts: `vendor_parts.actuator(key, face, look)` (the
    maker's model, MAKER_MODELS), placed once per type and instanced (`assembly(..., instances=)`).
+   Choosing what to work on is judgement, not arithmetic: look at the renders as a senior designer and take the
+   worst-LOOKING part first; what the user has said about a part outranks anything you compute (a part they called
+   fine stays; one they called the worst comes first); scores and flags (RED FLAG, BUILD HABIT) only point at
+   things to look at, they never rank the work. A reference, when there is one, is a check every few rounds, not
+   the goal: the goal is a design an experienced engineer would be proud of.
    Model as a mechanical engineer does, a feature tree on ONE body: sketch the main silhouette (exact arcs and
    tangents) and extrude it, then each feature sketched and extruded INTO it - `d.profile(..., into=part,
    op="join"|"cut", taper=deg)` (bosses, ribs, pockets, lightening cut-outs, draft for a cast look) - then fillets,
