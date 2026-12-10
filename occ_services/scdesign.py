@@ -3679,7 +3679,8 @@ _ASSEMBLED: set = set()                              # assemblies built in this 
 
 
 def assembly(out_path, build_part, names: Sequence[str], params: Optional[dict] = None, connect: bool = False,
-             log: bool = False, instances: Optional[dict] = None, colors: Optional[dict] = None) -> list:
+             log: bool = False, instances: Optional[dict] = None, colors: Optional[dict] = None,
+             joints: Optional[list] = None, ground: Optional[str] = None) -> list:
     """The default shape of a SolidCraft build (the fast one): the design as linked parts. ``build_part((name, target,
     log))``, a top-level function of the build script, draws the part ``name`` into ``Design(target=target)`` and
     saves it there; every part is built in a process of its own at once (all the cores), each with its own warm
@@ -3721,16 +3722,35 @@ def assembly(out_path, build_part, names: Sequence[str], params: Optional[dict] 
     for nm in [n for n in names if n in instances]:  #  and placed as each name (a bought motor at every joint: one
         for inst, tr, axis, ang in instances[nm]:    #  import in SolidCraft however many joints use it); first, so
             d.place(side / f"{nm}.sc", inst, translate=tr, axis=axis, angle=ang, origin=tr)   # a group's stale
-            d.run("occurrence.ground", occurrence=f"{inst}:1", grounded=True)                 # bodies never clash
+            d.run("occurrence.ground", occurrence=f"{inst}:1", grounded=not joints)          # bodies never clash
     inst_meta = {i[0]: dict(d.meta.get(i[0]) or {}) for nm in instances for i in instances[nm]}
     for nm in [n for n in names if n not in instances]:
         d.adopt(side / f"{nm}.sc")
         d.place(side / f"{nm}.sc", nm, keep_names=True)
-        d.run("occurrence.ground", occurrence=f"{nm}:1", grounded=True)
+        d.run("occurrence.ground", occurrence=f"{nm}:1", grounded=not joints or nm == ground)
         pf = scraft.sidecar(side / f"{nm}.sc") / "params.json"
         own = set(json.loads(pf.read_text())) if pf.exists() else set()
         if own & set(params or {}):
             links[nm] = sorted(own & set(params or {}))
+    js_ = list(joints or [])                         # (rigid first, then the revolutes from the tip back to the base:
+    js_ = ([j for j in js_ if j.get("type") == "rigid"] +   # each made while its two parts are still where they were
+           [j for j in js_ if j.get("type") != "rigid"][::-1])   # drawn - a frame is given in world, and a joint made
+    #   base-first swung the next part away from it before its own joint was made; joints list base -> tip)
+    for j in js_:                                    # the parts joined as a CAD engineer joins them (Fusion-style):
+        zz = [float(c) for c in j["axis"]]           # each part drawn once
+        xx = [1.0, 0.0, 0.0] if abs(zz[0]) < 0.9 * (sum(c * c for c in zz) ** 0.5) else [0.0, 1.0, 0.0]
+        fr = {"origin": [float(c) for c in j["origin"]], "z": zz, "x": [float(c) for c in j.get("x", xx)]}
+        #   (the frame's x given, the same both sides: left out, SolidCraft picked each side's own and a rigid joint
+        #    turned a motor 90 deg off its link - Dec 10)
+        kw = {}                                      #  at the zero pose; a revolute joint at each axis, its angle the
+        if j.get("type", "revolute") == "revolute":  #  parameter's expression - a pose is the parameters, SolidCraft
+            kw["value"] = j.get("value", "0 deg")    #  places the parts (Dec 10: parts posing themselves by
+            if j.get("limits"):                      #  parameters came apart in a new pose; the owner: "use proper
+                kw["limits"] = [[f"{j['limits'][0]} deg", f"{j['limits'][1]} deg"]]   # joints like Fusion 360")
+        kw["flip"] = bool(j.get("flip", True))     # (one frame given both sides, where the parts are: flip keeps the
+        #   child in place - unflipped, SolidCraft mates the frames face to face and turns the child over the joint)
+        d.run("joint.create", type=j.get("type", "revolute"), name=j.get("name"),
+              a={"occurrence": f"{j['parent']}:1", "frame": fr}, b={"occurrence": f"{j['child']}:1", "frame": fr}, **kw)
     for k, v in inst_meta.items():                   # (after the groups' meta: a group's stale entry for a part it
         d.meta[k] = v                                #  no longer holds hid an instance's record; Dec 9)
     d.save(out_path)

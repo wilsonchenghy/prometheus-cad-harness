@@ -138,3 +138,25 @@ def test_junction_sheet_finds_where_parts_meet(tmp_path):
     named = [("plate", [(a, (230, 230, 230))]), ("block", [(b, (90, 95, 100))]), ("far", [(c, (90, 95, 100))])]
     assert junction_sheet(named, tmp_path / "j.png") == 1 and (tmp_path / "j.png").exists()
 
+
+
+def test_assembly_joints_pose_the_parts_from_parameters(tmp_path):
+    """Fusion-style joints: parts drawn once at the zero pose, a revolute joint whose angle is a parameter - the
+    child stays where it was drawn at 0 and turns about the joint's axis with the parameter (Dec 10)"""
+    import os, sys
+    import pytest
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "occ_services"))
+    sys.path.insert(0, os.path.dirname(__file__))
+    import scdesign, scraft
+    from _joint_parts import build_part
+    try:
+        scdesign.Design()
+    except Exception as e:                              # noqa: BLE001
+        pytest.skip(f"no SolidCraft: {e}")
+    out = str(tmp_path / "j.sc")
+    scdesign.assembly(out, build_part, ["a", "b"], {"J": "30 deg"},
+                      joints=[{"name": "J", "parent": "a", "child": "b", "origin": (40, 0, 10), "axis": (0, 0, 1),
+                               "value": "J", "limits": (-90, 120)}], ground="a")
+    c = lambda **kw: [round(v, 1) for v in tuple(scraft.parts(out, **kw)["b"].center())]
+    assert c(J="0 deg") == [60.0, 0.0, 5.0]
+    assert c(J="90 deg") == [40.0, 20.0, 5.0]

@@ -119,6 +119,11 @@ The method the agent follows, round by round. Read by `.claude/skills/prometheus
    fine stays; one they called the worst comes first); scores and flags (RED FLAG, BUILD HABIT) only point at
    things to look at, they never rank the work. A reference, when there is one, is a check every few rounds, not
    the goal: the goal is a design an experienced engineer would be proud of.
+   A mechanism is an assembly JOINED as in Fusion 360: each part drawn once at the zero pose (it never turns itself
+   by parameters), `scdesign.assembly(..., joints=[{name, parent, child, origin, axis, value: "J2", limits}],
+   ground=BASE)` - a revolute joint at each axis whose angle is the parameter, bought parts and sub-parts rigid to
+   the part that carries them ({"type": "rigid"}). A pose is the parameters; SolidCraft places the parts, the
+   checks and the app move the same joints, and the user can drag them. List the joints base -> tip.
    Model as a mechanical engineer does, a feature tree on ONE body: sketch the main silhouette (exact arcs and
    tangents) and extrude it, then each feature sketched and extruded INTO it - `d.profile(..., into=part,
    op="join"|"cut", taper=deg)` (bosses, ribs, pockets, lightening cut-outs, draft for a cast look) - then fillets,
