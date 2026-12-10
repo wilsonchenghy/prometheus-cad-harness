@@ -469,8 +469,9 @@ def run_round(prog: str, out: str, drawings: bool = False, render: bool = True, 
     return summary, (2 if summary["feedback"] else (3 if quick else 0))
 
 
-LOOK_DIRS = {"iso": (1.0, -1.0, 0.7), "front": (0.0, -1.0, 0.1), "right": (1.0, 0.0, 0.1), "back": (0.0, 1.0, 0.1),
-             "left": (-1.0, 0.0, 0.1), "top": (0.0, -0.05, 1.0)}
+LOOK_DIRS = {"iso": (1.0, -1.0, 0.7), "front": (0.0, -1.0, 0.0), "right": (1.0, 0.0, 0.0), "back": (0.0, 1.0, 0.0),
+             "left": (-1.0, 0.0, 0.0), "top": (0.0, -0.05, 1.0)}   # (side views true orthographic, as a drawing's: a
+#   0.1 tilt showed every flat top edge-on as a dark strip that read as a ledge on every part - Dec 9, the owner)
 
 
 def look(prog: str, out: str, ref: str = None, size: int = 420, views=("iso", "front", "right", "back", "left"),

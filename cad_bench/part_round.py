@@ -47,7 +47,8 @@ def main():
     cols = {n: rgb("#2b2e33" if n.startswith(("screw", "motor", "flange")) else a.colors) for n, _ in pm}
     views = ("iso", "front", "right")
     sheet = Image.new("RGB", (3 * 520, 1040 if a.urdf else 520), "white")
-    dirs = {"iso": (1.0, -1.2, 0.8), "front": (0.0, -1.0, 0.05), "right": (1.0, 0.0, 0.05)}
+    dirs = {"iso": (1.0, -1.2, 0.8), "front": (0.0, -1.0, 0.0), "right": (1.0, 0.0, 0.0)}   # (true orthographic: a
+    #   0.05 tilt showed every flat top edge-on as a dark strip that read as a ledge - Dec 9, the owner)
     for i, v in enumerate(views):
         sheet.paste(color_render(pm, size=510, colors=cols, direction=dirs[v]), (i * 520, 0))
     if a.urdf:                                           # (the benchmark beside it, same views: a part passes only
