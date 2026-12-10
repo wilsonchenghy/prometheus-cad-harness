@@ -101,6 +101,9 @@ The method the agent follows, round by round. Read by `.claude/skills/prometheus
    on the output, 4 at r 19 on the back). The look tier says NOT READY TO SHOW while a JOINS entry names screws the
    model lacks, and the checked tiers fail it. Real bought parts: `vendor_parts.actuator(key, face, look)` (the
    maker's model, MAKER_MODELS), placed once per type and instanced (`assembly(..., instances=)`).
+   Every junction is looked at CLOSE: the look tier draws each place two parts meet in junctions.png, and the
+   sign-off is refused when that sheet is older than the last edit - a whole-model view hides lips, ledges and
+   offsets (Dec 9: a base offset and a lip called fine from a thumbnail, twice).
    Targets: a round ~30 s, a fix done in 1-3 rounds as a professional mechanical engineer would - think first
    (every place the change touches, the part close up and from the top, its load path and neighbours), then make
    all related edits in ONE round; a round much slower than ~30 s is a regression to find at once (SC_TIMES=1).

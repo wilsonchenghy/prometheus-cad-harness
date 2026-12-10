@@ -127,3 +127,13 @@ def test_gripper_sizing_finds_the_rail_limit():
     s = rack_pinion_gripper("damiao_j4310", 1.0, 16, payload_kg=1.5, max_object_mm=60)
     assert 180 < s["force_per_finger_rated_n"] < 200 and 30 < s["force_needed_n"] < 45
     assert s["reach_mm"] == 80 and any("cap the gripper motor" in w for w in s["warnings"])
+
+
+def test_junction_sheet_finds_where_parts_meet(tmp_path):
+    import trimesh
+    from cad_bench.agent_build import junction_sheet
+    a = trimesh.creation.box((40, 40, 10))
+    b = trimesh.creation.box((20, 20, 20)); b.apply_translation((0, 0, 15))          # (standing on a)
+    c = trimesh.creation.box((10, 10, 10)); c.apply_translation((100, 0, 0))         # (apart)
+    named = [("plate", [(a, (230, 230, 230))]), ("block", [(b, (90, 95, 100))]), ("far", [(c, (90, 95, 100))])]
+    assert junction_sheet(named, tmp_path / "j.png") == 1 and (tmp_path / "j.png").exists()

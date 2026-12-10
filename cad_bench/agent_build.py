@@ -592,6 +592,13 @@ def look(prog: str, out: str, ref: str = None, size: int = 420, views=("iso", "f
         summary["structure_s"] = round(time.time() - t_s, 2)
     except Exception as e:                              # noqa: BLE001
         summary["structure_error"] = str(e)[:200]
+    try:                                                # (every junction close: look at junctions.png too)
+        t_j2 = time.time()
+        nj = junction_sheet(named, out_p / "junctions.png")
+        summary["junctions"] = {"n": nj, "sheet": str(out_p / "junctions.png") if nj else None,
+                                "s": round(time.time() - t_j2, 2)}
+    except Exception as e:                              # noqa: BLE001
+        summary["junctions_error"] = str(e)[:200]
     summary["review_checklist"] = REVIEW_CHECKLIST     # (the look is judged by eye, as an engineer does: one glance
     #   at look.png against the reference catches what n-squared geometry checks were slow and noisy at; Dec 9)
     if not_ready:
@@ -604,13 +611,84 @@ def look(prog: str, out: str, ref: str = None, size: int = 420, views=("iso", "f
                                                       "look": round(time.time() - t0 - t_prog - t_mesh, 1)},
                     "next": (f"NOT READY TO SHOW: {len(not_ready)} item(s) in not_ready (fasteners the joins name, parts "
                              "that read as boxes): fix them before anyone sees it; then go through review_checklist"
-                             if not_ready else "go through review_checklist on look.png against the reference (a "
+                             if not_ready else "go through review_checklist on look.png AND every close-up in junctions.png (a "
                              "glance, as an engineer); when it all holds, run the quick tier")})
     print(json.dumps(summary, indent=1))
     return 4
 
 
 SHARP_RED = 1.5                                         # (a made part's sharp-edge score above this reads unfinished)
+
+
+def junction_sheet(named, path, gap: float = 1.5, radius: float = 45.0, most: int = 16) -> int:
+    """every place two parts meet (surfaces within ``gap``), each rendered CLOSE (the parts within ``radius`` of it)
+    in a sheet: what a whole-model view hides - a lip, a ledge, an offset, a sliver (Dec 9: a yoke's disc rode out
+    under it as a lip and an offset base were called fine from a thumbnail, twice). Returns the number shown."""
+    import numpy as np
+    import trimesh
+    from PIL import Image, ImageDraw
+    from scipy.spatial import cKDTree
+    from occ_services.render_mesh import color_render
+    meshes, cols = {}, {}
+    for n, segs in named:
+        b = str(n).split("#")[0]
+        if b.startswith(("screw", "_")) or b.endswith("probe"):
+            continue                                   # (screws meet everything: their joins are the fastener gate's)
+        ms = [m for m, _ in segs if m is not None and len(m.faces)]
+        if not ms:
+            continue
+        meshes[n] = trimesh.util.concatenate(ms)
+        c0 = segs[0][1]
+        if c0 is None:
+            cols[n] = (200, 200, 200)
+        else:                                          # (0..1 floats from a part's own colours, or 0..255)
+            c0 = [float(x) for x in list(c0)[:3]]
+            cols[n] = tuple(int(round(x * 255)) if max(c0) <= 1.0 else int(x) for x in c0)
+    names = list(meshes)
+    pts = {n: meshes[n].sample(2500) for n in names}
+    trees = {n: cKDTree(pts[n]) for n in names}
+    found = []
+    bought = ("motor", "flange", "brg", "bearing", "rail", "carriage", "pinion", "rack", "nut", "washer")
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            if str(a).split("#")[0].startswith(bought) and str(b).split("#")[0].startswith(bought):
+                continue                               # (two bought parts meeting: their maker designed that)
+            lo = np.maximum(meshes[a].bounds[0], meshes[b].bounds[0]) - gap
+            hi = np.minimum(meshes[a].bounds[1], meshes[b].bounds[1]) + gap
+            if (lo > hi).any():
+                continue
+            d_, _ = trees[a].query(pts[b], distance_upper_bound=gap)
+            near = pts[b][np.isfinite(d_)]
+            if len(near) < 3:
+                continue
+            while len(near):                           # (one junction per contact patch 2 x radius across)
+                c = near[0]
+                take = np.linalg.norm(near - c, axis=1) < 2 * radius
+                found.append((len(near[take]), a, b, near[take].mean(axis=0)))
+                near = near[~take]
+    found.sort(key=lambda r: -r[0])
+    found = found[:most]
+    if not found:
+        return 0
+    allc = np.vstack([m.bounds.mean(axis=0) for m in meshes.values()]).mean(axis=0)
+    tile, ncol = 320, 4
+    sheet = Image.new("RGB", (ncol * tile, ((len(found) + ncol - 1) // ncol) * tile), "white")
+    for k, (_, a, b, c) in enumerate(found):
+        crop = []
+        for n, m in meshes.items():
+            keep = (np.linalg.norm(m.triangles - c, axis=2) < radius).all(axis=1)   # (whole triangles only:
+            #   a long one with its centre inside streaked across the crop)
+            if keep.any():
+                sub = m.submesh([np.nonzero(keep)[0]], append=True)
+                crop.append((n, sub))
+        out = c - allc
+        out = out / (np.linalg.norm(out) or 1.0)
+        dr = tuple(float(x) for x in (out + np.array([0.3, -0.3, 0.5])))
+        im = color_render(crop, size=tile - 4, colors={n: cols[n] for n, _ in crop}, direction=dr)
+        ImageDraw.Draw(im).text((6, 6), f"{a} | {b}", fill=(30, 30, 30))
+        sheet.paste(im, ((k % ncol) * tile, (k // ncol) * tile))
+    sheet.save(path)
+    return len(found)
 
 
 BULK_MAX = {"fdm": 10.0, "sla": 8.0, "sheet": 4.0, "cast": 12.0, "cnc": 15.0, "machined": 15.0, "turned": 40.0,
@@ -1101,6 +1179,11 @@ def sign_off(prog: str, out: str, notes: str) -> int:
     if not look_png.exists() or look_png.stat().st_mtime < newest:
         print("sign-off refused: no look of the design as it is now - run the look tier (--look) after the last edit, "
               "go through review_checklist on look.png, then sign off", file=sys.stderr)
+        return 5
+    jx = Path(out) / "junctions.png"
+    if jx.exists() and jx.stat().st_mtime < newest:
+        print("sign-off refused: junctions.png is older than the last edit - run --look again and look at every "
+              "junction close (lips, ledges, offsets, slivers) before signing off", file=sys.stderr)
         return 5
     if len(notes.strip()) < 40:
         print("sign-off refused: say how the look meets the checklist (form language, proportions, outlines, housed "
