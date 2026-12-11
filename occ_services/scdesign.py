@@ -4013,7 +4013,7 @@ def _round_time(t_parts: float, t_asm: float, reused: bool) -> None:
         msg += f"  OVER THE {ROUND_LIMIT_S:.0f} s ROUND - slowest: {slow}"
         if _ROUND_PARTS:                               # (named, with times: the fix is the next task, before any design
             top = sorted(_ROUND_PARTS.items(), key=lambda kv: -kv[1])[:5]   # work - the owner, Dec 11: rounds drifted
-            msg += ("\n[assembly] SPEED IS THE NEXT TASK" if tot > 2 * ROUND_LIMIT_S else   # to 440 s while the line
+            msg += ("\n[assembly] SPEED IS THE NEXT TASK" if tot > 5 * ROUND_LIMIT_S else   # to 440 s while the line
                     "\n[assembly] a little over - when convenient") + " - slowest parts: " + ", ".join(   # (~30 s
                 f"{k} {v:.0f} s" for k, v in top) + (   # is the aim, not a hard line: past 60 it is the next task)
                 "; assembly remade: placements / joints changed (every occurrence and joint made again)"

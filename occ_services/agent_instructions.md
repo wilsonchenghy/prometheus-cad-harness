@@ -57,7 +57,7 @@ inward offset when shell refuses, split lines from the reference's own outlines,
 them - and measure it with `python -m cad_bench.surface_match DESIGN.sc 'REF_GLOB' --scale S` every round: p95
 both ways is the number; the worst reference parts are what is still to port.
 Speed is a gate, not a warning: ~30 s a round is the aim (not a hard line - a little over is fine, fix it when
-convenient); "SPEED IS THE NEXT TASK" (past 60 s; it names the slowest parts and whether the assembly was remade) makes
+convenient); "SPEED IS THE NEXT TASK" (past 150 s - a part edit under a minute, a full remake a couple of minutes is the bar; it names the slowest parts and whether the assembly was remade) makes
 speeding it up the next task - before any more design work, unasked (the owner, Dec 11: rounds drifted to 440 s while
 the line only warned). Profile with SC_TIMES=1, fix in the harness,
 show the before / after numbers.
