@@ -4,7 +4,10 @@ took minutes (every pair of ~550 bodies, each maker motor model 1 s of exact geo
 a round's own change went unchecked; the bimanual's elbow was buried in its upper arm for a day. Screws and probes
 are left out; a motor counts as its largest body (its housing), which is what another part can touch.
 
-    python -m cad_bench.joint_check DESIGN.sc LJ3 LJ4 [--steps 5] [--tol 20]
+    python -m cad_bench.joint_check DESIGN.sc LJ3 LJ4 [--steps 5] [--tol 20] [--all]
+
+--all: against every other part, not only the parent's family - for a small assembly where a part hung off the
+ground reaches a moving one (a rocket's pushrods from the airframe to the gimbal's forks; Dec 11)
 
 exit 1 when a joint's sweep overlaps more than --tol mm3 anywhere."""
 import argparse
@@ -20,6 +23,9 @@ def main():
     ap.add_argument("joints", nargs="+")
     ap.add_argument("--steps", type=int, default=3)   # (both limits and the middle: ~10 s a pose on an elbow)
     ap.add_argument("--tol", type=float, default=20.0)
+    ap.add_argument("--all", action="store_true", help="against every other part (small assemblies)")
+    ap.add_argument("--skip", default="", help="parts left out: a pushrod on ball links swivels at both ends, which a "
+                    "rigid part cannot follow - check it at rest instead")
     a = ap.parse_args()
     sys.path[:0] = [str(Path(__file__).resolve().parent.parent / "occ_services")]
     import scraft
@@ -33,7 +39,8 @@ def main():
             bs = [b for b in (c.get("bodies") or []) if not b.startswith("screw") and "#probe" not in b]
             if "motor" in (c.get("name") or "") and bs:
                 bs = sorted(bs, key=lambda b: len(b))[:1]      # (the housing: the body named without "#k")
-            bodies_of[c.get("name")] = bs
+            if c.get("name") not in {x for x in a.skip.split(",") if x}:
+                bodies_of[c.get("name")] = bs
             for oc in c.get("occurrences") or []:
                 occ[oc.get("id")] = c.get("name")
         js = s.execute("joint.list").get("joints") or []
@@ -58,6 +65,8 @@ def main():
             moving = [b for c in subtree(child) for b in bodies_of.get(c, [])]
             fixed_c = [parent, parent_of.get(parent)] + [k for k in kids.get(parent, []) if k != child]
             fixed = [b for c in fixed_c if c for b in bodies_of.get(c, [])]
+            if a.all:
+                fixed = [b for c, bs in bodies_of.items() if c not in subtree(child) for b in bs]
             worst = []
             for v in np.linspace(lo, hi, a.steps):
                 s.execute("parameters.change", name=name, expression=f"{v:.1f} deg")
