@@ -80,11 +80,16 @@ def test_scdesign_saves_again_until_the_model_cache_is_kept(tmp_path, monkeypatc
     rebuilds the whole timeline: the actuator 65 s an open, 0.3 s with it): Design.save saves again once it is done"""
     import scdesign
     monkeypatch.setenv("SCDESIGN_CACHE_WAIT_S", "10")
-    monkeypatch.setenv("SC_MONOLITHIC", "1")             # (the made-parts guard asks a real session for its bodies)
 
     class Fake:
         def __init__(self):
             self.n = 0
+
+        def call(self, tool, **kw):                     # (save lists the bodies: the paint, the made-parts guard)
+            return {"bodies": []}
+
+        def batch(self, commands, **kw):                # (the paint's appearance batch: nothing to paint)
+            return [{} for _ in commands]
 
         def save(self, path, overwrite=True):
             self.n += 1
