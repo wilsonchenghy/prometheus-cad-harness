@@ -2025,8 +2025,10 @@ class Design(Library):
                 new = name + (base[base.index("#"):] if "#" in base else "")   # motor) becomes "<name>#k": one
             else:                                     # part again in scraft.parts, not every copy merged into "p")
                 new = f"{base.split('#')[0]}_{name}" + (base[base.index("#"):] if "#" in base else "")
-            if base.startswith("screw_") or "#probe" in base:   # (screws and probes keep their part file's name: each
-                continue                               #  rename makes SolidCraft update every feature using the body,
+            if base.startswith("screw_") or "#" in base:   # (screws, probes and every "part#k" solid of a bought shape
+                continue                               #  keep their part file's name: each rename makes SolidCraft
+            #   update every feature using the body - 888 renames were 297 of a 331 s assembly, most of them the
+            #   swerve modules' hundreds of solids, Dec 11; which part a solid belongs to is the component list) -
             #   so 554 of them cost 50 s of the bimanual's 60 s assembly; nothing finds a screw by its placement name)
             self.run("body.rename", body=b, name=new)
         if not keep_names and len(parts_in) == 1:    # (its exact shape is the part file's own: scraft reads that, not
