@@ -47,6 +47,10 @@ vouch for it. A failing check is fixed in the design (a lighter part, a bigger m
 the check. (The bimanual was called done with its elbow bending into its upper arm and every shoulder motor over its
 rating.)
 
+What the owner would see at a glance - proportions (upper arm to forearm, reach beside the reference), a pose that
+reads badly, a part too small beside its neighbours, a floating screw head - is the agent's own look at the sign-off
+views, not a narrow check: measure and compare while looking, before signing. Narrow checks are for what no glance
+shows (torque, hidden collisions, parallel joint axes, an empty part).
 One product, one design: a fix or a better layout replaces what it improves in the design itself - never a variant
 file or a switch beside it (two of a thing make the owner choose what a mechanical engineer decides; the bimanual's
 shoulder, Dec 10). A design that serves several uses (a leader arm whose end swaps) is still one design: its options

@@ -106,22 +106,6 @@ def run(design, motors, tool, payload, tol, steps, budget, densities=(), checks=
             for n in names:
                 s.execute("parameters.change", name=n, expression=f"{saved[n]} deg")
         out["checks"]["shoulder"] = {"ok": not bad, "parallel": bad}
-        # 0c. each arm's proportions: upper arm (J1 -> J3) to forearm (J3 -> J5), a person's ~1.15 - 0.9..1.5 passes.
-        #    Printed so the lengths are seen at every sign-off (the bimanual's forearm as long as its upper arm and
-        #    its reach 30 % past OpenArm's passed every other check - the owner caught it, Dec 10)
-        js_ = s.execute("joint.list")
-        org = {j["name"]: np.array(j["frame_a"]["origin"], float)
-               for j in (js_.get("joints", js_) if isinstance(js_, dict) else js_)}
-        prop, badp = {}, []
-        for pre in sorted({m.group(1) for n in org for m in [re.match(r"(.*)J0$", n)] if m}):
-            if all(f"{pre}J{i}" in org for i in (1, 3, 5)):
-                up = float(np.linalg.norm(org[f"{pre}J3"] - org[f"{pre}J1"]))
-                fo = float(np.linalg.norm(org[f"{pre}J5"] - org[f"{pre}J3"]))
-                prop[pre or "arm"] = {"upper_mm": round(up), "forearm_mm": round(fo), "ratio": round(up / fo, 2)}
-                if not 0.9 <= up / fo <= 1.5:
-                    badp.append(pre or "arm")
-        if prop:
-            out["checks"]["proportions"] = {"ok": not badp, "arms": prop}
         # 1. the pose as saved
         t = time.time()
         if "interference" not in checks:
@@ -331,8 +315,6 @@ def main():
     Path(str(a.design) + ".signoff.json").write_text(json.dumps(out, indent=1))
     for k, c in out["checks"].items():
         print(f"{k:13s} {'PASS' if c.get('ok') else ('skipped' if c.get('ok') is None else 'FAIL')}")
-    for arm, v in out["checks"].get("proportions", {}).get("arms", {}).items():
-        print(f"   {arm}: upper arm {v['upper_mm']} mm, forearm {v['forearm_mm']} mm, ratio {v['ratio']} (a person ~1.15)")
     for t_ in out["checks"].get("torque", {}).get("joints", []):
         print(f"   {t_['joint']:5s} {t_['motor']:7s} needs {t_['need_Nm']:5.2f} N m of {t_['rated_Nm']} rated "
               f"({t_['peak_Nm']} peak), moving {t_['moving_kg']} kg  {'ok' if t_['ok'] else 'OVER'}")
