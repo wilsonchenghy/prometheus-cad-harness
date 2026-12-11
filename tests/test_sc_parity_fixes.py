@@ -75,3 +75,15 @@ def test_a_wrapped_beam_does_not_poke_through_its_cover():
         mid = [v for v in b.vertices() if -29.0 < v.X < 29.0]
         assert all(math.hypot(v.Y, v.Z) <= 33.0 for v in mid)     # inside the cover over its span
         assert abs(d.body_shape("cover").bounding_box().size.Y - 66.0) < 0.5
+
+
+def test_a_reference_board_keeps_each_photos_aspect(tmp_path):
+    """ref_board scales by height only: a tall photo stays tall (a crop forced into a box stretched R1 Pro 1.6x)"""
+    from PIL import Image
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+    from cad_bench.ref_board import board
+    a, b = tmp_path / "a.png", tmp_path / "b.png"
+    Image.new("RGB", (252, 315)).save(a)          # tall (0.8)
+    Image.new("RGB", (800, 400)).save(b)          # wide (2.0)
+    out = Image.open(board([str(a), str(b)], str(tmp_path / "o.png"), height=300, per_row=2))
+    assert out.size == (240 + 600, 300)           # 252/315*300 = 240, 800/400*300 = 600
