@@ -659,13 +659,23 @@ class Design(Library):
         for where, sec in sections:
             pl = (where if isinstance(where, dict) else
                   {"origin": [0.0, 0.0, float(where)], "x_dir": [1.0, 0.0, 0.0], "y_dir": [0.0, 1.0, 0.0]})
+            if isinstance(sec, (tuple, list)) and sec and sec[0] == "point":   # ("point", x, y[, "tangent"]): the
+                sk = self.tmp("sk")                    # loft closes there - "tangent" a dome meeting the point square
+                self.run("sketch.create", plane=pl, name=sk)   # to the section planes (a crown, a nose), "pointed" an
+                made = self.run("sketch.point", point=[float(sec[1]), float(sec[2])])   # apex. Why: a loft ending on
+                pid = ((made or {}).get("created") or {}).get("points", [None])[0] or (made or {}).get("id")   # a section
+                self.run("sketch.constraint.fix", entities=[pid], fixed=True)   # caps it flat - the helmet's crown
+                self.run("sketch.finish")                                       # showed a ring, Dec 10
+                sks.append({"sketch": sk, "point": pid, "tip": sec[3] if len(sec) > 3 else "tangent"})
+                continue
             sks.append(self._section_sketch(pl, sec))
         kw = {}
         if rails:                                      # guide rails: 3D point lists, smooth curves through them
             kw["rails"] = [dict(zip(("sketch", "curves"), self.curve3d(r))) for r in rails]
             if rail_fit:
                 kw["rail_fit"] = rail_fit
-        self.run("solid.loft", sections=[{"sketch": s} for s in sks], body_name=name, name=feature, **kw)
+        self.run("solid.loft", sections=[s_ if isinstance(s_, dict) else {"sketch": s_} for s_ in sks], body_name=name,
+                 name=feature, **kw)
         got = (self.measure(name) or {}).get(name) or {}
         if "nonpositive" in str(got.get("error") or "") or float(got.get("volume_mm3") or 1.0) <= 0:
             raise scraft.SolidCraftError(          # an inside-out loft passes silently and a cut with it leaves the
