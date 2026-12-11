@@ -220,6 +220,28 @@ class Design(Library):
         """pcad's ``along_y``: a cylinder of radius r along Y from y0 to y1 through (x, z)."""
         return self.cylinder(name, r, float(y1) - float(y0), (x, float(y0), z), "Y")
 
+    def wrap(self, name: str, body: str, r: float, x0: float, x1: float, center: Sequence[float], axis: str = "X",
+             gap: float = 0.4, edge: float = 3.0) -> str:
+        """a round cover ``name`` (radius ``r``) over ``body`` from ``x0`` to ``x1`` along ``axis`` (X / Y / Z; the
+        other two coordinates from ``center``), and ``body`` trimmed to ``r - gap`` inside it over that span: a shell
+        drawn round a square beam left the beam's corners poking through it (the bimanual's forearm, Dec 11: "what is
+        this monstrosity"). The cover is its own body in the part (a shell fused to a rounded beam failed SolidCraft's
+        booleans). -> the cover's name"""
+        ax = axis.upper()
+        k = "XYZ".index(ax)
+
+        def at(v):
+            p_ = [float(c) for c in center]
+            p_[k] = float(v)
+            return tuple(p_)
+        cov = self.cylinder(name, r, x1 - x0, at(x0), ax)
+        ring = self.cylinder(None, 4.0 * r, x1 - x0, at(x0), ax)
+        self.cylinder(None, r - gap, x1 - x0, at(x0), ax, into=ring, op="cut")
+        self.cut(body, ring)
+        if edge > 0:
+            self.edge_break(cov, edge)
+        return cov
+
     def tube(self, name: Optional[str], od: Num, id_: Num, h: Num, base: Sequence[Num] = (0, 0, 0),
              centered: bool = False) -> str:
         """pcad's ``tube``: a hollow cylinder along Z from ``base`` (``centered``: base is its middle)."""

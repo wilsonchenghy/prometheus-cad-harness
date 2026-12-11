@@ -57,3 +57,21 @@ def test_meshes_closed():
     from build123d import Box
     from scdesign import _meshes_closed
     assert _meshes_closed(Box(10, 10, 10))
+
+
+def test_a_wrapped_beam_does_not_poke_through_its_cover():
+    """wrap(): a round cover over a square beam, the beam trimmed inside it - no corner outside the cover's radius
+    over its span (the bimanual's forearm, Dec 11)"""
+    import math
+    import pytest
+    if not _has_solidcraft():
+        pytest.skip("solidcraft-cli not installed")
+    from scdesign import Design
+    with Design() as d:
+        beam = d.box(None, (100, 60, 60), (0, 0, 0))             # (a 60 x 60 beam: corners 42.4 out)
+        d.rename(beam, "beam")
+        d.wrap("cover", "beam", 33.0, -30.0, 30.0, (0, 0, 0), "X")
+        b = d.body_shape("beam")
+        mid = [v for v in b.vertices() if -29.0 < v.X < 29.0]
+        assert all(math.hypot(v.Y, v.Z) <= 33.0 for v in mid)     # inside the cover over its span
+        assert abs(d.body_shape("cover").bounding_box().size.Y - 66.0) < 0.5
