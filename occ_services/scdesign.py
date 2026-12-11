@@ -87,6 +87,7 @@ class Design(Library):
         first one that changed from the journal (no kernel work), undo the engine back to there, and run only the
         rest for real (``journal=False`` turns that off). Without a target, or with ``connect`` / ``session``, a
         session of this process's own, as before."""
+        self._t_start = time.time()                   # (its build time: saved beside it - the round report)
         target = target if target is not None else _TARGET[0]
         self.target = Path(target).resolve() if target else None
         self.j: Optional[_Journal] = None
@@ -2073,6 +2074,7 @@ class Design(Library):
         side = scraft.sidecar(path)                   # (its parameters' names: an assembly placing this part pushes
         side.mkdir(parents=True, exist_ok=True)       #  its own parameters of the same names into it - links.json)
         (side / "params.json").write_text(json.dumps(sorted(self.__dict__.get("param_names", []))))
+        (side / "build_time.txt").write_text(f"{time.time() - getattr(self, '_t_start', time.time()):.1f}")
         if self.j is not None:
             if not self.j._apply_patches():           # (features the script changed: edited in place; else for real)
                 self.j._go_live()
@@ -3851,6 +3853,13 @@ def assembly(out_path, build_part, names: Sequence[str], params: Optional[dict] 
     for got in got_all:
         notes += [n for n in (got or []) if n not in notes]
     t_parts = time.time() - t_asm
+    _ROUND_PARTS.clear()
+    for nm, tgt, _l in jobs:
+        f_ = scraft.sidecar(Path(tgt)) / "build_time.txt"
+        try:
+            _ROUND_PARTS[nm] = float(f_.read_text()) if f_.exists() and f_.stat().st_mtime >= t_asm - 1 else 0.0
+        except ValueError:
+            pass
     # the assembly itself (placements, joints, parameters) is made again only when what defines it changed: unchanged,
     # the saved design refreshes its links to the rebuilt parts and is saved - seconds, where making ~50 placements and
     # ~50 joints again took ~60 s every round however small the edit (Dec 10, the owner: "what would even be the
@@ -3988,6 +3997,9 @@ _atexit.register(_print_cmd_times)
 ROUND_LIMIT_S = 30.0                                   # (the owner's round: ~30 s, a requirement, not a target)
 
 
+_ROUND_PARTS = {}                                      # this round's part build times (their build_time.txt)
+
+
 def _round_time(t_parts: float, t_asm: float, reused: bool) -> None:
     """every assembly build says where its time went, and says so loudly past the owner's 30 s round - a slow path
     nobody notices is how rounds drifted to 95 s"""
@@ -3997,6 +4009,12 @@ def _round_time(t_parts: float, t_asm: float, reused: bool) -> None:
     if tot > ROUND_LIMIT_S:
         slow = "parts" if t_parts >= t_asm else ("assembly (placements / joints changed)" if not reused else "links")
         msg += f"  OVER THE {ROUND_LIMIT_S:.0f} s ROUND - slowest: {slow}"
+        if _ROUND_PARTS:                               # (named, with times: the fix is the next task, before any design
+            top = sorted(_ROUND_PARTS.items(), key=lambda kv: -kv[1])[:5]   # work - the owner, Dec 11: rounds drifted
+            msg += "\n[assembly] SPEED IS THE NEXT TASK - slowest parts: " + ", ".join(   # to 440 s while the line
+                f"{k} {v:.0f} s" for k, v in top) + (   # only warned)
+                "; assembly remade: placements / joints changed (every occurrence and joint made again)"
+                if not reused and t_asm > ROUND_LIMIT_S / 2 else "")
     print(msg, file=sys.stderr)
 
 

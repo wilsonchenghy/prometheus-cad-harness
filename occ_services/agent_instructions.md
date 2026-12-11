@@ -56,6 +56,10 @@ does - section sketches lofted (closing a dome with a ("point", x, y, "tangent")
 inward offset when shell refuses, split lines from the reference's own outlines, panels as offset skins trimmed by
 them - and measure it with `python -m cad_bench.surface_match DESIGN.sc 'REF_GLOB' --scale S` every round: p95
 both ways is the number; the worst reference parts are what is still to port.
+Speed is a gate, not a warning: a build line "OVER THE 30 s ROUND" / "SPEED IS THE NEXT TASK" (it names the slowest
+parts and whether the assembly was remade) makes speeding it up the next task - before any more design work, unasked
+(the owner, Dec 11: rounds drifted to 440 s while the line only warned). Profile with SC_TIMES=1, fix in the harness,
+show the before / after numbers.
 One product, one design: a fix or a better layout replaces what it improves in the design itself - never a variant
 file or a switch beside it (two of a thing make the owner choose what a mechanical engineer decides; the bimanual's
 shoulder, Dec 10). A design that serves several uses (a leader arm whose end swaps) is still one design: its options
