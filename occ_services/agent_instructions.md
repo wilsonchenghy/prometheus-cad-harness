@@ -47,6 +47,10 @@ vouch for it. A failing check is fixed in the design (a lighter part, a bigger m
 the check. (The bimanual was called done with its elbow bending into its upper arm and every shoulder motor over its
 rating.)
 
+One product, one design: a fix or a better layout replaces what it improves in the design itself - never a variant
+file or a switch beside it (two of a thing make the owner choose what a mechanical engineer decides; the bimanual's
+shoulder, Dec 10). A design that serves several uses (a leader arm whose end swaps) is still one design: its options
+are stated and built inside it. A variant only when the owner asks for one.
 Screws are a per-round check too: `python -m cad_bench.screw_check DESIGN.sc` after a part's plate, motor or bolt
 pattern changes - a screw that touches its plate can still stand 14 mm in the air (the bimanual's wrist, Dec 10).
 Collisions are a per-round check, not the sign-off's: after changing a joint or the parts beside it, run
