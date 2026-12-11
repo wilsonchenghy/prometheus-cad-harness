@@ -292,6 +292,8 @@ MAKER_MODELS = {
     "damiao_j4310": (_SHOP + "DAMIAO_DM_J4310_2EC_V1.1_Motor.stp?v=1757500077", "DM_J4310_2EC.stp", "maker's download"),
     "damiao_j4340": (_SHOP + "DAMIAO_DM_J4340_2EC_Motor.stp?v=1757500069", "DM_J4340_2EC.stp", "maker's download"),
     "damiao_j4340p": (_SHOP + "DAMIAO_DM_J4340P_2EC_Motor.stp?v=1757500069", "DM_J4340P_2EC.stp", "maker's download"),
+    # REV Robotics' 3in MAXSwerve module (NEO drive, NEO 550 steer): a mobile base's swerve corner - Mabel's three
+    "rev_maxswerve_3in": ("https://revrobotics.com/content/cad/REV-21-3005.STEP", "REV-21-3005.STEP", "maker's download"),
     "damiao_j8009p": (_SHOP + "DAMIAO_DM_J8009P_2EC_Motor.stp", "DM_J8009P_2EC.stp", "maker's download"),   # (OpenArm's
     #   shoulder: 20 N m rated, 40 peak, 0.7 kg)
 }
