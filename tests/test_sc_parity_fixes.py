@@ -87,3 +87,16 @@ def test_a_reference_board_keeps_each_photos_aspect(tmp_path):
     Image.new("RGB", (800, 400)).save(b)          # wide (2.0)
     out = Image.open(board([str(a), str(b)], str(tmp_path / "o.png"), height=300, per_row=2))
     assert out.size == (240 + 600, 300)           # 252/315*300 = 240, 800/400*300 = 600
+
+
+def test_a_faired_loft_follows_its_control_curves():
+    """faired_loft: the body's extents are the control values' (half width, front, back) - a smooth shell from curves"""
+    import pytest
+    if not _has_solidcraft():
+        pytest.skip("solidcraft-cli not installed")
+    from scdesign import Design
+    with Design() as d:
+        d.faired_loft("t", [0.0, 50.0, 100.0], [40.0, 60.0, 40.0], [30.0, 45.0, 30.0], [25.0, 30.0, 25.0])
+        bb = d.body_shape("t").bounding_box()
+        assert abs(bb.max.Y - 60.0) < 1.0 and abs(bb.max.X - 45.0) < 1.0 and abs(bb.min.X + 30.0) < 1.0
+        assert abs(bb.size.Z - 100.0) < 0.5

@@ -220,6 +220,31 @@ class Design(Library):
         """pcad's ``along_y``: a cylinder of radius r along Y from y0 to y1 through (x, z)."""
         return self.cylinder(name, r, float(y1) - float(y0), (x, float(y0), z), "Y")
 
+    def faired_loft(self, name: str, z: Sequence[float], width: Sequence[float], front: Sequence[float],
+                    back: Sequence[float], z0: float = 0.0, n: float = 3.2, sections: int = 10, points: int = 64,
+                    grow: float = 0.0) -> str:
+        """a body surfaced from FAIRED CURVES, as a styled shell is (the helmet): its half width, front and back depths
+        given at heights ``z`` (control values, smoothed through by a natural cubic spline), sampled into ``sections``
+        soft sections (a superellipse ``n``, ``points`` each, the front and the back their own depths) and lofted -
+        no facets, a real side profile. Why: a torso lofted through five blunt squared sections read "polygonal...
+        flat from the side" against the helmet's curated curves (the owner, Dec 11). ``grow``: every depth + this (a
+        skin over the body). Sections in XY at z0 + z, x forward, y across. -> the body's name"""
+        import math as _m
+        import numpy as _np
+        from scipy.interpolate import CubicSpline
+        fW, fF, fB = (CubicSpline(list(z), list(v), bc_type="natural") for v in (width, front, back))
+
+        def sec(zr):
+            w_, f_, b_ = float(fW(zr)) + grow, float(fF(zr)) + grow, float(fB(zr)) + grow
+            pts = []
+            for q in range(points):
+                t = 2 * _m.pi * q / points
+                c_, s_ = _m.cos(t), _m.sin(t)
+                pts.append(((f_ if c_ >= 0 else b_) * _m.copysign(abs(c_) ** (2 / n), c_),
+                            w_ * _m.copysign(abs(s_) ** (2 / n), s_)))
+            return ("spline", pts)
+        return self.loft(name, [(z0 + float(zr), sec(zr)) for zr in _np.linspace(z[0], z[-1], sections)])
+
     def wrap(self, name: str, body: str, r: float, x0: float, x1: float, center: Sequence[float], axis: str = "X",
              gap: float = 0.4, edge: float = 3.0) -> str:
         """a round cover ``name`` (radius ``r``) over ``body`` from ``x0`` to ``x1`` along ``axis`` (X / Y / Z; the
