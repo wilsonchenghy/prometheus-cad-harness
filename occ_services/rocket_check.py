@@ -2,7 +2,7 @@
 
 From the ROCKET declaration (see cad_bench/rocket/sim.py) and the build's own mass and CG:
 - static margin (Barrowman, calibers) with the motors loaded and burnt out: an unguided rocket needs >= 1;
-  a TVC rocket may sit near neutral (it is flown by the gimbal), but then
+  a TVC rocket sits near neutral (it is flown by the gimbal; burnt out below -1 cal it flips in the coast), and
 - gimbal authority: thrust x sin(range) x pivot-to-CG, against the aerodynamic upset at the climb's top speed and
   5 deg angle of attack (CN_alpha q A sin 5 x |CP - CG|); the gimbal should have 2x that, or a gust it cannot hold
   flips the rocket (the sim's Monte Carlo says how often);
@@ -109,6 +109,11 @@ def check(R: Dict, mass: Dict) -> Dict:
                  f"{lever * 1000:.0f} mm) is {auth / max(upset, 1e-9):.1f}x the aero upset at {vmax:.0f} m/s and 5 deg "
                  f"({upset:.2f} N m, CP {abs(cp - cg[2]) * 1000:.0f} mm {'ahead of' if cp > cg[2] else 'behind'} the CG); "
                  f"want >= 2x: move the CP toward the CG (fin size), widen the gimbal range or lengthen the lever")
+    if sm1 < -1.0:
+        P.append(f"ROCKET: burnt out, the static margin is {sm1:.1f} cal: once the thrust ends the gimbal has nothing "
+                 f"to steer with and the rocket flips in the coast (the TVC rocket's 6-DOF sim, Dec 11: finless at "
+                 f"-4.4 cal every flight tumbled at burnout, apogee ~80 m; fins to -0.03 cal held ~15 deg, 164 m): "
+                 f"small aft fins to a near-neutral margin (-0.5 .. +1 cal)")
     if sm0 > 1.0:
         P.append(f"ROCKET: static margin {sm0:.1f} cal is passively stable for a TVC rocket: it weathercocks into the "
                  f"wind and the gimbal fights the fins. The gimbal flies it: drop the fins (finless, like BPS.space's "
