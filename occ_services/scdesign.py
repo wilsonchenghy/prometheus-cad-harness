@@ -3938,8 +3938,15 @@ def assembly(out_path, build_part, names: Sequence[str], params: Optional[dict] 
             links[nm] = sorted(own & set(params or {}))
     gears = [j for j in (joints or []) if j.get("type") == "gear"]   # (couplings: made after the joints they tie)
     js_ = [j for j in (joints or []) if j.get("type") != "gear"]   # (rigid first, then the revolutes from the tip back to the base:
+    depth = {ground: 0} if ground else {}             # (each part's depth from the ground, by the joints' tree: the
+    for _ in range(len(js_) + 1):                      #  moving joints made deepest first - the order the list gave was
+        for j in js_:                                  #  trusted before, and a lift's sliders appended last were made
+            if j["parent"] in depth and j["child"] not in depth:   # first, carrying the torso up before the arms'
+                depth[j["child"]] = depth[j["parent"]] + 1         # joints were made, Dec 11)
+    moving = [j for j in js_ if j.get("type") != "rigid"]
+    moving = sorted(moving[::-1], key=lambda j: -depth.get(j["child"], 0))   # (stable: ties keep tip -> base)
     js_ = ([j for j in js_ if j.get("type") == "rigid"] +   # each made while its two parts are still where they were
-           [j for j in js_ if j.get("type") != "rigid"][::-1])   # drawn - a frame is given in world, and a joint made
+           moving)                                     # drawn - a frame is given in world, and a joint made
     #   base-first swung the next part away from it before its own joint was made; joints list base -> tip)
     for j in js_:                                    # the parts joined as a CAD engineer joins them (Fusion-style):
         zz = [float(c) for c in j["axis"]]           # each part drawn once
@@ -3952,6 +3959,10 @@ def assembly(out_path, build_part, names: Sequence[str], params: Optional[dict] 
             kw["value"] = j.get("value", "0 deg")    #  a pose is the parameters, SolidCraft places the parts (parts posing themselves by
             if j.get("limits"):                      #  parameters came apart in a new pose; the owner: "use proper
                 kw["limits"] = [[f"{j['limits'][0]} deg", f"{j['limits'][1]} deg"]]   # joints like Fusion 360")
+        if j.get("type") == "slider" and j.get("value") is not None:   # (a slider: its distance the parameter's
+            kw["value"] = j["value"]                 #  expression - a lift's stages, mm; limits in mm)
+            if j.get("limits"):
+                kw["limits"] = [[f"{j['limits'][0]} mm", f"{j['limits'][1]} mm"]]
         if j.get("type", "revolute") == "revolute":
             kw["angle"] = 0                          # (SolidCraft's default is "a half turn where that turns b less": the
             #   bimanual's elbow came out 180 deg off its drawn pose, every pose bending the forearm into the upper arm -
