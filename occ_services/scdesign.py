@@ -3798,8 +3798,9 @@ def assembly(out_path, build_part, names: Sequence[str], params: Optional[dict] 
     # the saved design refreshes its links to the rebuilt parts and is saved - seconds, where making ~50 placements and
     # ~50 joints again took ~60 s every round however small the edit (Dec 10, the owner: "what would even be the
     # motivation for a non fast path ... remove any non fast path")
-    key = hashlib.sha1(json.dumps([list(names), params, instances, joints, colors, ground], sort_keys=True,
-                                  default=str).encode()).hexdigest()
+    key = hashlib.sha1(json.dumps([list(names), params, instances, joints, ground], sort_keys=True,
+                                  default=str).encode()).hexdigest()   # (colours not in it: a colour change is
+    #   re-painted on the fast path in seconds - in the key it made the whole assembly again, ~100 s, Dec 11)
     kf = scraft.sidecar(out_path) / "assembly_key.txt"
     src = {inst[0]: side / f"{nm}.sc" for nm in (instances or {}) for inst in instances[nm]}   # (occurrence -> its file)
     src.update({nm: side / f"{nm}.sc" for nm in names if nm not in (instances or {})})
@@ -3828,6 +3829,16 @@ def assembly(out_path, build_part, names: Sequence[str], params: Optional[dict] 
             r = s.execute("component.update_links")    #  the shoulder's link came back empty and every check passed
             empty = _relink_empty(s)                   #  without it - relinked, else the assembly made again)
             ok = not (r or {}).get("failed") and not empty
+            if ok and colors:                          # (the palette re-applied to the occurrences' bodies there)
+                have = set()
+                for c_ in (s.execute("component.list") or {}).get("components", []):
+                    have.update(c_.get("bodies") or [])
+                by = {}
+                for b_, c_ in colors.items():
+                    if b_ in have:
+                        by.setdefault(c_, []).append(b_)
+                for c_, bs in by.items():
+                    s.execute("appearance.assign", bodies=bs, color=c_)
             if ok:
                 s.save(out_path)
         finally:
