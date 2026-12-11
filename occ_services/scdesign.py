@@ -2097,6 +2097,10 @@ class Design(Library):
             side_ok = not (self.exact or self.own or self.meta) or scraft.sidecar(path).exists()
             if self.j.unchanged() and Path(path).exists() and side_ok:
                 return {"unchanged": True}
+        if self.j is not None:                        # (where the build's own steps end: the save's own - the mirror,
+            self.j.pre_save = len(self.j.new)         #  the paint, the probes hidden - follow, and a replay that
+        #   reaches here again is unchanged; compared with the whole journal it never was, and every painted part
+        #   saved again each build - 3 s on the swerve - Dec 11)
         if getattr(self, "mirror_xz", False) or os.environ.get("SC_MIRROR_XZ") == "1":
             self._mirror_all()
         self._refuse_monolithic(path)
@@ -2531,6 +2535,7 @@ class _Journal:
         self.bodies: set = set()                    # every body name the last build listed (what taints spread by)
         if ok:
             self.prev = list(prev.get("entries") or [])
+            self.prev_pre_save = int(prev.get("pre_save", len(self.prev)))
             for e in self.prev:
                 if e.get("q") == {"b": 1} and isinstance(e.get("r"), list):
                     self.bodies.update(x for x in e["r"] if isinstance(x, str))
@@ -2939,7 +2944,8 @@ class _Journal:
         st = scraft._daemon_state(key)
         rec = {"entries": self.new, "revision": ins.get("revision"), "undo": ins.get("undo"), "checkpoint": cp,
                "server": st.get("started"), "cli": scraft.version(), "saved": str(path), "stats": self.stats,
-               "base": self.base, "now": self.now, "links": self.links}
+               "base": self.base, "now": self.now, "links": self.links,
+               "pre_save": getattr(self, "pre_save", len(self.new))}
         tmp = self.file.with_suffix(".tmp%d" % os.getpid())
         tmp.write_text(json.dumps(rec))
         tmp.replace(self.file)
@@ -2980,7 +2986,8 @@ class _Journal:
         """replayed whole: no step for real, no feature or parameter edited, no part file read again"""
         st = self.stats
         return not st.get("cold") and not st.get("ran") and not st.get("features_edited") \
-            and not st.get("params_set") and not st.get("links_updated") and self.i == len(self.prev)
+            and not st.get("params_set") and not st.get("links_updated") \
+            and self.i in (len(self.prev), getattr(self, "prev_pre_save", len(self.prev)))
 
     def close(self):
         try:
