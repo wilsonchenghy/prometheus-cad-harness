@@ -6,7 +6,8 @@ feature is ~3 rounds - a few minutes. Never tell the owner or plan "an hour": th
 hour whether it is going the right way. A plan longer than a few rounds means the approach is wrong: think again
 (batch the edits, find the existing piece that already does most of it - the J4 "hour" was one edit to two parts),
 then do the first round now. Estimates are given in rounds, and every choice says WHY in a line (the reason is what
-lets the owner steer without waiting for the result).
+lets the owner steer without waiting for the result). Ping the owner (PushNotification, one line) at each milestone:
+what just finished and what is next - they are often away from the terminal.
 
 
 The method the agent follows, round by round. Read by `.claude/skills/prometheus-cad/SKILL.md` and `AGENTS.md`. A
