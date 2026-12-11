@@ -556,3 +556,48 @@ def analytic_bores(step: str, min_span: float = 300.0) -> list:
         out.append(((b["o"] + t0 * b["d"]).round(4).tolist(), b["d"].round(6).tolist(), round(b["r"], 4),
                     round(t1 - t0, 4)))
     return out
+
+
+def analytic_hexes(step: str, near: float = 9.0) -> list:
+    """the hex pockets (nut traps) as the STEP states them: clusters of small planar faces, in each six side faces
+    square to one axis in three opposite pairs - their across-flats from the opposite pairs, their depth from the
+    side faces' extent along the axis -> [(base point, axis, across flats, depth, first flat's normal)], each a
+    hexagon cut. Why: a traced outline rounds a hexagon off, and the actuated base's two nut traps came out round"""
+    from build123d import import_step
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.GeomAbs import GeomAbs_Plane
+    faces = []
+    for f in import_step(step).faces():
+        a = BRepAdaptor_Surface(f.wrapped)
+        if a.GetType() != GeomAbs_Plane or f.area > 120.0:
+            continue
+        n = a.Plane().Axis().Direction()
+        c = f.center()
+        vs = np.array([[v.X, v.Y, v.Z] for v in f.vertices()])
+        faces.append((np.array([n.X(), n.Y(), n.Z()]), np.array([c.X, c.Y, c.Z]), vs))
+    out, used = [], set()
+    for i, (_, c, _) in enumerate(faces):
+        if i in used:
+            continue
+        g = [j for j, (_, c2, _) in enumerate(faces) if np.linalg.norm(c2 - c) < near]
+        if len(g) < 6:
+            continue
+        for ax_i in g:                                  # (try each face's normal as the pocket's axis)
+            ax = faces[ax_i][0]
+            sides = [j for j in g if abs(np.dot(faces[j][0], ax)) < 0.05]
+            if len(sides) != 6:
+                continue
+            ns = [faces[j][0] for j in sides]
+            pairs = [(a_, b_) for ii, a_ in enumerate(sides) for b_ in sides[ii + 1:]
+                     if np.dot(faces[a_][0], faces[b_][0]) < -0.99]
+            if len(pairs) != 3:
+                continue
+            af = float(np.mean([abs(np.dot(faces[a_][1] - faces[b_][1], faces[a_][0])) for a_, b_ in pairs]))
+            ctr = np.mean([faces[j][1] for j in sides], axis=0)
+            ts = np.concatenate([(faces[j][2] - ctr) @ ax for j in sides])
+            base = ctr + ts.min() * ax
+            out.append((base.round(4).tolist(), ax.round(6).tolist(), round(af, 3), round(float(ts.max() - ts.min()), 3),
+                        np.array(ns[0]).round(6).tolist()))
+            used |= set(g)
+            break
+    return out
