@@ -5,7 +5,8 @@ Work in rounds of ~30 s, each ending in something the owner can see and steer by
 feature is ~3 rounds - a few minutes. Never tell the owner or plan "an hour": that is unusable - nobody can tell for an
 hour whether it is going the right way. A plan longer than a few rounds means the approach is wrong: think again
 (batch the edits, find the existing piece that already does most of it - the J4 "hour" was one edit to two parts),
-then do the first round now. Estimates are given in rounds.
+then do the first round now. Estimates are given in rounds, and every choice says WHY in a line (the reason is what
+lets the owner steer without waiting for the result).
 
 
 The method the agent follows, round by round. Read by `.claude/skills/prometheus-cad/SKILL.md` and `AGENTS.md`. A
