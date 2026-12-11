@@ -49,6 +49,9 @@ carry on.
 
 ## Done means signed (Dec 10, the owner: "did harness have a writeoff check where agent has to personally sign and vouch it is done")
 
+The order: run the checks (no statement), LOOK at DESIGN.sc.signoff.png, then `signoff DESIGN.sc --sign --statement
+"..."` - seconds; it refuses if the design changed since the checks or they failed. Never write the statement before
+looking (it was done once, Dec 11).
 A design with joints or motors is not done - and is never shown as done - until `python -m cad_bench.signoff
 DESIGN.sc --motors 'REGEX=DM4340,...' --density 'REGEX=g/cm3,...' --tool hand --payload KG --statement "..."`
 prints SIGNED. It checks interference at the saved pose, sweeps every joint through its limits, and holds each motor

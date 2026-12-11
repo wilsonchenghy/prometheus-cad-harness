@@ -300,7 +300,24 @@ def main():
                     help="the payload held at full stretch within the motors' rated (continuous) or peak torque - the "
                          "owner's spec for the design (the bimanual: peak, as OpenArm rates its payload)")
     ap.add_argument("--statement", default="")
+    ap.add_argument("--sign", action="store_true",
+                    help="sign the last check run with --statement, in seconds: the checks passed and the design not "
+                         "changed since (the engineer looks at the views sheet, then signs - re-running every check "
+                         "only to add the statement cost 10 min, Dec 11)")
     a = ap.parse_args()
+    if a.sign:
+        jf = Path(str(a.design) + ".signoff.json")
+        prev = json.loads(jf.read_text()) if jf.exists() else {}
+        fresh = jf.exists() and jf.stat().st_mtime >= Path(a.design).stat().st_mtime
+        ok_ = prev.get("passed") and prev.get("checks", {}).get("views", {}).get("ok")
+        if not (fresh and ok_ and a.statement.strip()):
+            print("NOT SIGNED: " + ("no statement" if not a.statement.strip() else
+                                     "the design changed since the checks" if not fresh else "the checks did not pass"))
+            sys.exit(1)
+        prev["statement"], prev["signed"] = a.statement.strip(), True
+        jf.write_text(json.dumps(prev, indent=1))
+        print("SIGNED")
+        sys.exit(0)
     motors = dict(kv.split("=", 1) for kv in a.motors.split(",") if "=" in kv)
     dens = [(re.compile(k), float(v) * 1e-6) for k, v in (kv.split("=", 1) for kv in a.density.split(",") if "=" in kv)]
     ck = tuple(a.checks.split(","))
