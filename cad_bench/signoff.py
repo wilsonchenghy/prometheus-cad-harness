@@ -83,6 +83,29 @@ def run(design, motors, tool, payload, tol, steps, budget, densities=(), checks=
         empty = [c.get("name") for c in comps or [] if isinstance(c, dict) and c.get("occurrences") and
                  c.get("features") and not c.get("bodies") and not c.get("children")]
         out["checks"]["parts_present"] = {"ok": not empty, "empty_components": empty}
+        # 0b. each arm's shoulder - its first three joints (PREFIX J0, J1, J2) - has three independent axes at home:
+        #    pitch, roll, yaw. Two parallel there waste a motor and the arm cannot move one way at all (the
+        #    bimanual's J0 and J2 both sideways: pitch-yaw-pitch, no roll - the owner caught it, Dec 10)
+        js = s.execute("joint.list")
+        js = {j["name"]: j for j in (js.get("joints", js) if isinstance(js, dict) else js) if j.get("type") == "revolute"}
+        bad = []
+        for pre in sorted({m.group(1) for n in js for m in [re.match(r"(.*)J0$", n)] if m}):
+            names = [f"{pre}J{i}" for i in range(3)]
+            if not all(n in js for n in names):
+                continue
+            saved = {n: js[n]["values"][0]["value"] for n in names}
+            for n in names:
+                s.execute("parameters.change", name=n, expression="0 deg")
+            j2 = s.execute("joint.list")
+            j2 = {j["name"]: j for j in (j2.get("joints", j2) if isinstance(j2, dict) else j2)}
+            ax = [np.array(j2[n]["frame_a"]["z"], float) for n in names]
+            for i in range(3):
+                for k in range(i + 1, 3):
+                    if abs(float(np.dot(ax[i], ax[k]))) > 0.98:
+                        bad.append(f"{names[i]} parallel to {names[k]} at home")
+            for n in names:
+                s.execute("parameters.change", name=n, expression=f"{saved[n]} deg")
+        out["checks"]["shoulder"] = {"ok": not bad, "parallel": bad}
         # 1. the pose as saved
         t = time.time()
         if "interference" not in checks:
