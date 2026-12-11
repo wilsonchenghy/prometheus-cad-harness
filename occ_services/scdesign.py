@@ -879,7 +879,9 @@ class Design(Library):
             if self.keep_exact or not _step_round_trips(shape, path):   # OCCT cannot read it back from STEP (pcad's ball
                 self.exact[name] = shape              # bearings: invalid, 5-10 % too big): kept as BREP beside the
         try:                                          # design on save (<design>.parts/<name>.brep)
-            self._inserted.append((name, scraft._vertices(shape), float(shape.volume), float(shape.area), shape, probe))
+            self._inserted.append((name, scraft._vertices(shape), None, None, shape, probe))   # (volume / area when a
+            #   twin with the same vertex count asks: exact mass properties of a 270-solid maker module took 21 s of its
+            #   36 s part build, every build, with nothing to compare against - Dec 11)
         except Exception:                             # noqa: BLE001
             pass
         return name
@@ -888,14 +890,24 @@ class Design(Library):
         """an earlier shape() insert of this very geometry, up to a rigid move: (its name, R, t) with shape = R x it
         + t, or None. Matched on vertex count, volume and area, then scraft's vertex-order rigid fit."""
         try:
-            import numpy as np
             V = scraft._vertices(shape)
-            vol, area = float(shape.volume), float(shape.area)
         except Exception:                             # noqa: BLE001
             return None
-        alive = None
-        for name, V0, vol0, area0, _shp, _pr in reversed(self._inserted):
-            if V0.shape != V.shape or abs(vol - vol0) > 1e-6 * max(1.0, abs(vol0)) or abs(area - area0) > 1e-6 * max(1.0, area0):
+        alive, va = None, None
+        for k in range(len(self._inserted) - 1, -1, -1):
+            name, V0, vol0, area0, _shp, _pr = self._inserted[k]
+            if V0.shape != V.shape:                   # (the cheap test first: mass properties only for a candidate)
+                continue
+            try:
+                if va is None:
+                    va = (float(shape.volume), float(shape.area))
+                if vol0 is None:
+                    vol0, area0 = float(_shp.volume), float(_shp.area)
+                    self._inserted[k] = (name, V0, vol0, area0, _shp, _pr)
+            except Exception:                         # noqa: BLE001
+                continue
+            vol, area = va
+            if abs(vol - vol0) > 1e-6 * max(1.0, abs(vol0)) or abs(area - area0) > 1e-6 * max(1.0, area0):
                 continue
             m = scraft._rigid(V0, V)
             if m is None:
