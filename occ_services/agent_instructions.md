@@ -47,6 +47,8 @@ vouch for it. A failing check is fixed in the design (a lighter part, a bigger m
 the check. (The bimanual was called done with its elbow bending into its upper arm and every shoulder motor over its
 rating.)
 
+Screws are a per-round check too: `python -m cad_bench.screw_check DESIGN.sc` after a part's plate, motor or bolt
+pattern changes - a screw that touches its plate can still stand 14 mm in the air (the bimanual's wrist, Dec 10).
 Collisions are a per-round check, not the sign-off's: after changing a joint or the parts beside it, run
 `python -m cad_bench.joint_check DESIGN.sc LJ3 ...` on the joints touched (both limits and the middle).
 
