@@ -791,6 +791,9 @@ class Design(Library):
         body's edges afterwards as usual: only the seams and the native features' edges are left for SolidCraft."""
         self.__dict__.setdefault("bought", set()).add(name)   # (not a made part: _refuse_monolithic)
         from build123d import export_step, Compound, Solid
+        if getattr(self, "mirror_xz", False) or os.environ.get("SC_MIRROR_XZ") == "1":
+            from build123d import Plane                # (a mirrored part's bought pieces mirrored here, in OCCT: in
+            shape = shape.mirror(Plane.XZ)             #  SolidCraft an imported screw took ~10 s to mirror)
         if edge_break and edge_break > 0:
             try:
                 from pcad import edge_break as _eb
@@ -2046,6 +2049,24 @@ class Design(Library):
 
     MONOLITHIC_MAX = 4                              # made parts one design may hold before it must be an assembly
 
+    def _mirror_all(self, plane="XZ"):
+        """every body mirrored across ``plane`` in place, names kept: the other hand of the part, made in its own
+        build's session (``mirror_xz`` / SC_MIRROR_XZ=1 at save; a reopened file took ~5 min for 34 bodies). Place it
+        with ``mirrored_placement``. Why: the bimanual's right arm was the left turned 180 deg (the owner, Dec 11)"""
+        bought = self.__dict__.get("bought", set())   # (bought pieces came in mirrored: shape())
+        names = [b_ for b_ in self.bodies() if not str(b_).startswith("_") and str(b_).split("#")[0] not in bought]
+        if not names:
+            return
+        if self.j is not None:                         # (the journal's live session: the batches below go to it)
+            self.j._go_live()
+        rs = self.s.batch([{"command": "body.rename", "params": {"body": n, "name": n + "__l"}} for n in names] +
+                          [{"command": "solid.mirror", "params": {"bodies": [n + "__l" for n in names], "plane": plane}}],
+                          verbose=True)                # (two batches, not ~70 commands: each one regenerated the part -
+        res = (rs or {}).get("results") or []          #  268 s for link3; the originals renamed first because a
+        made = ((res[-1] or {}).get("created_bodies") if res else None) or []   # removed body keeps its name)
+        self.s.batch([{"command": "solid.remove", "params": {"bodies": [n + "__l" for n in names]}}] +
+                     [{"command": "body.rename", "params": {"body": new, "name": old}} for old, new in zip(names, made)])
+
     def save(self, path, overwrite: bool = True):
         self._flush_eb()
         Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -2060,6 +2081,8 @@ class Design(Library):
             side_ok = not (self.exact or self.own or self.meta) or scraft.sidecar(path).exists()
             if self.j.unchanged() and Path(path).exists() and side_ok:
                 return {"unchanged": True}
+        if getattr(self, "mirror_xz", False) or os.environ.get("SC_MIRROR_XZ") == "1":
+            self._mirror_all()
         self._refuse_monolithic(path)
         self._paint()
         for t_, n_ in (getattr(self, "_fused", None) or {}).items():
@@ -3757,6 +3780,40 @@ def link_beam(d: "Design", name: Optional[str], p0, p1, size0, size1=None, waist
 
 
 _ASSEMBLED: set = set()                              # assemblies built in this process (assembly)
+
+
+def mirror_file(path, plane="XZ") -> list:
+    """a saved part file mirrored in place: every body mirrored across ``plane`` (its own frame), the originals removed,
+    the mirrors given their names - the other hand of a part (a right arm's links from the left's). Place it with
+    ``mirrored_placement``. Why: the bimanual's right arm was the left turned 180 deg - its yoke's motor back faced
+    forward where the left's faced back, its elbow motor inboard (the owner, Dec 11). Returns the bodies' names"""
+    s = scraft.Session(design=Path(path))
+    try:
+        cl = s.execute("component.list")
+        names = [b for c in (cl.get("components", cl) if isinstance(cl, dict) else cl) for b in (c.get("bodies") or [])]
+        if not names:
+            names = list((s.execute("body.list") or {}).get("bodies") or [])
+        names = [n["name"] if isinstance(n, dict) else n for n in names]
+        for n in names:                                # (the originals renamed first: a removed body keeps its name
+            s.execute("body.rename", body=n, name=n + "__l")   # reserved, so the mirror could not take it)
+        r = s.execute("solid.mirror", bodies=[n + "__l" for n in names], plane=plane)
+        made = (r or {}).get("created_bodies") or []
+        s.execute("solid.remove", bodies=[n + "__l" for n in names])
+        for old, new in zip(names, made):
+            s.execute("body.rename", body=new, name=old)
+        s.save(Path(path))
+    finally:
+        s.close()
+    return names
+
+
+def mirrored_placement(M):
+    """the placement of a mirrored part (mirror_file) that mirrors the left one placed by ``M`` across the world's XZ
+    plane: Mw . M . Md - a proper rotation (both mirrors cancel), so SolidCraft can place it; a part symmetric about its
+    own XZ plane (a motor about its axis) needs no mirrored file"""
+    import numpy as _np
+    Mw = _np.diag([1.0, -1.0, 1.0, 1.0])
+    return Mw @ _np.asarray(M, float) @ Mw
 
 
 def assembly(out_path, build_part, names: Sequence[str], params: Optional[dict] = None, connect: bool = False,
