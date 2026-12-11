@@ -1,5 +1,13 @@
 # Design loop
 
+## PARAMOUNT: minutes, not hours (the owner, Dec 11)
+Work in rounds of ~30 s, each ending in something the owner can see and steer by (a render, a number). A fix or a
+feature is ~3 rounds - a few minutes. Never tell the owner or plan "an hour": that is unusable - nobody can tell for an
+hour whether it is going the right way. A plan longer than a few rounds means the approach is wrong: think again
+(batch the edits, find the existing piece that already does most of it - the J4 "hour" was one edit to two parts),
+then do the first round now. Estimates are given in rounds.
+
+
 The method the agent follows, round by round. Read by `.claude/skills/prometheus-cad/SKILL.md` and `AGENTS.md`. A
 "build" is `python -m cad_bench.agent_build prog.py out/` (the quick tier; `--full` before calling it done).
 
