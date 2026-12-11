@@ -38,3 +38,24 @@ def pytest_collection_modifyitems(config, items):
     if drop:
         config.hook.pytest_deselected(items=drop)
         items[:] = keep
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """close the warm SolidCraft servers the tests left serving their tmp_path designs (the warm-server tests leave one
+    up on purpose; after a run two stayed idle for good, ~200 MB each - Dec 11)"""
+    import subprocess
+    if hasattr(session.config, "workerinput"):          # (only the controller, after every worker: a worker that
+        return                                          #  finished early killed servers the others still used)
+    try:
+        out = subprocess.run(["ps", "-eo", "pid=,command="], capture_output=True, text=True, timeout=10).stdout
+    except Exception:                                   # noqa: BLE001
+        return
+    for line in out.splitlines():
+        pid, _, cmd = line.strip().partition(" ")
+        if (" -c import sys; sys.path.insert(0, sys.argv[1]); import scraft; scraft._daemon_main" in cmd
+                and "/pytest-of-" in cmd and pid.isdigit() and int(pid) != os.getpid()):   # (the server's own launch
+            #   line, exactly: a shell whose command merely mentions it - a grep - is not one)
+            try:
+                os.kill(int(pid), 15)                   # (its SolidCraft child exits with it)
+            except OSError:
+                pass
