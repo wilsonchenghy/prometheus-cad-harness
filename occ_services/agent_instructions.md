@@ -51,6 +51,11 @@ What the owner would see at a glance - proportions (upper arm to forearm, reach 
 reads badly, a part too small beside its neighbours, a floating screw head - is the agent's own look at the sign-off
 views, not a narrow check: measure and compare while looking, before signing. Narrow checks are for what no glance
 shows (torque, hidden collisions, parallel joint axes, an empty part).
+Porting or matching a reference shape (a styled shell, a bought part's look): build it the way a surface modeller
+does - section sketches lofted (closing a dome with a ("point", x, y, "tangent") section), the wall as outer minus an
+inward offset when shell refuses, split lines from the reference's own outlines, panels as offset skins trimmed by
+them - and measure it with `python -m cad_bench.surface_match DESIGN.sc 'REF_GLOB' --scale S` every round: p95
+both ways is the number; the worst reference parts are what is still to port.
 One product, one design: a fix or a better layout replaces what it improves in the design itself - never a variant
 file or a switch beside it (two of a thing make the owner choose what a mechanical engineer decides; the bimanual's
 shoulder, Dec 10). A design that serves several uses (a leader arm whose end swaps) is still one design: its options
