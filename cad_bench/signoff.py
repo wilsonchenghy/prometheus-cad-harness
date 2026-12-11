@@ -23,8 +23,11 @@ import numpy as np
 
 # rated (continuous) / peak torque N m, mass kg: the makers' sheets
 MOTORS = {"DM4340": (9.0, 27.0, 0.362), "DM4310": (3.0, 7.0, 0.300), "DM3507": (0.6, 1.8, 0.100),
-          "DM6248": (12.0, 30.0, 0.740), "DM8009": (20.0, 40.0, 0.700)}
-MOTOR_LEN = {"DM4340": 53.4, "DM4310": 46.0, "DM3507": 30.0, "DM6248": 48.0, "DM8009": 61.7}   # mm, the makers' models
+          "DM6248": (12.0, 30.0, 0.740), "DM8009": (20.0, 40.0, 0.700),
+          "MG90S": (0.08, 0.216, 0.0134), "SG90": (0.06, 0.176, 0.009)}   # (micro servos, at the horn: a rocket's
+#   gimbal - TowerPro datasheets, 4.8 V stall; a linkage's lever ratio is not counted: conservative)
+MOTOR_LEN = {"DM4340": 53.4, "DM4310": 46.0, "DM3507": 30.0, "DM6248": 48.0, "DM8009": 61.7, "MG90S": 22.7,
+             "SG90": 22.7}   # mm, the makers' models
 
 
 def _motor_type(occ, motors):
