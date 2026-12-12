@@ -251,8 +251,13 @@ class Design(Library):
         cut to ``region`` (a body: a prism of the panel's outline, a box; consumed). Several panels over one dark
         core with reveals between them give the layers and depth a styled product has - a torso as one smooth mesh
         read "a plain morph shape" beside the helmet's pieces (the owner, Dec 11). -> the panel's name"""
-        sk = self.faired_loft(name, z, width, front, back, z0=z0, grow=t, **kw)
-        self.cut(sk, self.faired_loft(None, z, width, front, back, z0=z0, **kw))
+        key = repr((list(z), list(width), list(front), list(back), float(t), float(z0), sorted(kw.items())))
+        skins = self.__dict__.setdefault("_skins", {})
+        if key not in skins:                           # (the skin lofted once, copied for each panel: three panels
+            sk0 = self.faired_loft(f"_skin{len(skins)}", z, width, front, back, z0=z0, grow=t, **kw)   # lofted it
+            self.cut(sk0, self.faired_loft(None, z, width, front, back, z0=z0, **kw))   # six times - 61 s a part)
+            skins[key] = sk0
+        sk = self.copy(skins[key], name)
         self.intersect(sk, region)
         if edge > 0:
             self.edge_break(sk, edge)
@@ -2144,6 +2149,8 @@ class Design(Library):
 
     def save(self, path, overwrite: bool = True):
         self._flush_eb()
+        for sk_ in (self.__dict__.pop("_skins", None) or {}).values():   # (faired_panel's stock skins: not parts)
+            self.remove(sk_)
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         side = scraft.sidecar(path)                   # (its parameters' names: an assembly placing this part pushes
         side.mkdir(parents=True, exist_ok=True)       #  its own parameters of the same names into it - links.json)
