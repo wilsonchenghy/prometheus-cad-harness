@@ -1133,10 +1133,14 @@ class Design(Library):
         own = dict(getattr(self, "colors", None) or {})
         bought = {r[0] for r in (getattr(self, "_inserted", None) or [])}
         groups = {}
+        placed = bool(getattr(self, "_placed", None))
         for n in names:
             base = str(n).split("#")[0]
-            c = own.get(n) or own.get(base) or (BOUGHT_COLOR if base in bought or base.startswith(BOUGHT_PREFIXES)
-                                                else BODY_COLOR)
+            c = own.get(n) or own.get(base)
+            if c is None and placed:                  # (an assembly paints only what it names: the rest keep their
+                continue                              #  linked part's own colours - a body it had no key for, a
+                #   one-body part's renamed body, was painted the default white over its graphite, Dec 11)
+            c = c or (BOUGHT_COLOR if base in bought or base.startswith(BOUGHT_PREFIXES) else BODY_COLOR)
             groups.setdefault(c, []).append(n)
         for c, bs in groups.items():
             try:
