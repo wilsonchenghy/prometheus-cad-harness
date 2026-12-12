@@ -100,3 +100,17 @@ def test_a_faired_loft_follows_its_control_curves():
         bb = d.body_shape("t").bounding_box()
         assert abs(bb.max.Y - 60.0) < 1.0 and abs(bb.max.X - 45.0) < 1.0 and abs(bb.min.X + 30.0) < 1.0
         assert abs(bb.size.Z - 100.0) < 0.5
+
+
+def test_a_faired_panel_is_a_skin_cut_to_its_region():
+    """faired_panel: a skin t thick over the faired body, only inside its region (a layered shell's one panel)"""
+    import pytest
+    if not _has_solidcraft():
+        pytest.skip("solidcraft-cli not installed")
+    from scdesign import Design
+    with Design() as d:
+        z, w, f, b = [0.0, 50.0, 100.0], [40.0, 60.0, 40.0], [30.0, 45.0, 30.0], [25.0, 30.0, 25.0]
+        reg = d.box_corner(None, [100.0, 200.0, 100.0], [10.0, -100.0, 0.0])          # (the front: x > 10)
+        d.faired_panel("p", z, w, f, b, 3.0, reg)
+        bb = d.body_shape("p").bounding_box()
+        assert bb.min.X >= 9.5 and abs(bb.max.X - 48.0) < 1.0                          # (45 + 3, front only)

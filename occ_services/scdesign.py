@@ -245,6 +245,19 @@ class Design(Library):
             return ("spline", pts)
         return self.loft(name, [(z0 + float(zr), sec(zr)) for zr in _np.linspace(z[0], z[-1], sections)])
 
+    def faired_panel(self, name: str, z: Sequence[float], width: Sequence[float], front: Sequence[float],
+                     back: Sequence[float], t: float, region: str, z0: float = 0.0, edge: float = 1.0, **kw) -> str:
+        """one PANEL of a layered shell: a skin ``t`` thick over the faired body (faired_loft grown t, less the body)
+        cut to ``region`` (a body: a prism of the panel's outline, a box; consumed). Several panels over one dark
+        core with reveals between them give the layers and depth a styled product has - a torso as one smooth mesh
+        read "a plain morph shape" beside the helmet's pieces (the owner, Dec 11). -> the panel's name"""
+        sk = self.faired_loft(name, z, width, front, back, z0=z0, grow=t, **kw)
+        self.cut(sk, self.faired_loft(None, z, width, front, back, z0=z0, **kw))
+        self.intersect(sk, region)
+        if edge > 0:
+            self.edge_break(sk, edge)
+        return sk
+
     def wrap(self, name: str, body: str, r: float, x0: float, x1: float, center: Sequence[float], axis: str = "X",
              gap: float = 0.4, edge: float = 3.0) -> str:
         """a round cover ``name`` (radius ``r``) over ``body`` from ``x0`` to ``x1`` along ``axis`` (X / Y / Z; the
