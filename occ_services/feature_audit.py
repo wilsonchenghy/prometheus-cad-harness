@@ -23,6 +23,8 @@ Those show up as findings until the program declares them, per hole size, so one
 
 from __future__ import annotations
 
+import os
+import sys
 import time
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -91,11 +93,18 @@ def audit(parts: List[Tuple[str, object]], joints: Optional[List[Dict]] = None, 
     by_name = dict(parts)
     mfs = {n: _manifold(s) for n, s in parts}
     printed = [n for n, _ in parts if n not in bought and not _is_fastener(n)]
-    base_access = None
+    base_access, base_owners = set(), set()
     probes = None
     env: Dict = {}
-    base_joints = sweep_joints(parts, joints, budget_s=90.0, fine=False) if joints else []   # coarse: "does plugging it collide?"
-    base_bad = {r.get("joint") for r in base_joints if r.get("ok") is False}
+    base_swept, base_bad_ = set(), set()             # (the joints' sweep as built: only the joints a part being audited
+                                                      #  needs - every joint swept was most of an edit's 99 s, Dec 8)
+    def base_bad(rel):
+        todo = [j for j in rel if id(j) not in base_swept]
+        if todo:
+            bj = sweep_joints(parts, todo, budget_s=90.0, fine=False)   # coarse: "does plugging it collide?"
+            base_bad_.update(r.get("joint") for r in bj if r.get("ok") is False)
+            base_swept.update(id(j) for j in todo)
+        return base_bad_
     findings = []
 
     def sig(b):
@@ -109,27 +118,35 @@ def audit(parts: List[Tuple[str, object]], joints: Optional[List[Dict]] = None, 
             return True
         if env_mfs and _hits(plug, env_mfs, skip=[]):         # 1b. it clears a plug, view or air path
             return True
-        try:
-            plugged = by_name[name] + plug_b
-        except Exception:                                     # OCC fuse failure: the checks mesh the parts
-            plugged = bd.Compound([by_name[name], plug_b])
+        pl_ = []
+
+        def plugged_():                                       # (the part with the opening filled: an OCC boolean -
+            if not pl_:                                       #  slow on a lofted shell - made only when a joint or a
+                try:                                          #  driver line needs it, Dec 8)
+                    pl_.append(by_name[name] + plug_b)
+                except Exception:                             # OCC fuse failure: the checks mesh the parts
+                    pl_.append(bd.Compound([by_name[name], plug_b]))
+            return pl_[0]
         rel = [j for j in joints or [] if _may_meet(j, name, plug, by_name, mfs, env)]
         if rel:                                               # 2. something sweeps through it (a joint's range)
-            trial = [(n, plugged if n == name else s) for n, s in parts]
+            trial = [(n, plugged_() if n == name else s) for n, s in parts]
             try:
                 rep = sweep_joints(trial, rel, budget_s=90.0, focus={name}, fine=False)
             except Exception:
                 rep = []
-            if any(r.get("ok") is False and r.get("joint") not in base_bad for r in rep):
+            if any(r.get("ok") is False and r.get("joint") not in base_bad(rel) for r in rep):
                 return True
         if probes is None:                                    # 3. a driver path (only if it crosses a driver line)
             probes = _driver_probes(parts, bought)
         owners = {pn for pn, pr in probes if _hits(plug, {"p": pr}, skip=[])}
         if not owners:
             return False
-        if base_access is None:
-            base_access = sig(screw_access(parts, skip=list(bought), joints=None, order=order, budget_s=60.0))
-        trial = [(n, (plugged if n == name else s)) for n, s in parts]
+        new_owners = owners - base_owners                     # (the screws as built: only those parts' - the whole
+        if new_owners:                                        #  model's every time was the rest of it)
+            base_access |= sig(screw_access(parts, skip=list(bought), joints=None, order=order, budget_s=60.0,
+                                            only=new_owners))
+            base_owners.update(new_owners)
+        trial = [(n, (plugged_() if n == name else s)) for n, s in parts]
         acc = screw_access(trial, skip=list(bought), joints=None, order=order, budget_s=60.0, only=owners)
         return bool(sig(acc) - base_access)                   # a screw of those parts lost its driver path
 
@@ -157,12 +174,20 @@ def audit(parts: List[Tuple[str, object]], joints: Optional[List[Dict]] = None, 
                 return True                           # cells, a wheel's round spoke windows); never a screw-sized hole
         return False
 
+    cache = _PartCache(parts, joints, order, bought, purpose, envelopes, vented)
     for name in printed:
+        key = cache.key(name)
+        hit = cache.get(key)
+        STATS["hit" if hit is not None else ("miss" if key else "nokey")] += 1
+        if hit is not None:                               # (this part and every part near it as before: its findings
+            findings += hit                               #  stand; an edit re-audits only what it reached)
+            continue
+        mine = []
         shp = by_name[name]
         # ---- access / clearance holes: plug and re-check ----
         for o, d, dia, t0, t1 in _screw_holes(shp, BIG_MIN + 1e-6, BIG_MAX):
             if time.time() - t_start > budget_s:
-                findings.append({"part": name, "kind": "budget", "why": "audit time budget exhausted"})
+                findings += mine + [{"part": name, "kind": "budget", "why": "audit time budget exhausted"}]
                 return findings
             at = [round(float(x), 1) for x in o + d * (t0 + t1) / 2]
             if t1 - t0 < 0.3 or declared(name, dia=dia, at=at):
@@ -173,7 +198,7 @@ def audit(parts: List[Tuple[str, object]], joints: Optional[List[Dict]] = None, 
                                             bd.Plane(origin=tuple(float(x) for x in o + d * (t0 + 0.05)),
                                                      z_dir=tuple(float(x) for x in d)))
             if not serves(name, plug, plug_b):
-                findings.append({"part": name, "kind": "unused hole", "d": round(float(dia), 2), "at": at,
+                mine.append({"part": name, "kind": "unused hole", "d": round(float(dia), 2), "at": at,
                                  "why": f"Ø{dia:.1f} hole in {name} at {at}: plugging it hits no part (static or swept) "
                                         f"and blocks no screw's driver path. Remove it, or declare its purpose in "
                                         f"FEATURE_PURPOSE (an outside-facing hole may be for something not modelled: "
@@ -181,18 +206,18 @@ def audit(parts: List[Tuple[str, object]], joints: Optional[List[Dict]] = None, 
         # ---- windows, slots and pockets: any other opening in a face ----
         for cut in ([] if name in vented else _cut_features(shp)):
             if time.time() - t_start > budget_s:
-                findings.append({"part": name, "kind": "budget", "why": "audit time budget exhausted"})
+                findings += mine + [{"part": name, "kind": "budget", "why": "audit time budget exhausted"}]
                 return findings
             if declared(name, at=cut["at"], region=cut["plug"].bounding_box()):
                 continue
             pm = _manifold(cut["plug"]) or _hull_manifold(cut["plug"])   # a plug that will not mesh closed: its hull
             if pm is None:
-                findings.append({"part": name, "kind": "error", "why": f"the {cut['kind']} in {name} at {cut['at']} "
+                mine.append({"part": name, "kind": "error", "why": f"the {cut['kind']} in {name} at {cut['at']} "
                                  "could not be meshed to test it"})
                 continue
             if not serves(name, pm, cut["plug"]):
                 sz = " x ".join(f"{v:g}" for v in cut["size"])
-                findings.append({"part": name, "kind": "unused cut", "size": cut["size"], "at": cut["at"],
+                mine.append({"part": name, "kind": "unused cut", "size": cut["size"], "at": cut["at"],
                                  "why": f"{sz} mm {cut['kind']} in {name} at {cut['at']}: filling it hits no part "
                                         f"(static or swept) and blocks no screw's driver path. Remove it, or declare "
                                         f"its purpose (FEATURE_PURPOSE {{'at': {cut['at']}, 'for': ...}})."})
@@ -210,17 +235,72 @@ def audit(parts: List[Tuple[str, object]], joints: Optional[List[Dict]] = None, 
                     ok = True
                     break
             if not ok and (opens_out(o + d * t1, d, dia / 2) or opens_out(o + d * t0, -d, dia / 2)):
-                findings.append({"part": name, "kind": "mounting hole", "d": round(float(dia), 2), "at": at,
+                mine.append({"part": name, "kind": "mounting hole", "d": round(float(dia), 2), "at": at,
                                  "why": f"Ø{dia:.1f} fastener hole in {name} at {at} faces the outside of the assembly "
                                         f"with nothing modelled on it: a mounting hole? declare it (FEATURE_PURPOSE "
                                         f"{{'d': {dia:.1f}, 'for': 'mount ...'}}) or remove it."})
                 continue
             if not ok:
-                findings.append({"part": name, "kind": "orphan fastener hole", "d": round(float(dia), 2), "at": at,
+                mine.append({"part": name, "kind": "orphan fastener hole", "d": round(float(dia), 2), "at": at,
                                  "why": f"Ø{dia:.1f} fastener hole in {name} at {at}: no part meets it at either end, so "
                                         f"it fastens nothing. Remove it or add the part it should hold."})
+        findings += mine
+        cache.put(key, mine)
     return findings
 
+
+
+STATS = {"hit": 0, "miss": 0, "nokey": 0}
+
+
+class _PartCache:
+    """each printed part's findings kept by what they depend on: its own geometry, the geometry of every part within
+    60 mm of it (the 30 mm driver reach, what a joint sweeps past it), the joints, the order, its declared purposes and
+    this module's code. A full round after an edit re-audited every part (95 s on the Microduck, Dec 8); now only the
+    parts the edit reached. (A hole's "faces the outside" probe runs 400 mm: a change further off than 60 mm that
+    closes or opens that line is not seen until the part or a neighbour changes.)"""
+    def __init__(self, parts, joints, order, bought, purpose, envelopes, vented):
+        import inspect
+        import re
+        self.ic = None
+        try:
+            import incr_cache as ic
+            if not ic.enabled():
+                return
+            r = lambda v: re.sub(r" at 0x[0-9a-fA-F]+", "", repr(v))
+            self.base = (inspect.getsource(sys.modules[__name__]), r(joints), r(order), r(sorted(map(str, bought))),
+                         r(sorted((envelopes or {}).keys())))
+            self.purpose, self.vented = purpose or {}, set(vented or ())
+            self.keys = {n: ic.strong_key(s) for n, s in parts}
+            from pcad import cached_bbox
+            self.boxes = {n: cached_bbox(s) for n, s in parts}
+            self.ic = ic
+        except Exception:
+            self.ic = None
+
+    def key(self, name):
+        if self.ic is None:
+            return None
+        try:
+            b, g = self.boxes[name], 60.0
+            near = sorted((n, k) for n, k in self.keys.items() if n != name and not (
+                self.boxes[n].max.X < b.min.X - g or self.boxes[n].min.X > b.max.X + g or
+                self.boxes[n].max.Y < b.min.Y - g or self.boxes[n].min.Y > b.max.Y + g or
+                self.boxes[n].max.Z < b.min.Z - g or self.boxes[n].min.Z > b.max.Z + g))
+            return self.ic.digest("feature_audit_part", self.base, name, self.keys[name], near,
+                                  repr(self.purpose.get(name)), name in self.vented)
+        except Exception:
+            return None
+
+    def get(self, key):
+        return self.ic.get_json("feature_audit_part", key) if key and self.ic else None
+
+    def put(self, key, value):
+        if key and self.ic:
+            try:
+                self.ic.put_json("feature_audit_part", key, value)
+            except Exception:
+                pass
 
 
 def _driver_probes(parts, bought, reach: float = 30.0) -> List[Tuple[str, object]]:
@@ -318,12 +398,16 @@ def _cut_features(shape, max_depth: float = 20.0) -> List[Dict]:
         return clf.State() == TopAbs_IN
 
     def run(p, d, want: bool, step: float = 0.25) -> float:
-        """Distance from p along d until solid_at == want (max_depth if never)."""
-        t = step
+        """Distance from p along d until solid_at == want (max_depth if never): 1 mm steps, then the last one in
+        ``step`` (the same answer to a step; a quarter of the classifier calls, which were most of an audit)"""
+        t = 1.0
         while t < max_depth:
             if solid_at(p + d * t) == want:
-                return t
-            t += step
+                u = t - 1.0 + step
+                while u < t and solid_at(p + d * u) != want:
+                    u += step
+                return min(u, t)
+            t += 1.0
         return max_depth
     out = []
     for f in shape.faces():
@@ -363,7 +447,11 @@ def _cut_features(shape, max_depth: float = 20.0) -> List[Dict]:
             dd = max(0.3, min(wall, depth))
             try:
                 plug = bd.extrude(wf, amount=dd - 0.05, dir=tuple(-nv))
-                plug = plug - shape
+                pb = plug.bounding_box()                      # (empty inside, the usual case: the part need not be cut
+                pts = [cp - nv * (dd / 2)] + [np.array([pb.min.X, pb.min.Y, pb.min.Z]) * (1 - a) +   # out of it -
+                       np.array([pb.max.X, pb.max.Y, pb.max.Z]) * a for a in (0.25, 0.5, 0.75)]   # a boolean with
+                if any(solid_at(q) for q in pts):             # the whole part per opening was most of the audit)
+                    plug = plug - shape
                 if plug.volume < 1.0:
                     continue
             except Exception:

@@ -107,6 +107,26 @@ class B3DDesign:
             self.bodies[name] = rounded_profile(pts, rr, self._ev(height), plane=pl)
         return name
 
+    def loft(self, name, sections, ruled=False, feature=None):
+        """the spline / polygon sections on their planes, as scdesign.loft takes them (silhouette_loft's)"""
+        import build123d as bd
+        name = name or self.tmp("loft")
+        faces = []
+        for fr, sec in sections:
+            if isinstance(fr, dict):
+                o, xd, yd = (bd.Vector(*fr[k]) for k in ("origin", "x_dir", "y_dir"))
+            else:
+                o, xd, yd = bd.Vector(0, 0, self._ev(fr)), bd.Vector(1, 0, 0), bd.Vector(0, 1, 0)
+            if isinstance(sec, tuple) and sec and sec[0] == "spline":
+                pts = [o + xd * u + yd * v for u, v in sec[1]]
+                wire = bd.Wire([bd.Spline(*pts, periodic=True)])
+            else:
+                pts = [o + xd * u + yd * v for u, v in sec]
+                wire = bd.Wire.make_polygon(pts, close=True)
+            faces.append(bd.Face(wire))
+        self.bodies[name] = bd.loft(faces, ruled=ruled)
+        return name
+
     def fuse(self, target, *tools, feature=None):
         for t in tools:
             self.bodies[target] = self.bodies[target] + self.bodies.pop(t)
@@ -338,13 +358,19 @@ def looks_design(d):
     d.cylinder("post", 4.0, 8.0, (-58, 8, 10))                                      # a screw standing on a post: its
     d.shape("screw_post", Pos(-58, 8, 18) * (Pos(0, 0, 1.5) * Cylinder(2.75, 3)     #  head clamps nothing
                                              + Pos(0, 0, -3) * Cylinder(1.5, 6)))
+    from scdesign import silhouette_loft                     # a styled lid with a pin from inside 1 mm through its
+    lid = silhouette_loft(d, "lid", 100.0, 160.0, 20.0, 0.0, 25.0, stations=5)   # side wall (skin_breaks)
+    d.cut(lid, silhouette_loft(d, None, 100.0, 160.0, 20.0, 0.0, 25.0, stations=5, inset=2.0, extend=1.0))
+    d.fuse(lid, d.cylinder(None, 1.2, 21.0, (130.0, 0.0, 10.0), "Y"))
 
 
 LOOKS_CONSTS = {}
 LOOKS_DECL = r'''
 PURCHASED = ["servo_fake", "encoder_shaft"]
 INTENT = "mechanism"
-CHECKS = {"edge_breaks": "block", "ledges": "block", "radius_families": "block", "near_coaxial": "block", "seams": "block"}
+CHECKS = {"edge_breaks": "block", "ledges": "block", "near_coaxial": "block", "seams": "block",
+          "skin_breaks": "block"}
+JOINS = [["plate_a", "plate_b", "two M3 screws"]]   # (none modelled: join_claims)
 FINISHES = {"plates": {"parts": ["plate_a", "plate_b"], "pick": 0,
                        "options": [{"name": "Matte black spray paint", "look": "matte", "color": "#222222", "how": "primer, 2 coats"}]}}
 COLORS = {"plate_a": "#ececea", "plate_b": "#ececea", "knob": "#2b2e33"}
@@ -509,7 +535,9 @@ DESIGNS: Dict[str, Dict[str, Any]] = {
                   "decls": ["ELECTRICAL", "BOARDS", "THERMAL", "CONNECTORS", "PCBS", "HIDDEN_OK"]},
     "looks": {"fn": looks_design, "consts": LOOKS_CONSTS, "pose": {}, "decl": LOOKS_DECL, "full": True,
               "checks": ["off_library", "stand_ins", "edge_breaks", "stacked_faces", "pass_through", "near_coaxial",
-                         "radius_families", "ledges", "seams", "solids", "floating", "loose_screws", "thin_parts"],
+                         "ledges", "seams", "skin_breaks", "join_claims", "solids", "floating",
+                         "loose_screws",
+                         "thin_parts"],
               "decls": ["INTENT", "CHECKS", "FINISHES"]},
     "walker": {"fn": walker_design, "consts": WALKER_CONSTS, "pose": {"G": "deg"}, "decl": WALKER_DECL,
                "checks": ["stance", "support", "wheels", "ball_joints", "motion", "joint_torque"],

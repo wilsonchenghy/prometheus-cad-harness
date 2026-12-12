@@ -458,8 +458,8 @@ Real engineering parts: correct proportions, holes that go through, fillets wher
 
 
 SOLIDCRAFT_INSTRUCTION = r"""
-SOLIDCRAFT: the person wants this design in SolidCraft (an open-source parametric CAD app with a feature history),
-to open and edit it there. Write the geometry as a SolidCraft design inside the program, with occ_services/scdesign.py,
+SOLIDCRAFT (the default engine): the design is built in SolidCraft (an open-source parametric CAD app with a feature
+history), so the person can open and edit it there. Write the geometry as a SolidCraft design inside the program, with occ_services/scdesign.py,
 and take `parts` from it; every declaration (MOTION, JOINTS, OUTPUTS, REQUIRE, ...) stays as usual:
 
 ```python
@@ -484,12 +484,29 @@ r), safe_fillet (the radius the faces allow), chamfer, edge_break(body, size, ke
 part: servo, screw, board; keeps its label; the same geometry again is a copy, not another import). Build a moving part in its own frame at zero pose, then move it by expressions of the MOTION parameters
 (child joint first, then its parents, each about its axis at the zero pose). Units in expressions: "LX - 2 mm".
 Avoid freeform surfaces (lofts, blends, sweeps other than threads): SolidCraft's booleans refuse many of them.
+SPEED (every design of more than a few parts or more than one moving link): build it as linked parts, not one design.
+A build script (scdesign.from_script(path)) defines build_part((name, target, log)), a top-level function that draws
+one part into Design(target=target) and saves it there, and build(out_path) returns
+scdesign.assembly(out_path, build_part, ["body", "leg_left", "leg_right", "head"], params): every part builds in its
+own process at once and an edit rebuilds only its part (a 730-feature robot as one design: 216 s cold; each part
+drawn and posed in its own file, parts placed as drawn). Split by what moves together and by where edits land.
 """
+
+
+def solidcraft_default(prompt: str) -> bool:
+    """SolidCraft builds every new design (an editable feature-tree file, joints, its own renders); the older pure
+    build123d path only when the person names it or PROMETHEUS_ENGINE=build123d (old projects that need it)"""
+    import os
+    import re
+    if os.environ.get("PROMETHEUS_ENGINE", "").lower() == "build123d":
+        return False
+    return not re.search(r"build\s*123\s*d|pure\s+prometheus|no\s+solid\s*craft", prompt or "", re.I)
 
 
 def user_message_v2(prompt: str) -> str:
     import re
-    extra = SOLIDCRAFT_INSTRUCTION if re.search(r"solid\s*craft|\.sc\b", prompt or "", re.I) else ""
+    extra = "" if not solidcraft_default(prompt) else SOLIDCRAFT_INSTRUCTION   # (SolidCraft is the default engine:
+    #   build123d only when the person asks for it or PROMETHEUS_ENGINE=build123d - Dec 10, the owner)
     return (
         f"Request: {prompt}\n\n" + extra +
         "Write the DESIGN SPEC, then the single ```python block (params, `result`, optional `parts`, `SPEC`)."

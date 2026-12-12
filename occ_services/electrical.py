@@ -294,6 +294,49 @@ def _suggest(a: float) -> int:
 UNROUTED_MM = 40.0      # a wire this long or longer must say where it runs ("route"); shorter ones are board jumpers
 
 
+def flex_slack(decl: Dict, joints, flex) -> List[str]:
+    """A cable that crosses a joint (listed in FLEX) must be long enough for the joint's whole range: each JOINT whose
+    moving side carries one end of the cable and not the other turns that end about its axis to the range's two ends
+    (from the pose built); the cable is pulled taut where its ends then stand further apart than its length less two
+    diameters (a lead leaves its socket straight). The rigid joint sweep leaves FLEX parts out, so without this a
+    cable cut to the standing pose was never checked as the robot moved (Dec 8). Returns feedback lines."""
+    import numpy as np
+    comps = decl.get("components") or {}
+    flex = set(flex or ())
+    out = []
+    for w in decl.get("wires") or []:
+        if not isinstance(w, dict) or w.get("cable") not in flex or len(w.get("route") or []) < 2 \
+                or getattr(w.get("route"), "deferred", False):
+            continue
+        pts = np.asarray(w["route"], float)
+        length = float(np.linalg.norm(np.diff(pts, axis=0), axis=1).sum())
+        od = float(w.get("od_mm") or 2.0)
+        ends = [comps.get(str(w.get(k)).split(".")[0], {}).get("part") or str(w.get(k)) for k in ("from", "to")]
+        worst = None
+        for j in joints or []:
+            if not isinstance(j, dict) or not j.get("axis") or not j.get("range"):
+                continue
+            moving = {j.get("part")} | set(j.get("carry") or [])
+            side = [e in moving for e in ends]
+            if side[0] == side[1]:
+                continue
+            o, d = (np.asarray(v, float) for v in j["axis"])
+            d = d / np.linalg.norm(d)
+            m, f = (pts[0], pts[-1]) if side[0] else (pts[-1], pts[0])
+            for a in j["range"]:
+                t = np.radians(float(a))
+                v = m - o                                 # Rodrigues: the moving end turned about the axis
+                r = v * np.cos(t) + np.cross(d, v) * np.sin(t) + d * (d @ v) * (1 - np.cos(t))
+                gap = float(np.linalg.norm(o + r - f))
+                if gap > length - 2.0 * od and (worst is None or gap - length > worst[0] - length):
+                    worst = (gap, j.get("name"), float(a))
+        if worst:
+            out.append(f"Cable {w['cable']!r} is pulled taut when {worst[1]!r} turns to {worst[2]:g} deg: its ends stand "
+                       f"{worst[0]:.0f} mm apart and it is {length:.0f} mm long. Give it slack there (a service loop "
+                       f"round the joint, or route it nearer the joint's axis).")
+    return out
+
+
 def route_report(parts, decl: Dict, budget_s: float = 20.0) -> List[Dict]:
     """Wires with a "route" (points in mm): a tube of the wire's outer diameter ("od_mm", default the gauge's) along
     the polyline must not run through any part but the two it connects, those in its "through" (a grommet, a slot it
@@ -311,6 +354,8 @@ def route_report(parts, decl: Dict, budget_s: float = 20.0) -> List[Dict]:
     out = []
     for w in decl.get("wires") or []:
         pts = w.get("route") if isinstance(w, dict) else None
+        if getattr(pts, "deferred", False):              # (routed on the next full round)
+            continue
         if isinstance(w, dict) and not pts:              # every real wire has a path through the CAD: say which do not
             ln = float(w.get("length_mm") or 0.0)
             if ln >= UNROUTED_MM and w.get("kind") != "trace" and not w.get("pcb"):   # board copper: on the PCB
@@ -336,26 +381,40 @@ def route_report(parts, decl: Dict, budget_s: float = 20.0) -> List[Dict]:
             seg = bd.Solid.make_cylinder(r, d, bd.Plane(origin=va, z_dir=(vb - va).normalized()))
             tube = seg if tube is None else tube.fuse(seg)
             tube = tube.fuse(bd.Solid.make_sphere(r).moved(bd.Location(vb)))
-        hits = []
+        hits, unchecked = [], []
         tb = tube.bounding_box()
+        try:                                             # meshed booleans (the collision checks' cached manifolds):
+            from kinematics import _manifold             # the exact B-rep intersect of a many-legged tube with each
+            mt = _manifold(shapes[cab]) if cab in shapes else None   # part near it ran minutes on one auto-routed
+            if mt is None:                               # lead (Dec 7); the modelled cable meshes cleanly, the fused
+                mt = _manifold(tube)                     # polyline tube often not
+        except Exception:
+            _manifold, mt = None, None
         for n, sh in shapes.items():
             if n in ends:
                 continue
+            if time.time() - t0 > budget_s:              # (the budget per part, not per wire)
+                break
             bb = cached_bbox(sh)
             if (bb.max.X < tb.min.X or bb.min.X > tb.max.X or bb.max.Y < tb.min.Y or bb.min.Y > tb.max.Y
                     or bb.max.Z < tb.min.Z or bb.min.Z > tb.max.Z):
                 continue
             try:
-                if isinstance(sh, bd.Compound) and sh.solids():   # a placed compound: booleans may drop its location
-                    sh = bd.Compound(children=list(sh.solids()))
-                r_ = sh.intersect(tube)
-                v = sum(s.volume for s in (r_ if isinstance(r_, (list, bd.ShapeList)) else [r_])) if r_ else 0.0
+                mp = _manifold(sh) if mt is not None else None
+                if mp is not None:
+                    v = float((mt ^ mp).volume())
+                else:                                    # (no closed mesh for the part or the wire - the mesh check
+                    unchecked.append(n)                   #  names such parts -: never an exact boolean in this check,
+                    continue                              #  one ran 20 min on a spline-swept lead)
             except Exception:
                 v = 0.0
             if v > 0.5:
                 hits.append({"part": n, "volume": round(v, 1)})
-        out.append({"wire": f"{w.get('from')} -> {w.get('to')}", "length_mm": round(length), "declared_mm": w.get("length_mm"),
-                    "hits": hits})
+        row = {"wire": f"{w.get('from')} -> {w.get('to')}", "length_mm": round(length), "declared_mm": w.get("length_mm"),
+               "hits": hits}
+        if unchecked:
+            row["unchecked"] = sorted(set(unchecked))
+        out.append(row)
     return out
 
 

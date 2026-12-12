@@ -187,6 +187,7 @@ def test_a_worker_that_dies_is_reported_not_checked(tmp_path, monkeypatch):
         c.result["joints"] = []
     monkeypatch.setattr(occ_runner, "_step_joints", joints_that_crash_the_kernel)
     monkeypatch.setattr(check_graph, "HEAVY_S", 0.0)
+    monkeypatch.delitem(sys.modules, "manifold3d", raising=False)   # (with it loaded, macOS runs a crashed node here)
     code = "from build123d import *\nparts = {'a': Box(10, 10, 10), 'b': Pos(10, 0, 0) * Box(10, 10, 10)}\n"
     r = occ_runner.run_job(_job(tmp_path, code, check_graph="1", check_store="0"))
     assert r["ok"]                                              # the build survives
@@ -268,3 +269,19 @@ def test_the_program_gets_its_file_in_every_run(tmp_path):
     assert all(v == float(len(str(tmp_path))) for _, v in rows[0]["values"]), rows[0]["values"]
     r2 = occ_runner.run_job(_job(tmp_path, code))
     assert not r2.get("ok") and "__file__" in (r2.get("traceback") or r2.get("error") or "")
+
+
+def test_a_forked_check_cannot_swallow_the_manifold_guard():
+    """macOS: a forked check that reaches manifold3d is sent back to the runner, never answered wrongly by its own
+    ``except Exception``"""
+    import check_graph as G
+    m = G._NoManifold("manifold3d")
+    caught = None
+    try:
+        try:
+            m.Manifold
+        except Exception:                        # (what a check's own guard would do)
+            caught = "swallowed"
+    except G._ManifoldHere:
+        caught = "sent back"
+    assert caught == "sent back"

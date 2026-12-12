@@ -87,6 +87,7 @@ class Design(Library):
         first one that changed from the journal (no kernel work), undo the engine back to there, and run only the
         rest for real (``journal=False`` turns that off). Without a target, or with ``connect`` / ``session``, a
         session of this process's own, as before."""
+        self._t_start = time.time()                   # (its build time: saved beside it - the round report)
         target = target if target is not None else _TARGET[0]
         self.target = Path(target).resolve() if target else None
         self.j: Optional[_Journal] = None
@@ -101,6 +102,9 @@ class Design(Library):
         self._n = 0
         self.log = log
         self.steps: list = []                       # every command sent, in order (the design's recipe)
+        self._placed = False                        # linked parts placed in it (an assembly)
+        self._eb_pending: list = []                 # edge_break calls not made yet (made in parallel: edge_break)
+        self._eb_searched: set = set()             # queued bodies whose search already ran (their rounds remembered)
         self.notes: list = []                       # what did not come out as asked (edge_break fallbacks)
         self.kernel_ms = 0.0                        # sum of the features' own times (SolidCraft's "ms")
         self.exact: dict = {}                       # bought parts written beside the design as BREP on save
@@ -119,10 +123,21 @@ class Design(Library):
     # ---- plumbing ----------------------------------------------------------------------------------------------
     def run(self, command: str, **params):
         params = {k: v for k, v in params.items() if v is not None}
+        if self._eb_pending:
+            self._need(params)
         if self.log:
             print("sc>", command, {k: v for k, v in params.items() if k != "points"})
+        t0 = time.time()
         got = self._io({"c": command, "p": params},
                        lambda: self.s.batch([{"command": command, "params": params}], verbose=True), mutating=True)
+        if os.environ.get("SC_TIMES"):                 # (and the time per command type: a hundred small commands of
+            _CMD_T.setdefault(command, [0, 0.0])        #  0.3 s - an assembly's placements and joints - never showed as
+            _CMD_T[command][0] += 1                     #  "slow" one by one; printed at exit)
+            _CMD_T[command][1] += time.time() - t0
+        if os.environ.get("SC_TIMES") and time.time() - t0 > 0.5:   # (SC_TIMES=1: the slow features, for profiling)
+            print(f"SC_TIMES {time.time() - t0:6.1f} s  {command} "
+                  f"{ {k: v for k, v in params.items() if k in ('body_name', 'target', 'tools', 'bodies', 'name')} }",
+                  file=sys.stderr)
         self.steps.append({"command": command, "params": params})
         if self._inserted and command not in _KEEPS_SHAPE:
             # a body a feature has reshaped (joined into, cut, filleted ...) is no longer the geometry shape() inserted:
@@ -159,6 +174,7 @@ class Design(Library):
         expr = value if isinstance(value, str) else (f"{float(value)!r} mm" if unit is None else
                                                     f"{float(value)!r}{(' ' + unit) if unit else ''}")
         r = self.run("parameters.add", name=name, expression=expr, unit=unit if unit is not None else None)
+        self.__dict__.setdefault("param_names", []).append(name)
         if comment:
             self.run("parameters.comment", name=name, comment=comment)
         return r
@@ -173,23 +189,101 @@ class Design(Library):
                  body_name=name, name=feature)
         return name
 
-    def box_corner(self, name: Optional[str], size: Sequence[Num], corner: Sequence[Num], feature=None) -> str:
+    def box_corner(self, name: Optional[str], size: Sequence[Num], corner: Sequence[Num], feature=None,
+                   into: Optional[str] = None, op: str = "join") -> str:
+        """``into``: a feature of that body (``op`` join / cut), as ``profile``'s"""
+        if into is not None:
+            self.run("solid.box", length=_v(size[0]), width=_v(size[1]), height=_v(size[2]), corner=_p3(corner),
+                     name=feature, operation=op, targets=[into])
+            return into
         name = name or self.tmp("box")
         self.run("solid.box", length=_v(size[0]), width=_v(size[1]), height=_v(size[2]), corner=_p3(corner),
                  body_name=name, name=feature)
+        self.__dict__.setdefault("_prims", set()).add(name)
         return name
 
     def cylinder(self, name: Optional[str], r: Num, h: Num, base: Sequence[Num] = (0, 0, 0), axis="Z",
-                 feature=None) -> str:
-        """A cylinder from the centre of its bottom face ``base`` along ``axis`` (X / Y / Z or [x, y, z])."""
-        name = name or self.tmp("cyl")
+                 feature=None, into: Optional[str] = None, op: str = "join") -> str:
+        """A cylinder from the centre of its bottom face ``base`` along ``axis`` (X / Y / Z or [x, y, z]).
+        ``into``: a feature of that body (``op`` join: a boss / seat; cut: a bore, pocket, seat), as ``profile``'s."""
         ax = axis if isinstance(axis, str) else [_v(a) for a in axis]
+        if into is not None:
+            self.run("solid.cylinder", radius=_v(r), height=_v(h), base=_p3(base), axis=ax, name=feature,
+                     operation=op, targets=[into])
+            return into
+        name = name or self.tmp("cyl")
         self.run("solid.cylinder", radius=_v(r), height=_v(h), base=_p3(base), axis=ax, body_name=name, name=feature)
+        self.__dict__.setdefault("_prims", set()).add(name)
         return name
 
     def cyl_y(self, name: Optional[str], r: Num, y0: float, y1: float, x: Num = 0.0, z: Num = 0.0) -> str:
         """pcad's ``along_y``: a cylinder of radius r along Y from y0 to y1 through (x, z)."""
         return self.cylinder(name, r, float(y1) - float(y0), (x, float(y0), z), "Y")
+
+    def faired_loft(self, name: str, z: Sequence[float], width: Sequence[float], front: Sequence[float],
+                    back: Sequence[float], z0: float = 0.0, n: float = 3.2, sections: int = 10, points: int = 64,
+                    grow: float = 0.0) -> str:
+        """a body surfaced from FAIRED CURVES, as a styled shell is (the helmet): its half width, front and back depths
+        given at heights ``z`` (control values, smoothed through by a natural cubic spline), sampled into ``sections``
+        soft sections (a superellipse ``n``, ``points`` each, the front and the back their own depths) and lofted -
+        no facets, a real side profile. Why: a torso lofted through five blunt squared sections read "polygonal...
+        flat from the side" against the helmet's curated curves (the owner, Dec 11). ``grow``: every depth + this (a
+        skin over the body). Sections in XY at z0 + z, x forward, y across. -> the body's name"""
+        import math as _m
+        import numpy as _np
+        from scipy.interpolate import CubicSpline
+        fW, fF, fB = (CubicSpline(list(z), list(v), bc_type="natural") for v in (width, front, back))
+
+        def sec(zr):
+            w_, f_, b_ = float(fW(zr)) + grow, float(fF(zr)) + grow, float(fB(zr)) + grow
+            pts = []
+            for q in range(points):
+                t = 2 * _m.pi * q / points
+                c_, s_ = _m.cos(t), _m.sin(t)
+                pts.append(((f_ if c_ >= 0 else b_) * _m.copysign(abs(c_) ** (2 / n), c_),
+                            w_ * _m.copysign(abs(s_) ** (2 / n), s_)))
+            return ("spline", pts)
+        return self.loft(name, [(z0 + float(zr), sec(zr)) for zr in _np.linspace(z[0], z[-1], sections)])
+
+    def faired_panel(self, name: str, z: Sequence[float], width: Sequence[float], front: Sequence[float],
+                     back: Sequence[float], t: float, region: str, z0: float = 0.0, edge: float = 1.0, **kw) -> str:
+        """one PANEL of a layered shell: a skin ``t`` thick over the faired body (faired_loft grown t, less the body)
+        cut to ``region`` (a body: a prism of the panel's outline, a box; consumed). Several panels over one dark
+        core with reveals between them give the layers and depth a styled product has - a torso as one smooth mesh
+        read "a plain morph shape" beside the helmet's pieces (the owner, Dec 11). -> the panel's name"""
+        key = repr((list(z), list(width), list(front), list(back), float(t), float(z0), sorted(kw.items())))
+        skins = self.__dict__.setdefault("_skins", {})
+        if key not in skins:                           # (the skin lofted once, copied for each panel: three panels
+            sk0 = self.faired_loft(f"_skin{len(skins)}", z, width, front, back, z0=z0, grow=t, **kw)   # lofted it
+            self.cut(sk0, self.faired_loft(None, z, width, front, back, z0=z0, **kw))   # six times - 61 s a part)
+            skins[key] = sk0
+        sk = self.copy(skins[key], name)
+        self.intersect(sk, region)
+        if edge > 0:
+            self.edge_break(sk, edge)
+        return sk
+
+    def wrap(self, name: str, body: str, r: float, x0: float, x1: float, center: Sequence[float], axis: str = "X",
+             gap: float = 0.4, edge: float = 3.0) -> str:
+        """a round cover ``name`` (radius ``r``) over ``body`` from ``x0`` to ``x1`` along ``axis`` (X / Y / Z; the
+        other two coordinates from ``center``), and ``body`` trimmed to ``r - gap`` inside it over that span: a shell
+        drawn round a square beam left the beam's corners poking through it (the bimanual's forearm, Dec 11: "what is
+        this monstrosity"). The cover is its own body in the part (a shell fused to a rounded beam failed SolidCraft's
+        booleans). -> the cover's name"""
+        ax = axis.upper()
+        k = "XYZ".index(ax)
+
+        def at(v):
+            p_ = [float(c) for c in center]
+            p_[k] = float(v)
+            return tuple(p_)
+        cov = self.cylinder(name, r, x1 - x0, at(x0), ax)
+        ring = self.cylinder(None, 4.0 * r, x1 - x0, at(x0), ax)
+        self.cylinder(None, r - gap, x1 - x0, at(x0), ax, into=ring, op="cut")
+        self.cut(body, ring)
+        if edge > 0:
+            self.edge_break(cov, edge)
+        return cov
 
     def tube(self, name: Optional[str], od: Num, id_: Num, h: Num, base: Sequence[Num] = (0, 0, 0),
              centered: bool = False) -> str:
@@ -210,9 +304,14 @@ class Design(Library):
         return name
 
     def profile(self, name: Optional[str], points: Sequence[Sequence[float]], radii=0.0, height: Num = 1.0,
-                z0: Num = 0.0, plane: Optional[dict] = None, feature=None, direction: str = "positive") -> str:
+                z0: Num = 0.0, plane: Optional[dict] = None, feature=None, direction: str = "positive",
+                into: Optional[str] = None, op: str = "join", taper: Optional[Num] = None) -> str:
         """pcad's ``rounded_profile``: a closed polygon (sketch x, y) with each corner rounded (one radius or one per
         corner, 0 = sharp), extruded ``height`` along the sketch normal. Default plane: XY at z = ``z0``.
+        ``into``: a feature of that body, as a CAD designer builds a part - the sketch extruded straight into it
+        (``op`` "join" adds, "cut" removes), no second body fused on after (Dec 9: unions of separate bodies left
+        coincident-face failures, the 0.5 mm offsets that dodged them, and creases); returns ``into``. ``taper``:
+        the walls' draft angle in degrees (positive: the far end larger) - a cast part's look.
         ``plane``: {origin, x_dir, y_dir} (numbers) for any other."""
         name = name or self.tmp("prof")
         pts = [_pt2(x, y) for x, y in points]              # expressions: the point follows its parameters
@@ -221,6 +320,14 @@ class Design(Library):
         # two corner rounds that would use up the whole edge between them (a full round end: a 44 mm wide cheek with
         # R22 top corners) leave SolidCraft's sketch with a zero-length line and free degrees of freedom: pull them
         # back by 0.05 mm each, as close to the full round as the solver takes (noted)
+        def tan_len(k):                                    # (how much of each edge the round at corner k uses:
+            try:                                            #  r tan(turn / 2) - r only at a right angle; a hull's
+                (x0, y0), (x1, y1), (x2, y2) = points[k - 1], points[k], points[(k + 1) % n]   # split arc turns
+                a1, a2 = math.atan2(y1 - y0, x1 - x0), math.atan2(y2 - y1, x2 - x1)          # 45 deg a corner,
+                turn = abs((a2 - a1 + math.pi) % (2 * math.pi) - math.pi)                    # and was shrunk to
+                return math.tan(turn / 2)                                                    # 60 % - a chevron)
+            except (TypeError, ValueError):
+                return 1.0
         for i in range(n):
             j = (i + 1) % n
             (xa, ya), (xb, yb) = points[i], points[j]
@@ -230,8 +337,10 @@ class Design(Library):
             if isinstance(ra, str) or isinstance(rb, str):
                 continue
             L = math.hypot(xb - xa, yb - ya)
-            if ra + rb > L - 0.1 and ra + rb > 0:
-                f = (L - 0.1) / (ra + rb)
+            ta, tb = ra * tan_len(i), rb * tan_len(j)
+            gap = min(1.0, 0.25 * L)                   # (1 mm of line left between two rounds: 0.1-0.2 built once,
+            if ta + tb > L - gap and ta + tb > 0:      #  then failed on every reload - a linked part came in empty and
+                f = (L - gap) / (ta + tb)              #  checks passed without it; the bimanual's shoulders, Dec 10)
                 rr[i], rr[j] = ra * f, rb * f
                 self.notes.append(f"profile {name}: corner rounds {ra:g} + {rb:g} fill the {L:g} mm edge between them; "
                                   f"drawn as {rr[i]:.2f} + {rr[j]:.2f} (SolidCraft's sketch needs a line left between)")
@@ -264,8 +373,14 @@ class Design(Library):
             raise scraft.SolidCraftError(f"profile {name}: the sketch is left with {dof} degrees of freedom: it would "
                                          f"move when a parameter changes")
         self.run("sketch.finish")
+        kw = {"taper": _v(taper)} if taper is not None else {}
+        if into is not None:
+            self.run("solid.extrude", distance=_v(height), name=feature, direction=direction, sketch=sk,
+                     operation=op, targets=[into], **kw)
+            return into
         self.run("solid.extrude", distance=_v(height), body_name=name, name=feature, direction=direction,
-                 sketch=sk)
+                 sketch=sk, **kw)
+        self.__dict__.setdefault("_prims", set()).add(name)
         return name
 
     def _fix_loose(self, made) -> list:
@@ -610,14 +725,29 @@ class Design(Library):
         for where, sec in sections:
             pl = (where if isinstance(where, dict) else
                   {"origin": [0.0, 0.0, float(where)], "x_dir": [1.0, 0.0, 0.0], "y_dir": [0.0, 1.0, 0.0]})
+            if isinstance(sec, (tuple, list)) and sec and sec[0] == "point":   # ("point", x, y[, "tangent"]): the
+                sk = self.tmp("sk")                    # loft closes there - "tangent" a dome meeting the point square
+                self.run("sketch.create", plane=pl, name=sk)   # to the section planes (a crown, a nose), "pointed" an
+                made = self.run("sketch.point", point=[float(sec[1]), float(sec[2])])   # apex. Why: a loft ending on
+                pid = ((made or {}).get("created") or {}).get("points", [None])[0] or (made or {}).get("id")   # a section
+                self.run("sketch.constraint.fix", entities=[pid], fixed=True)   # caps it flat - the helmet's crown
+                self.run("sketch.finish")                                       # showed a ring, Dec 10
+                sks.append({"sketch": sk, "point": pid, "tip": sec[3] if len(sec) > 3 else "tangent"})
+                continue
             sks.append(self._section_sketch(pl, sec))
         kw = {}
         if rails:                                      # guide rails: 3D point lists, smooth curves through them
             kw["rails"] = [dict(zip(("sketch", "curves"), self.curve3d(r))) for r in rails]
             if rail_fit:
                 kw["rail_fit"] = rail_fit
-        self.run("solid.loft", sections=[{"sketch": s} for s in sks], body_name=name, name=feature, **kw)
-        return name
+        self.run("solid.loft", sections=[s_ if isinstance(s_, dict) else {"sketch": s_} for s_ in sks], body_name=name,
+                 name=feature, **kw)
+        got = (self.measure(name) or {}).get(name) or {}
+        if "nonpositive" in str(got.get("error") or "") or float(got.get("volume_mm3") or 1.0) <= 0:
+            raise scraft.SolidCraftError(          # an inside-out loft passes silently and a cut with it leaves the
+                f"loft {name!r}: the solid is inside out (its volume is not positive): two sections too close for "
+                "the change in size between them fold it; space them further apart or make the change gentler")
+        return name                                #  body's inside instead of the body (a head, Dec 8)
 
     def sweep(self, name: Optional[str], section, path: Sequence[Sequence[float]], smooth: bool = False,
               twist: Num = None, scale: Num = None, feature=None) -> str:
@@ -702,7 +832,9 @@ class Design(Library):
         """A STEP file's solids as bodies (a bought part: a screw, a motor). Returns the new body names; a single
         solid is renamed ``name``."""
         before = set(self.bodies())
-        self.run("file.insert_step", path=str(Path(path).resolve()), flatten=True, name=name)
+        self.run("file.insert_step", path=str(Path(path).resolve()), flatten=True, name=name, link=False)
+        #   (link=False: an embedded copy - a link to a STEP in another folder made SolidCraft ask "Linked files in
+        #   other folders" on opening, and showed each import red until loaded, Dec 8)
         new = [b for b in self.bodies() if b not in before]
         if name and len(new) == 1:
             self.rename(new[0], name)
@@ -723,7 +855,11 @@ class Design(Library):
         refuses many of those edges once the piece is part of a body (faces narrowing to a point, contact lines
         leaving a face), so the body's own ``edge_break`` left them sharp where plain Prometheus rounds them. Break the
         body's edges afterwards as usual: only the seams and the native features' edges are left for SolidCraft."""
+        self.__dict__.setdefault("bought", set()).add(name)   # (not a made part: _refuse_monolithic)
         from build123d import export_step, Compound, Solid
+        if getattr(self, "mirror_xz", False) or os.environ.get("SC_MIRROR_XZ") == "1":
+            from build123d import Plane                # (a mirrored part's bought pieces mirrored here, in OCCT: in
+            shape = shape.mirror(Plane.XZ)             #  SolidCraft an imported screw took ~10 s to mirror)
         if edge_break and edge_break > 0:
             try:
                 from pcad import edge_break as _eb
@@ -734,14 +870,20 @@ class Design(Library):
         twin = self._same_as_inserted(shape)
         if twin is not None:                          # the same geometry again (a screw, a nut, a prop turned):
             return self._copy_inserted(name, shape, probe, *twin)   # copied in SolidCraft (ms), not imported (a
+        skey = _shape_key(shape)
+        known = _STEPS / f"scd_{skey[:24]}.step" if skey else None
         fd, path = tempfile.mkstemp(suffix=".step", prefix="scd_")   # 5 inch prop's STEP took its reader 3 s)
         os.close(fd)
         try:
-            try:                                      # (a part still in an assembly fails to write as it is)
-                export_step(scraft._detached(shape), path)
-            except RuntimeError:
-                export_step(Compound(children=[Solid(s.wrapped) for s in shape.solids()]), path)
-            path = _stable_step(path, _shape_key(shape))   # named by its geometry: the same part, the same command
+            if known is not None and known.exists():  # (written before: not again - a maker's 2800-face actuator
+                os.unlink(path)                       #  took seconds a part process, every round; Dec 9)
+                path = str(known)
+            else:
+                try:                                  # (a part still in an assembly fails to write as it is)
+                    export_step(scraft._detached(shape), path)
+                except RuntimeError:
+                    export_step(Compound(children=[Solid(s.wrapped) for s in shape.solids()]), path)
+                path = _stable_step(path, skey)       # named by its geometry: the same part, the same command
             try:
                 got = self.insert_step(path, name)
             except scraft.SolidCraftError as e:
@@ -802,7 +944,9 @@ class Design(Library):
             if self.keep_exact or not _step_round_trips(shape, path):   # OCCT cannot read it back from STEP (pcad's ball
                 self.exact[name] = shape              # bearings: invalid, 5-10 % too big): kept as BREP beside the
         try:                                          # design on save (<design>.parts/<name>.brep)
-            self._inserted.append((name, scraft._vertices(shape), float(shape.volume), float(shape.area), shape, probe))
+            self._inserted.append((name, scraft._vertices(shape), None, None, shape, probe))   # (volume / area when a
+            #   twin with the same vertex count asks: exact mass properties of a 270-solid maker module took 21 s of its
+            #   36 s part build, every build, with nothing to compare against - Dec 11)
         except Exception:                             # noqa: BLE001
             pass
         return name
@@ -811,14 +955,24 @@ class Design(Library):
         """an earlier shape() insert of this very geometry, up to a rigid move: (its name, R, t) with shape = R x it
         + t, or None. Matched on vertex count, volume and area, then scraft's vertex-order rigid fit."""
         try:
-            import numpy as np
             V = scraft._vertices(shape)
-            vol, area = float(shape.volume), float(shape.area)
         except Exception:                             # noqa: BLE001
             return None
-        alive = None
-        for name, V0, vol0, area0, _shp, _pr in reversed(self._inserted):
-            if V0.shape != V.shape or abs(vol - vol0) > 1e-6 * max(1.0, abs(vol0)) or abs(area - area0) > 1e-6 * max(1.0, area0):
+        alive, va = None, None
+        for k in range(len(self._inserted) - 1, -1, -1):
+            name, V0, vol0, area0, _shp, _pr = self._inserted[k]
+            if V0.shape != V.shape:                   # (the cheap test first: mass properties only for a candidate)
+                continue
+            try:
+                if va is None:
+                    va = (float(shape.volume), float(shape.area))
+                if vol0 is None:
+                    vol0, area0 = float(_shp.volume), float(_shp.area)
+                    self._inserted[k] = (name, V0, vol0, area0, _shp, _pr)
+            except Exception:                         # noqa: BLE001
+                continue
+            vol, area = va
+            if abs(vol - vol0) > 1e-6 * max(1.0, abs(vol0)) or abs(area - area0) > 1e-6 * max(1.0, area0):
                 continue
             m = scraft._rigid(V0, V)
             if m is None:
@@ -965,8 +1119,49 @@ class Design(Library):
             if self.steps:
                 self.steps.pop()
 
+    def _paint(self) -> None:
+        """each body's colour set in the design (SolidCraft's appearance.assign), as the renders show it: ``colors``
+        ({body: "#rrggbb"}) first, then bought parts (inserted shapes, BOUGHT_PREFIXES) graphite, the rest
+        BODY_COLOR - one call per colour. A design opened in SolidCraft looks as it renders."""
+        if getattr(self, "_placed", None) and not getattr(self, "colors", None):
+            return                                    # (an assembly shows its linked parts in their own colours: its
+            #   save painted every occurrence the default white over them - Dec 9, the brackets white in SolidCraft)
+        try:
+            names = [b_ for b_ in self.bodies() if not str(b_).startswith("_")]
+        except scraft.SolidCraftError:
+            return
+        own = dict(getattr(self, "colors", None) or {})
+        bought = {r[0] for r in (getattr(self, "_inserted", None) or [])}
+        groups = {}
+        placed = bool(getattr(self, "_placed", None))
+        for n in names:
+            base = str(n).split("#")[0]
+            c = own.get(n) or own.get(base)
+            if c is None and placed:                  # (an assembly paints only what it names: the rest keep their
+                continue                              #  linked part's own colours - a body it had no key for, a
+                #   one-body part's renamed body, was painted the default white over its graphite, Dec 11)
+            c = c or (BOUGHT_COLOR if base in bought or base.startswith(BOUGHT_PREFIXES) else BODY_COLOR)
+            groups.setdefault(c, []).append(n)
+        for c, bs in groups.items():
+            try:
+                self.run("appearance.assign", bodies=bs, color=c)
+            except scraft.SolidCraftError as e:      # (colour is no reason to lose a build: noted)
+                self.notes.append({"paint": c, "error": str(e)[:160]})
+        try:                                          # the harness's own helpers out of sight: each bought part's
+            probes = [b_ for b_ in self.bodies() if str(b_).endswith("#probe")]   # placement tetrahedron (98 on
+            if probes:                                #  the YAM arm: dots floating in the model, Dec 9) and the
+                self.run("browser.visibility", visible=False, items=probes)   # sketches the features were drawn on
+            self.run("browser.visibility", visible=False, folder="sketches")
+        except scraft.SolidCraftError as e:
+            self.notes.append({"hide": "probes / sketches", "error": str(e)[:160]})
+
     def fuse(self, target: str, *tools: str, feature=None) -> str:
         tools = [t for t in tools if t]
+        bought = {r[0] for r in (getattr(self, "_inserted", None) or [])}
+        fu = self.__dict__.setdefault("_fused", {})      # (made bodies fused into each part: a CAD designer adds
+        fu[target] = fu.get(target, 0) + sum(1 for t in tools if t not in bought
+                                             and t in self.__dict__.get("_prims", ()))   # (drawn primitives only: a
+        #   loft or shell fused in is no habit - it cannot be a feature)
         if tools:
             self._verified(target, tools, "join", lambda: self._combine(target, tools, "join", feature))
         return target
@@ -1130,8 +1325,22 @@ class Design(Library):
         return made
 
     def fillet(self, body: str, edges: Sequence[Sequence[float]], r: Num, tangent_chain: bool = True, feature=None):
-        return self.run("solid.fillet", body=body, edges=[[float(c) for c in e] for e in edges], radius=_v(r),
-                        tangent_chain=tangent_chain, name=feature)
+        lim = getattr(self, "_eb_limit", None)         # (an edge search's attempt: SolidCraft has hung on one -
+        if not lim or self.s is None or not hasattr(self.s, "time_limit"):   #  a whole round waited, Dec 9)
+            return self.run("solid.fillet", body=body, edges=[[float(c) for c in e] for e in edges], radius=_v(r),
+                            tangent_chain=tangent_chain, name=feature)
+        try:
+            with self.s.time_limit(lim):
+                return self.run("solid.fillet", body=body, edges=[[float(c) for c in e] for e in edges],
+                                radius=_v(r), tangent_chain=tangent_chain, name=feature)
+        except scraft.SolidCraftError as e:
+            if "not answering" not in str(e):
+                raise
+            scraft.stop_session(self.s)                # (it is still on that fillet: the next build starts afresh)
+            raise SolidCraftHung(f"SolidCraft hung rounding {body!r} at r={r} on the edges near "
+                                 f"{[tuple(round(c, 1) for c in e) for e in list(edges)[:3]]} (stopped after "
+                                 f"{lim:g} s): leave those edges out of its edge_break (keep=...), or round them in a "
+                                 f"smaller group") from None
 
     def safe_fillet(self, body: str, edges: Sequence[Sequence[float]], r: float, min_radius_ratio: float = 0.25,
                     tangent_chain: bool = True) -> dict:
@@ -1203,6 +1412,54 @@ class Design(Library):
                         name=feature)
 
     # ---- the harness's finishing rule ---------------------------------------------------------------------------
+    def blend_inside(self, body: str, r: float, min_len: float = 3.0) -> dict:
+        """Round ``body``'s inside corners (form_check.concave_edges: where a boss stands on a plate, a beam enters a
+        housing) at ``r``: all at once, else edge by edge, keeping those SolidCraft makes. Call before edge_break.
+        Returns {"edges", "made"}. Dec 9: every link of the YAM copy had sharp inside corners; the outline check
+        flagged them as kinks."""
+        try:
+            from form_check import concave_edges
+        except ImportError:
+            from .form_check import concave_edges
+        rows = concave_edges(self.body_shape(body), min_len)
+        picks = [list(r_["mid"]) for r_ in rows]
+        if not picks:
+            return {"edges": 0, "made": 0}
+        try:
+            self.fillet(body, picks, r)
+            return {"edges": len(picks), "made": len(picks)}
+        except scraft.SolidCraftError:
+            made = 0
+            for p_ in picks:
+                try:
+                    self.fillet(body, [p_], r)
+                    made += 1
+                except scraft.SolidCraftError:
+                    pass
+            if made < len(picks):
+                self.notes.append({"body": body, "blend_inside": r, "edges": len(picks), "made": made})
+            return {"edges": len(picks), "made": made}
+
+    def heal_slivers(self, body: str, width: float = 0.3) -> int:
+        """the faces under ``width`` mm wide that two near-coincident cuts leave (a 0.06 mm step along a channel's
+        edge reads as a hairline across the part in every render): each deleted and its gap healed (SolidCraft's
+        Delete Face), one at a time so a refusal keeps the rest. -> how many went."""
+        pts = []
+        for f in self.body_shape(body).faces():
+            bb = f.bounding_box()
+            span = max(bb.size.X, bb.size.Y, bb.size.Z)
+            if (span > 2 * width and f.area / span < width) or f.area < 0.5:   # (or tiny: a 0.2 mm2 face OCCT cannot mesh)
+                c = f.center()
+                pts.append([c.X, c.Y, c.Z])
+        done = 0
+        for p in pts:
+            try:
+                self.run("face.delete", faces=[p], body=body)
+                done += 1
+            except scraft.SolidCraftError:
+                pass
+        return done
+
     def edge_break(self, body: str, size: float, keep: Optional[Callable[[dict], bool]] = None,
                    chamfer: bool = False, max_len: float = 0.0, budget_s: float = 30.0) -> dict:
         """``_edge_break_search``, remembered: the search is the slow part of a build (each fillet SolidCraft
@@ -1211,15 +1468,118 @@ class Design(Library):
         SolidCraft's version, so building the same body again replays them in one call each. A replay SolidCraft
         refuses (a picked edge no longer there) falls back to the search. In a journal replay of a body no edit
         reached, the whole call is replayed without reading the body (its edges' mesh and key: most of a late edit's
-        rebuild)."""
+        rebuild).
+
+        The call is queued and made when the body is next used (or the design saved): the searches of every queued
+        body that is not remembered run at once, each in a SolidCraft process of its own (all the cores: a cold
+        build's searches were 125 of its 143 s, one body after another), and their rounds are then replayed here in
+        order (``SC_EB_PARALLEL=1``: not yet the default, see _flush_eb)."""
+        self._eb_pending.append((body, size, keep, chamfer, max_len, budget_s))
+        return {"body": body, "queued": True}
+
+    def _edge_break_now(self, body, size, keep, chamfer, max_len, budget_s) -> dict:
         if self.j is not None:
-            q = {"g": "edge_break", "body": body, "size": float(size), "chamfer": bool(chamfer),
+            q = {"g": "edge_break", "v": EB_VERSION, "body": body, "size": float(size), "chamfer": bool(chamfer),
                  "max_len": float(max_len), "budget_s": float(budget_s), "keep": _code_sig(keep)}
             note = self.j.group(q, lambda: self._edge_break_memo(body, size, keep, chamfer, max_len, budget_s))
             if self.j.replayed_group and isinstance(note, dict) and note.get("left_sharp"):
                 self.notes.append(note)
             return note
         return self._edge_break_memo(body, size, keep, chamfer, max_len, budget_s)
+
+    def _need(self, params: dict):
+        """make the queued edge_breaks of the bodies ``params`` name (all queued searches start then: the rest stay
+        queued with their rounds already found)"""
+        names = set()
+        for v in params.values():
+            for x in (v if isinstance(v, (list, tuple)) else [v]):
+                if isinstance(x, str):
+                    names.add(x)
+        if names & {p[0] for p in self._eb_pending}:
+            self._flush_eb(only=names)
+
+    def _flush_eb(self, only=None):
+        """make the queued edge_breaks (those of the bodies in ``only``, else all), after searching every queued
+        body the memory does not hold at once"""
+        if not self._eb_pending:
+            return
+        todo = [p for p in self._eb_pending if p[0] not in self._eb_searched]
+        if len(todo) > 1 and os.environ.get("SC_EB_PARALLEL", "0") == "1":   # (off: a body brought into a worker's
+            #   engine by STEP rounds worse there than in the design - the Microduck's head 0 of 19 edges, its thigh
+            #   16 left sharp for 3 - and that was remembered; the worker needs the design's own body first)
+            try:
+                self._eb_prefetch(todo)
+            except Exception as e:                  # noqa: BLE001  (the searches then run here, one by one)
+                if os.environ.get("SCDESIGN_DEBUG"):
+                    print(f"edge_break prefetch: {type(e).__name__}: {e}", file=sys.stderr)
+            self._eb_searched |= {p[0] for p in todo}
+        now = [p for p in self._eb_pending if only is None or p[0] in only]
+        self._eb_pending = [p for p in self._eb_pending if not (only is None or p[0] in only)]
+        for args in now:
+            self._eb_searched.discard(args[0])
+            t1 = time.time()
+            self._edge_break_now(*args)
+            if os.environ.get("SCDESIGN_DEBUG"):
+                print(f"edge_break made {args[0]}: {time.time() - t1:.1f} s", file=sys.stderr)
+
+    def _eb_prefetch(self, pend):
+        """the searches of the queued bodies the memory does not hold, at once in worker processes; their rounds
+        stored in the memory (so the calls made next replay them). Only on an engine that holds the design as built
+        so far (no journal, or one running for real): a replay's engine still holds the last build's design."""
+        if self.j is not None and not self.j.live:
+            return
+        try:
+            from form_check import outer_edges
+        except ImportError:
+            from .form_check import outer_edges
+        jobs = []
+        for body, size, keep, chamfer, max_len, budget_s in pend:
+            fd, path = tempfile.mkstemp(suffix=".step", prefix="scd_eb_")
+            os.close(fd)
+            self.s.export(path, format="step", bodies=[body])
+            solid0 = scraft._load_step(path)
+            rows0, skip = [], []
+            for r in (outer_edges(solid0) or []):
+                if not r["sharp"] or (max_len > 0 and r["length"] > max_len):
+                    continue
+                e = r["edge"]
+                p0, p1, pm = e.position_at(0), e.position_at(1), e.position_at(0.5)
+                row = {"edge": e, "length": r["length"], "mid": (pm.X, pm.Y, pm.Z), "start": (p0.X, p0.Y, p0.Z),
+                       "end": (p1.X, p1.Y, p1.Z)}
+                if keep is not None and keep(row):
+                    skip.append(row["mid"])
+                else:
+                    rows0.append(r)
+            off = _corner(solid0)
+            key = _edge_break_key(solid0, rows0, size, chamfer, (max_len, "rel"), off)
+            if not key or _EB_MEMO.get(key):
+                os.unlink(path)
+                continue
+            jobs.append((key, (path, body, float(size), bool(chamfer), float(max_len), float(budget_s), skip, off)))
+        if os.environ.get("SCDESIGN_DEBUG"):
+            print(f"edge_break prefetch: {len(pend)} queued, {len(jobs)} not remembered", file=sys.stderr)
+        if len(jobs) < 2:                            # (one search: here, as before)
+            for _, a in jobs:
+                os.unlink(a[0])
+            return
+        import multiprocessing as mp
+        from concurrent.futures import ProcessPoolExecutor
+        n = min(len(jobs), int(os.environ.get("SC_JOBS", "0")) or (os.cpu_count() or 2))
+        t0 = time.time()
+        try:
+            with ProcessPoolExecutor(max_workers=n, mp_context=mp.get_context("spawn")) as ex:
+                for (key, _), got in zip(jobs, ex.map(_eb_search_job, [a for _, a in jobs])):
+                    if got:
+                        _EB_MEMO.put(key, got)
+            if os.environ.get("SCDESIGN_DEBUG"):
+                print(f"edge_break prefetch: {len(jobs)} searches on {n} processes: {time.time() - t0:.1f} s "
+                      f"({sum(1 for k, _ in jobs if _EB_MEMO.get(k))} found)", file=sys.stderr)
+        finally:
+            for _, a in jobs:
+                try:
+                    os.unlink(a[0])
+                except OSError:
+                    pass
 
     def _edge_break_memo(self, body, size, keep, chamfer, max_len, budget_s) -> dict:
         try:
@@ -1243,34 +1603,93 @@ class Design(Library):
             key = _edge_break_key(solid0, rows0, size, chamfer, (max_len, "rel"), off)   # body moved by a layout
         except Exception:                              # noqa: BLE001      edit gets the same rounds, moved)
             key, off = None, (0.0, 0.0, 0.0)
-        memo = _EB_MEMO.get(key) if key else None
-        if memo:
+        near_key = None
+        if key and os.environ.get("SC_EB_NEAR", "1") != "0":
+            near_key = "near:" + hashlib.sha256(json.dumps(
+                [str(self.target), body, size, chamfer, max_len]).encode()).hexdigest()[:24]
+        memo = _EB_MEMO.get(key) if key and not os.environ.get("SC_EB_COLD") else None   # (SC_EB_COLD=1: search
+        if memo:                                       #  afresh - to time the search itself; a build never sets it)
             n0 = len(self.steps)
             try:
-                for kind, picks, r in memo["calls"]:
-                    getattr(self, kind)(body, [tuple(c + o for c, o in zip(p, off)) for p in picks], r)
+                for kind, picks, r, *kw in memo["calls"]:   # (kw: the call's options, tangent_chain=False...)
+                    getattr(self, kind)(body, [tuple(c + o for c, o in zip(p, off)) for p in picks], r,
+                                        **(kw[0] if kw else {}))
                 note = dict(memo["note"])
                 if note.get("left_sharp"):
                     self.notes.append(note)
+                if near_key and _EB_MEMO.get(near_key) != memo:   # (the last shape this body had: what the near memo maps from)
+                    _EB_MEMO.put(near_key, memo)
                 return note
             except (scraft.SolidCraftError, KeyError, TypeError, ValueError):
                 if len(self.steps) > n0:               # (rounds already made stay; the search finds the rest)
                     pass
         calls: list = []
         f0, c0 = self.fillet, self.chamfer
+        # the near memo: the same body of the same design rounded last time on a slightly different shape (a
+        # dimension edited): its rounds replayed with each remembered edge moved to the nearest edge of this shape;
+        # the search below then finds only what is still sharp (a bill's tip moved 1 mm searched 25 SolidCraft
+        # fillets, 24 s; Dec 8)
+        if near_key:
+            near = _EB_MEMO.get(near_key)
+            if near:
+                for kind, picks, r, *kw in near["calls"]:
+                    moved = []
+                    for p in picks:
+                        q = tuple(c + o for c, o in zip(p, off))
+                        best = min(rows0, key=lambda rw: rw["edge"].distance_to(q), default=None) if rows0 else None
+                        if best is None or best["edge"].distance_to(q) > 2.0:
+                            break
+                        m = best["edge"].position_at(0.5)
+                        moved.append((m.X, m.Y, m.Z))
+                    if len(moved) != len(picks):
+                        continue
+                    try:
+                        getattr(self, kind)(body, moved, r, **(kw[0] if kw else {}))
+                    except scraft.SolidCraftError:
+                        continue                        # (that group did not take here: the search tries it)
+                    calls.append((kind, [[float(c) - o for c, o in zip(p, off)] for p in moved], r,
+                                  kw[0] if kw else {}))
+                prev = near.get("note") or {}
+                if calls and prev:                      # (as many left sharp as last time: those are the edges the
+                    try:                                #  search could not round then - not searched again)
+                        sharp = 0
+                        for rw in (outer_edges(self.body_shape(body)) or []):
+                            if not rw["sharp"] or (max_len > 0 and rw["length"] > max_len):
+                                continue
+                            e = rw["edge"]
+                            p0, p1, pm = e.position_at(0), e.position_at(1), e.position_at(0.5)
+                            row = {"edge": e, "length": rw["length"], "mid": (pm.X, pm.Y, pm.Z),
+                                   "start": (p0.X, p0.Y, p0.Z), "end": (p1.X, p1.Y, p1.Z)}
+                            sharp += keep is None or not keep(row)
+                        if sharp <= int(prev.get("left_sharp", 0)):
+                            note = dict(prev, edges=len(rows0), applied=len(rows0) - sharp, left_sharp=sharp)
+                            if sharp:
+                                self.notes.append(note)
+                            _EB_MEMO.put(key, {"calls": calls, "note": note})
+                            return note
+                    except Exception:                   # noqa: BLE001  (count failed: search as before)
+                        pass
 
         def rec(kind, fn):
             def call(b, edges, r, *a, **k):
                 out = fn(b, edges, r, *a, **k)
-                if b == body:
-                    calls.append((kind, [[float(c) - o for c, o in zip(p, off)] for p in edges], r))
+                if b == body:                          # (with its options: a tangent_chain=False round replayed
+                    calls.append((kind, [[float(c) - o for c, o in zip(p, off)] for p in edges], r, dict(k)))
+                    #   as a chained one was refused, and every rebuild searched that body again: 30 s each, Dec 7)
                 return out
             return call
         self.fillet, self.chamfer = rec("fillet", f0), rec("chamfer", c0)
         try:
-            note = self._edge_break_search(body, size, keep, chamfer, max_len, budget_s)
+            self._eb_limit = float(os.environ.get("SC_EB_CALL_S", "120"))   # (a hang ran 28 min; a busy machine
+            #   doing an ordinary fillet took over 25 s)
+            try:
+                note = self._edge_break_search(body, size, keep, chamfer, max_len, budget_s)
+            finally:
+                self._eb_limit = None
         finally:
             del self.fillet, self.chamfer               # (the instance attributes go: the class methods again)
+        if near_key:
+            _EB_MEMO.put(near_key, {"calls": calls, "note": note})
         if key:                                        # (a search its time budget cut short is remembered too: the
             _EB_MEMO.put(key, {"calls": calls, "note": note})   # same body then gets the same rounds on every rebuild,
         #                                                   in seconds, however busy the machine is the next time)
@@ -1284,7 +1703,7 @@ class Design(Library):
         sharp; ``edge`` is {"mid", "start", "end", "length", "edge" (build123d)}. When the whole set will not take
         the size at once, chains that will are found by halving, then the rest at half the size, as pcad does."""
         if self.j is not None:                        # (one journal entry: a replay skips the edge search and the
-            q = {"eb": body, "size": float(size), "chamfer": bool(chamfer), "max_len": float(max_len),
+            q = {"eb": body, "v": EB_VERSION, "size": float(size), "chamfer": bool(chamfer), "max_len": float(max_len),
                  "budget_s": float(budget_s), "keep": _code_sig(keep)}   #  fillet calls it made, when the body and
             return self.j.span(q, lambda: self._edge_break(body, size, keep, chamfer, max_len, budget_s))  # the rule
         return self._edge_break(body, size, keep, chamfer, max_len, budget_s)                          # are as before)
@@ -1352,10 +1771,53 @@ class Design(Library):
                 return True
             except scraft.SolidCraftError as e:
                 err[0] = str(e)
+                if chain and not chamfer and "tangent_chain" in err[0] and time.time() - t0 <= budget_s:
+                    try:                               # (SolidCraft's refusal names its own remedy - the tangent chain
+                        do(body, pts, r, tangent_chain=False)   # ran into a wall: retry this set at once with it off,
+                        return True                    #  where the search moved on and spent 6-10 s a refusal; a wrist
+                    except scraft.SolidCraftError as e2:   #  bracket rounded 4 of 18 edges in 37 s - Dec 10)
+                        err[0] = str(e2)
                 return False
 
-        if attempt(rows, size):
+        # OCCT first (milliseconds): when it will not round the whole set, SolidCraft is not asked for it either -
+        # each refusal costs SolidCraft 5-20 s, 96 % of a leg's rounding time (Dec 7); the groups OCCT takes are
+        # found by halving below and asked of SolidCraft one by one
+        def occt_all(es, rr):
+            def probe():
+                o = (solid.chamfer if chamfer else solid.fillet)(rr, [e["edge"] for e in es])
+                return o is not None and o.is_valid
+            return _survives(probe)
+        whole_ok = os.environ.get("SC_EB_OCCT_FIRST", "1") == "0" or occt_all(rows, size)
+        if whole_ok and attempt(rows, size):
             return {"edges": len(rows), "applied": len(rows), "size": size}
+        if whole_ok:                                   # (OCCT rounds it all, SolidCraft would not: the whole set at
+            for f_ in (0.5, 0.25):                      #  a smaller size first - every edge the same smaller round
+                if size * f_ >= 0.75 and attempt(rows, size * f_):   # reads finished; some rounded and some
+                    self.notes.append({"body": body, "asked": size, "edge_break_all_at": size * f_,   # sharp leaves
+                                       "edges": len(rows)})                                            # half-rounded
+                    return {"edges": len(rows), "applied": len(rows), "size": size * f_}               # corners)
+        if not whole_ok and os.environ.get("SC_EB_GREEDY", "1") != "0":
+            # the largest set OCCT rounds at this size (milliseconds a probe, longest edges first), asked of
+            # SolidCraft in one call; what is left at half the size, then a quarter - every edge rounded at the most
+            # it takes, none left sharp because SolidCraft's 5-20 s refusals ran out the budget (Dec 9: the YAM
+            # wrist 19 of 23 edges sharp, link3 11 of 12 - half-rounded corners, a round stopping dead)
+            good = []
+            for e in sorted(rows, key=lambda e_: -e_["length"]):
+                if time.time() - t0 > budget_s / 2:  # (bounded: one OCCT probe an edge ran past 5 min on a
+                    break                             #  many-edged body - Dec 10)
+                if occt_all(good + [e], size):
+                    good.append(e)
+            if good and attempt(good, size):
+                note = {"edges": len(rows), "applied": len(good), "size": size}
+                if len(good) < len(rows) and size / 2 >= 0.75:
+                    sub = self._edge_break(body, size / 2, keep, chamfer, max_len, budget_s)
+                    note["applied"] += int(sub.get("applied") or 0)
+                    note["then"] = sub
+                left = len(rows) - note["applied"]
+                if left > 0:
+                    note.update({"left_sharp": left, "body": body, "asked": size})
+                    self.notes.append(dict(note))
+                return note
 
         def halve(es, r, ok, budget):
             """the largest groups of ``es`` that take ``r`` under ``ok``, by halving; the rest"""
@@ -1384,11 +1846,15 @@ class Design(Library):
         for _ in range(min(24, len(rows))):
             if len(group) < 2 or time.time() - t0 > budget_s:
                 break
+            t1 = time.time()
             try:                                   # (each edge by its mid point: the place SolidCraft names is
                 do(body, [e["mid"] for e in group], size)   # then on an edge asked for; the per-edge passes below
                 applied += len(group)              #  pick SolidCraft's own edges)
                 break
             except scraft.SolidCraftError as ex:
+                if not whole_ok and time.time() - t1 > 3.0:
+                    break                          # (a set OCCT will not round either, and SolidCraft slow to say
+                    #                                no: 10 s a refusal on the QDD-like thigh; the halving below)
                 m = re.search(r"at \((-?[\d.]+),\s*(-?[\d.]+),\s*(-?[\d.]+)\)", str(ex))
                 if not m:
                     if os.environ.get("SCDESIGN_DEBUG"):
@@ -1415,11 +1881,10 @@ class Design(Library):
                 rest = candidates(solid)
 
                 def occt_ok(es, rr, sol=solid):
-                    try:
+                    def probe():
                         o = (sol.chamfer if chamfer else sol.fillet)(rr, [e["edge"] for e in es])
                         return o is not None and o.is_valid
-                    except Exception:
-                        return False
+                    return _survives(probe)
 
                 for grp in (_loops(rest) + [rest] if len(rest) > 1 else []):
                     if time.time() - t0 >= budget_s:
@@ -1435,11 +1900,10 @@ class Design(Library):
                 for e in candidates(solid):
                     if any(fr == r and math.dist(e["mid"], fm) < 0.5 for fr, fm in refused):
                         continue
-                    try:
+                    def probe(e=e, solid=solid):
                         o = (solid.chamfer if chamfer else solid.fillet)(r, [e["edge"]])
-                        occt = o is not None and o.is_valid
-                    except Exception:
-                        occt = False
+                        return o is not None and o.is_valid
+                    occt = _survives(probe)
                     if occt and (attempt([e], r) or (not chamfer and attempt([e], r, chain=False))):
                         applied += 1
                         progress = True
@@ -1451,9 +1915,18 @@ class Design(Library):
             progress = True                        # break of the same size there, edge by edge, not left raw
             while progress and time.time() - t0 < budget_s:
                 progress = False
-                for e in candidates(self.body_shape(body)):
+                sol_c = self.body_shape(body)
+                for e in candidates(sol_c):
                     if any(math.dist(e["mid"], fm) < 0.5 for fm in refused_c):
                         continue
+                    if os.environ.get("SC_EB_OCCT_FIRST", "1") != "0":
+                        def probe(e=e, sol_c=sol_c):          # (OCCT first, as above)
+                            oc = sol_c.chamfer(size * 0.5, [e["edge"]])
+                            return oc is not None and oc.is_valid
+                        oc_ok = _survives(probe)
+                        if not oc_ok:
+                            refused_c.append(e["mid"])
+                            continue
                     try:
                         self.chamfer(body, e["picks"], size * 0.5)
                     except scraft.SolidCraftError:
@@ -1480,20 +1953,42 @@ class Design(Library):
         return note
 
     # ---- reading back -------------------------------------------------------------------------------------------
+    def _refuse_monolithic(self, path):
+        """A design holding more than MONOLITHIC_MAX made parts (bought ones aside) must be an assembly of linked
+        parts (``scdesign.assembly`` / ``linked`` + ``place``): one design rebuilds every part on any edit (Dec 9: the
+        YAM arm, 13 made parts, 22-74 s a round, after the instructions had said "assembly" three times - so it is
+        refused here, not asked for). ``SC_MONOLITHIC=1`` lets a test or a one-off through."""
+        if self._placed or os.environ.get("SC_MONOLITHIC") == "1" or getattr(self, "allow_monolithic", None):
+            return
+        made = sorted({n.split("#")[0] for n in self.bodies() if not n.startswith("_")} - set(self.exact)
+                      - self.__dict__.get("bought", set()))
+        if len(made) > self.MONOLITHIC_MAX:
+            raise ValueError(
+                f"{Path(path).name}: {len(made)} made parts in one design ({', '.join(made[:8])}"
+                f"{' ...' if len(made) > 8 else ''}). Build it as linked parts: scdesign.assembly(out_path, build_part, "
+                f"names) - each part its own design, built in parallel, an edit rebuilding only its part (a round in "
+                f"seconds, not a whole rebuild). One design may hold at most {self.MONOLITHIC_MAX} made parts.")
+
     def bodies(self) -> list:
         return list(self._io({"b": 1}, lambda: [b["name"] for b in (
             self.s.call("inspect_design", measure=False, sketches=False).get("bodies") or [])]))
 
     def measure(self, body: Optional[str] = None) -> dict:
+        if self._eb_pending:                           # (one body measured: only its own queued rounds - a loft's
+            self._flush_eb(only=[body] if body else None)   # check ran every other body's, early, Dec 8)
         m = self._io({"m": body}, lambda: self.s.measure(summary=False) if body is None else self.s.measure(body=body))
         return {b["name"]: b for b in (m.get("bodies") or [])}
 
     def edges(self, body: str) -> list:
+        if self._eb_pending:
+            self._need({"body": body})
         got = self._io({"e": body}, lambda: self.s.execute("model.edges", body=body))
         return got.get("edges", []) if isinstance(got, dict) else got
 
     def body_shape(self, body: str):
         """The body as SolidCraft has it now, as a build123d Solid (through STEP)."""
+        if self._eb_pending:
+            self._need({"body": body})
         if self.j is not None:                        # (the STEP kept in the journal: a replay reads it back)
             path = self._io({"s": body}, lambda: self.j.export_step(body))
             return scraft._load_step(path)
@@ -1505,13 +2000,191 @@ class Design(Library):
         finally:
             os.unlink(path)
 
+    # ---- linked parts: a part in a design file of its own, placed in this one (an assembly) ---------------------------
+    def linked(self, name: str, build: Callable, **kw) -> str:
+        """A part built in a design of its own (``build(sub_design, **kw)``), saved beside this design
+        (``<design>.sc.parts/linked/<name>.sc``) and returned as its path, for ``place``. It has its own warm server
+        and journal: an edit to one part's build re-runs that part's steps only, never the rest of the robot's (one
+        design's history re-runs everything after the step edited: a foot edit re-ran the QDD's other legs). An
+        unchanged part is replayed and not saved again."""
+        base = self.target or Path(tempfile.mkdtemp(prefix="scd_link_")) / "design.sc"
+        path = scraft.sidecar(base) / "linked" / f"{name}.sc"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with Design(target=path, log=self.log) as sub:
+            build(sub, **kw)
+            sub.save(path)
+            self.notes += [n for n in sub.notes if n not in self.notes]
+            self.meta.update(sub.meta)                # (bought parts' labels, colours: kept beside the assembly,
+            self.exact.update(sub.exact)              #  where scraft.parts reads them)
+            self.own.update(sub.own)
+        return str(path)
+
+    SCREW_LENGTHS = (4, 5, 6, 8, 10, 12, 16, 20, 25, 30)
+
+    def bolt_circle(self, body: str, face: Sequence[float], axis: str, pcd_r: float, count: int, size: str = "M2.5",
+                    grip: float = 6.0, phase_deg: float = 0.0, engage: float = 4.0, flush: bool = False,
+                    name: Optional[str] = None) -> list:
+        """``bolts`` at ``count`` points of a circle of radius ``pcd_r`` about the axis through ``face``"""
+        import numpy as np
+        i = "xyz".index(axis[-1].lower())
+        u, v = np.roll(np.eye(3), 1, 0)[i], np.roll(np.eye(3), 2, 0)[i]
+        pts = [tuple(np.array(face, float) + pcd_r * (math.cos(math.radians(phase_deg + 360.0 * k / count)) * u
+                                                       + math.sin(math.radians(phase_deg + 360.0 * k / count)) * v))
+               for k in range(count)]
+        return self.bolts(body, pts, axis, size, grip, engage, flush, name)
+
+    def bolts(self, body: str, points: Sequence[Sequence[float]], axis: str, size: str = "M2.5", grip: float = 6.0,
+              engage: float = 4.0, flush: bool = False, name: Optional[str] = None) -> list:
+        """Screws through ``body`` into the part behind ``face`` (a motor's output flange or its back face: tapped):
+        ``count`` x ``size`` on a circle of radius ``pcd_r`` about the axis through ``face``; ``axis`` ("+x", "-y" ...)
+        points from the tapped part out through ``body``, whose outer face is ``grip`` away. A stock length engaging
+        ``engage``; the head on the outer face, or counterbored into ``body`` when it is thicker than a stock screw
+        reaches or ``flush`` (a head under another part). Cuts the clearance holes and counterbores, draws the screws
+        (pcad's, bought) and returns their names. Dec 9: every join of two arms said "screws (not modelled)" - the
+        screws a person looks for to believe a design is real were missing."""
+        from pcad import socket_head_screw, clearance_hole_d
+        import numpy as np
+        from build123d import Location
+        sign = -1.0 if axis[0] == "-" else 1.0
+        i = "xyz".index(axis[-1].lower())
+        n = np.zeros(3)
+        n[i] = sign
+        d_nom = float(size[1:])
+        head_h, head_d = d_nom, 1.5 * d_nom + 0.5
+        want = grip + engage
+        if flush or want > max(self.SCREW_LENGTHS):
+            L = next((x for x in self.SCREW_LENGTHS if x >= engage + head_h + 2.0), 8) if flush else 12
+            seat = L - engage                         # (the head's seat, from the face: counterbored to it)
+        else:
+            L = next(x for x in self.SCREW_LENGTHS if x >= want)
+            seat = grip
+        if flush:                                     # (a head under another part: sunk below the face)
+            seat = min(seat, grip - head_h - 0.3)
+        name = name or f"screw_{body}"
+        ax_l = axis[-1].upper()
+        names, tools = [], []
+        z = np.array([0.0, 0.0, 1.0])
+        rax = np.cross(z, n)
+        ang = float(np.degrees(np.arctan2(np.linalg.norm(rax), np.dot(z, n))))
+        rot = Location((0, 0, 0), tuple(rax) if np.linalg.norm(rax) > 1e-9 else (1, 0, 0), ang)
+        screw = socket_head_screw(size, L, thread="cosmetic")
+        for k, p_ in enumerate(points):
+            c = np.array(p_, float)
+            b0 = c - n * 0.5 if sign > 0 else c + n * (grip + 1.0)   # (d.cylinder runs +axis from its base)
+            tools.append(self.cylinder(None, clearance_hole_d(size) / 2, grip + 1.5, tuple(b0), ax_l))
+            if seat < grip - 1e-6:
+                cb = c + n * seat
+                cb0 = cb if sign > 0 else cb - n * (grip - seat + 1.0)
+                tools.append(self.cylinder(None, head_d / 2 + 0.3, grip - seat + 1.0, tuple(cb0), ax_l))
+            nm = f"{name}_{k}"
+            self.shape(nm, Location(tuple(c + n * seat)) * rot * screw)
+            names.append(nm)
+        self.cut(body, *tools)
+        return names
+
+    def place(self, path, name: str, translate: Sequence = (0.0, 0.0, 0.0), axis: Optional[Sequence] = None,
+              angle: Num = 0.0, origin: Optional[Sequence] = None, parameters: Optional[dict] = None,
+              keep_names: bool = False) -> str:
+        """A linked part (``linked``'s path, or any saved .sc) placed here as the component ``name``, moved by
+        ``translate`` and turned ``angle`` about ``axis`` through ``origin``. Its bodies are named ``name`` (one body)
+        or ``<body>_<name>``; ``keep_names``: as the part file names them (placed once, names already unique). A part file that changed since the last
+        build is read again at ``save`` (component.update_links: milliseconds), not placed again."""
+        path = str(Path(path).resolve())
+        p = {"path": path, "name": name, "translate": [_v(c) for c in translate]}
+        if parameters:
+            p["parameters"] = {k: str(v) for k, v in parameters.items()}
+        got = self.run("component.insert_design", **p)
+        self._placed = True
+        made = list((got or {}).get("created_bodies") or []) if isinstance(got, dict) else []
+        parts_in = {re.sub(r" \(\d+\)$", "", b).split("#")[0] for b in made}
+        bought = len(parts_in) == 1 and len(made) > 1   # (one part of several solids - a maker's motor model: its bodies
+        #   keep the file's names "motor#k"; which part a body belongs to is SolidCraft's component list, and renaming
+        #   16 motors' bodies one by one was most of a 46 s assembly - Dec 10)
+        for b in ([] if keep_names or bought else made):        # (the harness's names: a one-body part takes the placement's
+            base = re.sub(r" \(\d+\)$", "", b)        #  name, a part file of several bodies names each
+            if len(parts_in) == 1:                    #  <body>_<name>; one part of several solids "p#k" (a bought
+                new = name + (base[base.index("#"):] if "#" in base else "")   # motor) becomes "<name>#k": one
+            else:                                     # part again in scraft.parts, not every copy merged into "p")
+                new = f"{base.split('#')[0]}_{name}" + (base[base.index("#"):] if "#" in base else "")
+            if base.startswith("screw_") or "#" in base:   # (screws, probes and every "part#k" solid of a bought shape
+                continue                               #  keep their part file's name: each rename makes SolidCraft
+            #   update every feature using the body - 888 renames were 297 of a 331 s assembly, most of them the
+            #   swerve modules' hundreds of solids, Dec 11; which part a solid belongs to is the component list) -
+            #   so 554 of them cost 50 s of the bimanual's 60 s assembly; nothing finds a screw by its placement name)
+            self.run("body.rename", body=b, name=new)
+        if not keep_names and len(parts_in) == 1:    # (its exact shape is the part file's own: scraft reads that, not
+            rel = os.path.relpath(path, self.target.parent) if self.target else path   # (relative: a clone works)
+            self.meta.setdefault(name, {})["instance_of"] = [rel, next(iter(parts_in))]   # SolidCraft's re-export
+            #   of an imported maker's model - 305 MB for one 10 MB actuator; Dec 9)
+        if axis is not None and angle:
+            ang = f"{float(angle)!r} deg" if isinstance(angle, (int, float)) else angle   # (a bare number was read
+            mv = {"occurrence": f"{name}:1", "axis": [float(c) for c in axis], "angle": ang,   # as radians: 90 ->
+            #   117 deg, every turned placement tilted; Dec 9)
+                  "space": "world"}                   # (the default, local, turned it about its own frame: the
+            #   YAM's real motors came out tilted and one floating beside the arm; Dec 9)
+            if origin is not None:
+                mv["origin"] = [_v(c) for c in origin]
+            self.run("occurrence.ground", occurrence=f"{name}:1", grounded=False)   # (inserted grounded: SolidCraft
+            self.run("occurrence.move", **mv)                                       #  will not turn it so, Dec 9)
+            self.run("occurrence.ground", occurrence=f"{name}:1", grounded=True)
+        if self.j is not None:
+            self.j.link(name, path)
+        return name
+
+    MONOLITHIC_MAX = 4                              # made parts one design may hold before it must be an assembly
+
+    def _mirror_all(self, plane="XZ"):
+        """every body mirrored across ``plane`` in place, names kept: the other hand of the part, made in its own
+        build's session (``mirror_xz`` / SC_MIRROR_XZ=1 at save; a reopened file took ~5 min for 34 bodies). Place it
+        with ``mirrored_placement``. Why: the bimanual's right arm was the left turned 180 deg (the owner, Dec 11)"""
+        bought = self.__dict__.get("bought", set())   # (bought pieces came in mirrored: shape())
+        names = [b_ for b_ in self.bodies() if not str(b_).startswith("_") and str(b_).split("#")[0] not in bought]
+        if not names:
+            return
+        if self.j is not None:                         # (the journal's live session: the batches below go to it)
+            self.j._go_live()
+        rs = self.s.batch([{"command": "body.rename", "params": {"body": n, "name": n + "__l"}} for n in names] +
+                          [{"command": "solid.mirror", "params": {"bodies": [n + "__l" for n in names], "plane": plane}}],
+                          verbose=True)                # (two batches, not ~70 commands: each one regenerated the part -
+        res = (rs or {}).get("results") or []          #  268 s for link3; the originals renamed first because a
+        made = ((res[-1] or {}).get("created_bodies") if res else None) or []   # removed body keeps its name)
+        self.s.batch([{"command": "solid.remove", "params": {"bodies": [n + "__l" for n in names]}}] +
+                     [{"command": "body.rename", "params": {"body": new, "name": old}} for old, new in zip(names, made)])
+
     def save(self, path, overwrite: bool = True):
+        self._flush_eb()
+        for sk_ in (self.__dict__.pop("_skins", None) or {}).values():   # (faired_panel's stock skins: not parts)
+            self.remove(sk_)
         Path(path).parent.mkdir(parents=True, exist_ok=True)
+        side = scraft.sidecar(path)                   # (its parameters' names: an assembly placing this part pushes
+        side.mkdir(parents=True, exist_ok=True)       #  its own parameters of the same names into it - links.json)
+        (side / "params.json").write_text(json.dumps(sorted(self.__dict__.get("param_names", []))))
+        (side / "build_time.txt").write_text(f"{time.time() - getattr(self, '_t_start', time.time()):.1f}")
         if self.j is not None:
             if not self.j._apply_patches():           # (features the script changed: edited in place; else for real)
                 self.j._go_live()
             self.j._apply_params()                    # (parameters the script changed: set on the finished design)
-        got = self.s.save(str(Path(path).resolve()), overwrite=overwrite)
+            self.j._update_links()                    # (linked part files that changed: read again)
+            side_ok = not (self.exact or self.own or self.meta) or scraft.sidecar(path).exists()
+            if self.j.unchanged() and Path(path).exists() and side_ok:
+                return {"unchanged": True}
+        if self.j is not None:                        # (where the build's own steps end: the save's own - the mirror,
+            self.j.pre_save = len(self.j.new)         #  the paint, the probes hidden - follow, and a replay that
+        #   reaches here again is unchanged; compared with the whole journal it never was, and every painted part
+        #   saved again each build - 3 s on the swerve - Dec 11)
+        if getattr(self, "mirror_xz", False) or os.environ.get("SC_MIRROR_XZ") == "1":
+            self._mirror_all()
+        self._refuse_monolithic(path)
+        self._paint()
+        for t_, n_ in (getattr(self, "_fused", None) or {}).items():
+            if n_ >= UNION_WARN and not os.environ.get("SC_UNIONS") and not getattr(self, "allow_unions", False):
+                raise scraft.SolidCraftError(              # (mandatory, Dec 9 the owner: model as a CAD engineer)
+                    f"{t_}: {n_} separately drawn bodies fused into it - model it as a feature tree: one sketch "
+                    f"extruded, then each feature drawn INTO it (profile / cylinder / box_corner with into={t_!r}, "
+                    f"op='join'|'cut'), or view_solid. A special case: Design.allow_unions = True (or SC_UNIONS=1) "
+                    f"with the reason in a comment")                 # (after the unchanged return: it asks the server its bodies)            # (and its sidecar: the bought parts' shapes, as written)            # (replayed whole, nothing edited: the file holds it already)
+        kw = {"linked_bodies": False} if self._placed else {}   # (an assembly keeps its links, not its parts' bodies:
+        got = self.s.save(str(Path(path).resolve()), overwrite=overwrite, **kw)   # its parts' files hold them)
         # SolidCraft leaves its model cache (every feature's result: an open then reads the bodies instead of
         # evaluating the whole timeline) out of a save made while a background check still runs (an imported bought
         # part's STEP being checked): the file still opens, but each open - every round's scraft.parts, every MOTION
@@ -1521,7 +2194,7 @@ class Design(Library):
         wait_s = float(os.environ.get("SCDESIGN_CACHE_WAIT_S", "300"))
         while isinstance(got, dict) and _cache_pending(got) and time.time() - t0 < wait_s:
             time.sleep(0.5)
-            got = self.s.save(str(Path(path).resolve()), overwrite=True)
+            got = self.s.save(str(Path(path).resolve()), overwrite=True, **kw)
         if isinstance(got, dict) and got.get("cache_not_saved"):
             self.notes.append({"save": str(path), "cache_not_saved": got["cache_not_saved"]})
         if self.j is not None:
@@ -1536,8 +2209,22 @@ class Design(Library):
                 export_brep(shp, str(side / f"{n}.brep"))
             for n, shp in self.own.items():
                 export_brep(shp, str(side / f"{n}.own.brep"))
+            for f in side.glob("*.brep"):             # (parts this build no longer makes: their old shapes went on
+                own = f.name.endswith(".own.brep")    #  being read as exact - a motor moved to its own part file
+                n = f.name[:-9] if own else f.name[:-5]   #  came back from a stale, broken BREP; Dec 9)
+                if n not in (self.own if own else self.exact):
+                    f.unlink()
             if self.meta:
                 (side / "meta.json").write_text(_json.dumps(self.meta, indent=1, sort_keys=True))
+            elif (side / "meta.json").exists():
+                (side / "meta.json").unlink()
+            for t_, n_ in (getattr(self, "_fused", None) or {}).items():
+                if n_ >= UNION_WARN and not any(isinstance(x, dict) and x.get("union_of_bodies") == t_
+                                                for x in self.notes):
+                    self.notes.append({"union_of_bodies": t_, "fused": n_, "how": (
+                        f"{t_} is {n_ + 1} separate bodies fused: build it as a CAD designer does - one sketch "
+                        f"extruded, then features into it (profile(..., into={t_!r}, op='join'|'cut')), or "
+                        f"view_solid - unions leave slivers, offsets and creases")})
             notes = side / "notes.json"             # (edge_break fallbacks: the build's "rounding" check reads them,
             if self.notes:                          #  as it reads pcad's FILLET_LOG for a build123d program)
                 notes.write_text(_json.dumps(self.notes, indent=1, default=str))
@@ -1557,9 +2244,36 @@ class Design(Library):
                         z.writestr(f"{scraft.IN_DESIGN}/notes.json", _json.dumps(self.notes, indent=1, default=str))
             except Exception as e:                  # noqa: BLE001  (the sidecar still holds them)
                 self.notes.append(f"exact parts not written into the design: {e}")
+        if self.j is not None and self.target is not None and Path(path).resolve() == self.target:
+            try:                                    # the warm server holds this very file now: a read of its parts
+                key = scraft.daemon_key(self.target)   # (scraft.parts) exports from it instead of opening the file
+                scraft._daemon_state(key, design=str(self.target), mtime_ns=self.target.stat().st_mtime_ns,
+                                     params={})     # again, which replaced the build's document and the next build
+            except OSError:                         # replayed nothing: 38 s instead of 3, every round (Dec 7)
+                pass
         return got
 
+    def adopt(self, path):
+        """take a linked design's bought parts (exact and in their own frame), labels and notes from its sidecar (what
+        its save wrote), for one built in another process (in_processes: shapes do not pickle)"""
+        import json as _json
+        from build123d import import_brep
+        side = scraft.sidecar(path)
+        if (side / "meta.json").exists():
+            self.meta.update(_json.loads((side / "meta.json").read_text()))
+        if (side / "notes.json").exists():
+            self.notes += [n for n in _json.loads((side / "notes.json").read_text()) if n not in self.notes]
+        for f in side.glob("*.brep"):
+            if f.name.endswith(".own.brep"):
+                self.own[f.name[:-9]] = import_brep(str(f))
+            else:
+                self.exact[f.name[:-5]] = import_brep(str(f))
+
     def close(self):
+        try:
+            self._flush_eb()
+        except Exception:                           # noqa: BLE001  (closing: the engine goes either way)
+            pass
         if self.j is not None:
             self.j.close()
         self.s.close()
@@ -1646,7 +2360,10 @@ class _DiskMemo:
             pass
 
 
-_EB_MEMO = _DiskMemo("edge_break_memo2.jsonl")
+EB_VERSION = 4                                         # (the edge-break search's version: in its memo and journal
+#   keys, so a better search re-runs instead of replaying the old one's answers)
+_EB_MEMO = _DiskMemo(f"edge_break_memo{EB_VERSION}.jsonl")   # (the search's version: 3 = OCCT-greedy, Dec 9 - a better
+#   search must not replay the old one's answers)
 
 
 def _corner(solid) -> tuple:
@@ -1862,6 +2579,8 @@ class _Journal:
         self.tainted: set = set()                   # names in the pending feature edits and the steps built on them
         self.live = False                           # following the journal until the first step that differs
         self.replayed_group = False                 # the last group() was replayed whole
+        self.links: dict = {}                       # placed linked part -> its file's content hash
+        self.prev_links: dict = {}
         self.stats = {"replayed": 0, "ran": 0, "cold": False}
         self.lock = scraft._daemon_lock(self.dir.name)
         self.lock.acquire()
@@ -1887,10 +2606,12 @@ class _Journal:
         self.bodies: set = set()                    # every body name the last build listed (what taints spread by)
         if ok:
             self.prev = list(prev.get("entries") or [])
+            self.prev_pre_save = int(prev.get("pre_save", len(self.prev)))
             for e in self.prev:
                 if e.get("q") == {"b": 1} and isinstance(e.get("r"), list):
                     self.bodies.update(x for x in e["r"] if isinstance(x, str))
             self.base = dict(prev.get("base") or {})
+            self.prev_links = dict(prev.get("links") or {})
             self.now = dict(prev.get("now") or {})
             scraft._daemon_state(scraft.daemon_key(target), params={})   # (a pose's parameters: restored away)
         else:                                       # from nothing: an empty design, every step for real
@@ -2294,7 +3015,8 @@ class _Journal:
         st = scraft._daemon_state(key)
         rec = {"entries": self.new, "revision": ins.get("revision"), "undo": ins.get("undo"), "checkpoint": cp,
                "server": st.get("started"), "cli": scraft.version(), "saved": str(path), "stats": self.stats,
-               "base": self.base, "now": self.now}
+               "base": self.base, "now": self.now, "links": self.links,
+               "pre_save": getattr(self, "pre_save", len(self.new))}
         tmp = self.file.with_suffix(".tmp%d" % os.getpid())
         tmp.write_text(json.dumps(rec))
         tmp.replace(self.file)
@@ -2309,6 +3031,34 @@ class _Journal:
                     f.unlink()
                 except OSError:
                     pass
+
+    def link(self, name: str, path: str) -> None:
+        h = hashlib.sha1()
+        try:
+            with open(path, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    h.update(chunk)
+        except OSError:
+            pass
+        self.links[name] = h.hexdigest()
+
+    def _update_links(self) -> None:
+        """the placed part files that changed since the journal's build, read again (a part placed for real in this
+        build read its file then)"""
+        stale = [n for n, h in self.links.items() if n in self.prev_links and self.prev_links[n] != h]
+        if stale and not self.stats.get("cold"):
+            got = self.s.execute("component.update_links", components=stale)
+            bad = (got or {}).get("failed") if isinstance(got, dict) else None
+            if bad:
+                raise scraft.SolidCraftError(f"component.update_links: {bad}")
+            self.stats["links_updated"] = len(stale)
+
+    def unchanged(self) -> bool:
+        """replayed whole: no step for real, no feature or parameter edited, no part file read again"""
+        st = self.stats
+        return not st.get("cold") and not st.get("ran") and not st.get("features_edited") \
+            and not st.get("params_set") and not st.get("links_updated") \
+            and self.i in (len(self.prev), getattr(self, "prev_pre_save", len(self.prev)))
 
     def close(self):
         try:
@@ -2666,6 +3416,749 @@ def from_script(build_py, out=None, inputs: Iterable = (), **kw) -> str:
     except Exception:
         pass
     return str(path)
+
+
+def _eb_search_job(job):
+    """a worker process's edge search (Design._eb_prefetch): the body as STEP into an engine of its own, searched as
+    edge_break searches, its rounds returned as the memory holds them ({"calls", "note"}), relative to the body's
+    corner ``off``; None when it failed"""
+    path, body, size, chamfer, max_len, budget_s, skip, off = job
+    try:
+        shape = scraft._load_step(path)
+        with Design() as d:
+            d.shape(body, shape, probe=False)
+            calls: list = []
+            f0, c0 = d.fillet, d.chamfer
+
+            def rec(kind, fn):
+                def call(b, edges, r, *a, **k):
+                    out = fn(b, edges, r, *a, **k)
+                    calls.append((kind, [[float(c) - o for c, o in zip(p, off)] for p in edges], r, dict(k)))
+                    return out
+                return call
+            d.fillet, d.chamfer = rec("fillet", f0), rec("chamfer", c0)
+            keep = (lambda row: any(math.dist(row["mid"], m) < 1e-3 for m in skip)) if skip else None
+            t0 = time.time()
+            note = d._edge_break_search(body, size, keep, chamfer, max_len, budget_s)
+            if os.environ.get("SCDESIGN_DEBUG"):
+                print(f"edge_break worker {body}: {time.time() - t0:.1f} s, {len(calls)} rounds, {note}", file=sys.stderr)
+            if isinstance(note, dict):
+                note = {**note, "body": body} if "body" in note else note
+            return {"calls": calls, "note": note}
+    except Exception:                               # noqa: BLE001  (the caller searches it itself)
+        return None
+
+class SolidCraftHung(RuntimeError):
+    """SolidCraft did not answer one call in its time: not a refusal the edge search can route round (its session
+    is stopped, so the next build starts afresh)"""
+
+
+def _survives(probe) -> bool:
+    """``probe()`` run in a forked child: True only if it returns truthy. OCCT's fillet segfaults on some shapes
+    (Dec 8: the Microduck's hollowed beak band), which took the whole build down with it; a crash here is a no."""
+    if not hasattr(os, "fork"):
+        try:
+            return bool(probe())
+        except Exception:
+            return False
+    pid = os.fork()
+    if pid == 0:
+        try:
+            ok = bool(probe())
+        except BaseException:
+            ok = False
+        os._exit(0 if ok else 1)
+    _, st = os.waitpid(pid, 0)
+    return os.WIFEXITED(st) and os.WEXITSTATUS(st) == 0
+
+
+def planetary(zs: int, zp: int, zr: int, n: int, m: float = 1.0, clearance: float = 0.5) -> dict:
+    """a single-stage planetary's layout, refused before any geometry if it cannot exist: the ring must be
+    zs + 2 zp, (zs + zr) / n whole (equal spacing assembles), neighbouring planets' tips >= ``clearance`` apart
+    (Dec 9: four 24-tooth planets on a 12 sun need 26 mm between centres and have 25.5). Returns {a: the centre
+    distance, ratio (sun in, carrier out, ring fixed), planets: [{angle, x, y, phase_deg}] (each planet's tooth
+    phase so it meshes the sun and the ring at once, the sun with a tooth on +x), ring_phase_deg}.
+    Build the gears with ``Design.spur_gear`` / ``ring_gear`` (a tooth on +x), each planet turned by its phase_deg
+    about its own axis"""
+    if zr != zs + 2 * zp:
+        raise ValueError(f"planetary: the ring must have zs + 2 zp = {zs + 2 * zp} teeth, not {zr}")
+    if (zs + zr) % n:
+        raise ValueError(f"planetary: (zs + zr) / n = {(zs + zr) / n:g} is not whole: {n} planets cannot be spaced "
+                         f"equally and mesh; try n in {[k for k in range(2, 9) if (zs + zr) % k == 0]}")
+    a = m * (zs + zp) / 2
+    gap = 2 * a * math.sin(math.pi / n) - m * (zp + 2)
+    if gap < clearance:
+        raise ValueError(f"planetary: neighbouring planets' tips are {gap:.2f} mm apart (need >= {clearance}): "
+                         f"fewer planets, or smaller ones")
+    planets = []
+    for k in range(n):
+        th = 360.0 * k / n
+        planets.append({"angle": th, "x": a * math.cos(math.radians(th)), "y": a * math.sin(math.radians(th)),
+                        "phase_deg": 180.0 / zp + th * (1 + zs / zp)})
+    return {"a": a, "ratio": 1 + zr / zs, "planets": planets, "ring_phase_deg": 180.0 / zr, "gap_mm": round(gap, 2)}
+
+
+def superellipse_section(a: float, zb: float, h: float, n_top: float = 2.5, n_bottom: float = 3.5,
+                         k: int = 32, y0: float = 0.0, split: float = 0.4) -> list:
+    """a closed shell section in (y, z): half width ``a``, from ``zb`` up ``h``; its lower ``split`` of the height a
+    superellipse of exponent ``n_bottom`` (flatter, higher n), the rest of ``n_top`` (rounder, lower n; 2 is an
+    ellipse). Exponents under ~2.5 / 3.5 keep corners a 2 mm wall can be offset from."""
+    import math
+    zc, lo, hi = zb + split * h, split * h, (1 - split) * h
+    pts = []
+    for i in range(k):
+        th = 2 * math.pi * i / k
+        c, s_ = math.cos(th), math.sin(th)
+        e = n_top if s_ >= 0 else n_bottom
+        pts.append((round(y0 + a * math.copysign(abs(c) ** (2 / e), c), 4),
+                    round(zc + (hi if s_ >= 0 else lo) * math.copysign(abs(s_) ** (2 / e), s_), 4)))
+    return pts
+
+
+def silhouette_loft(d: "Design", name: Optional[str], x0: float, x1: float, half_width, bottom, top,
+                    n_top=2.5, n_bottom=3.5, stations: int = 8, inset: float = 0.0, extend: float = 0.0) -> str:
+    """A styled shell drawn as a designer draws one: its plan (``half_width(u)``), its side profile (``bottom(u)``,
+    ``top(u)``) and its sections' roundness (``n_top`` / ``n_bottom``: numbers or functions of u), each a function
+    of u, 0 at x0 to 1 at x1; lofted along x through ``stations`` sections spaced so neighbours never differ enough to
+    fold the loft inside out. ``inset`` > 0: the same shell shrunk by that wall all round (its inside, for hollowing:
+    ``d.cut(shell, silhouette_loft(..., inset=2))``); ``extend``: the last section repeated that far past x1 (an
+    opening cut through it). A fixed section stretched along a tube cannot draw a head whose top falls away and sides
+    bulge (Dec 8: the Microduck's)."""
+    f = lambda v, u: v(u) if callable(v) else v
+    secs = []
+    for i in range(stations):
+        u = i / (stations - 1)
+        x = x0 + (x1 - x0) * u + (inset if i == 0 else 0.0)
+        a, zb, zt = f(half_width, u) - inset, f(bottom, u) + inset, f(top, u) - inset
+        secs.append(({"origin": [float(x), 0.0, 0.0], "x_dir": [0.0, 1.0, 0.0], "y_dir": [0.0, 0.0, 1.0]},
+                     ("spline", superellipse_section(a, zb, zt - zb, f(n_top, u), f(n_bottom, u)))))
+    if extend > 0:
+        secs.append(({"origin": [float(x1 + extend + inset), 0.0, 0.0], "x_dir": [0.0, 1.0, 0.0],
+                      "y_dir": [0.0, 0.0, 1.0]}, secs[-1][1]))
+    return d.loft(name, secs)
+
+
+def hull_outline(circles, step_deg: float = 6.0) -> list:
+    """A plate's outline as an engineer draws one: the convex hull of circles (centre (u, v), radius; a radius of 0 is
+    a sharp corner), straight lines tangent to each pair, arcs round each circle between them - no kink where an arc
+    meets a line. For ``Design.profile(name, hull_outline(...), 0.0, t, plane=...)``: a yoke plate round a joint, a
+    bracket between two bosses. Dec 9: a polygon with a large corner radius stood in for a round end and left a
+    boot-shaped bulge where its slanted edge met the arc."""
+    import numpy as np
+    from shapely.geometry import MultiPoint, Point
+    pts = []
+    for (u, v), r in circles:
+        if r <= 0:
+            pts.append((u, v))
+        else:
+            n = max(12, int(360 / step_deg))
+            pts += [(u + r * math.cos(2 * math.pi * k / n), v + r * math.sin(2 * math.pi * k / n)) for k in range(n)]
+    hull = MultiPoint(pts).convex_hull
+    out = [(round(x, 4), round(y, 4)) for x, y in list(hull.exterior.coords)[:-1]]
+    keep = []                                       # (no three in a row on one line: SolidCraft refuses those)
+    for i, p in enumerate(out):
+        a, c = out[i - 1], out[(i + 1) % len(out)]
+        if abs((p[0] - a[0]) * (c[1] - a[1]) - (p[1] - a[1]) * (c[0] - a[0])) > 1e-6:
+            keep.append(p)
+    return keep
+
+
+def hull_profile(circles) -> tuple:
+    """``hull_outline`` with true arcs: the polygon of the hull's tangent lines (each vertex where two meet) and each
+    vertex's corner radius - its circle's - for ``Design.profile(name, pts, radii, t)``: a fillet tangent to both
+    lines at that radius has the circle's centre, so the outline is the exact hull. Circles inside the hull drop
+    out. (The polyline hull's 6 deg facets read as cut corners on a render; Dec 9.)"""
+    import numpy as np
+    from shapely.geometry import MultiPoint
+    samples, owner = [], []
+    for k, ((u, v), r) in enumerate(circles):
+        n = 72
+        for j in range(n):
+            t = 2 * math.pi * j / n
+            samples.append((u + max(r, 1e-6) * math.cos(t), v + max(r, 1e-6) * math.sin(t)))
+            owner.append(k)
+    hull = list(MultiPoint(samples).convex_hull.exterior.coords)[:-1]
+    idx = {p: owner[i] for i, p in enumerate(samples)}
+    order = []                                          # (the circles on the hull, counter-clockwise)
+    for p in hull:
+        k = idx.get(p)
+        if k is not None and (not order or order[-1] != k):
+            order.append(k)
+    if len(order) > 1 and order[0] == order[-1]:
+        order.pop()
+    if np.cross(np.subtract(hull[1], hull[0]), np.subtract(hull[2], hull[1])) < 0:
+        order = order[::-1]                             # (shapely may run clockwise)
+    lines = []                                          # (the outer tangent of each consecutive pair)
+    for i in range(len(order)):
+        (c1, r1), (c2, r2) = circles[order[i]], circles[order[(i + 1) % len(order)]]
+        c1, c2 = np.array(c1, float), np.array(c2, float)
+        dvec = c2 - c1
+        L = np.linalg.norm(dvec)
+        e = dvec / L
+        nrm = np.array([e[1], -e[0]])                   # (outward for a counter-clockwise hull)
+        a = (r1 - r2) / L                               # (the normal tilts by the radius difference)
+        nn = a * e + math.sqrt(max(0.0, 1 - a * a)) * nrm
+        lines.append((c1 + r1 * nn, c2 + r2 * nn, nn))
+    seq = []                                            # (tangent lines in order, with the circle each one leaves)
+    for i in range(len(order)):                         # (an arc wider than 90 deg gets tangents at its inner
+        n_in, n_out = lines[i - 1][2], lines[i][2]      #  normals: one corner radius per <= 90 deg of arc)
+        c, r = circles[order[i]]
+        a_in, a_out = math.atan2(n_in[1], n_in[0]), math.atan2(n_out[1], n_out[0])
+        span = (a_out - a_in) % (2 * math.pi)
+        m = 1 if r <= 0 else max(1, math.ceil(span / (math.pi / 2) - 1e-9))   # (a sharp corner: never split)
+        for j in range(1, m):
+            ph = a_in + span * j / m
+            nj = np.array([math.cos(ph), math.sin(ph)])
+            p0 = np.array(c, float) + r * nj
+            seq.append((p0, p0 + np.array([-nj[1], nj[0]]), order[i]))
+        seq.append((lines[i][0], lines[i][1], None))
+    pts = []
+    for i in range(len(seq)):                           # (vertex i: where line i-1 meets line i)
+        (p1, p2, _), (q1, q2, _) = seq[i - 1], seq[i]
+        dp, dq = p2 - p1, q2 - q1
+        den = dp[0] * dq[1] - dp[1] * dq[0]
+        t = ((q1[0] - p1[0]) * dq[1] - (q1[1] - p1[1]) * dq[0]) / den
+        x = p1 + t * dp
+        pts.append((round(float(x[0]), 4), round(float(x[1]), 4)))
+    res_r = []                                          # (each circle: its split lines' vertices, then the corner
+    for k in order:                                     #  where its leaving line starts - all at its radius)
+        res_r += [float(circles[k][1])] * (sum(1 for x in seq if x[2] == k) + 1)
+    return pts, res_r
+
+
+def isogrid_cells(outline, cell: float = 24.0, rib: float = 3.0, margin: float = 5.0, keep_out=(),
+                   corner: float = 2.0) -> list:
+    """the triangles of an isogrid that fit inside ``outline`` (2D points) less ``margin``, away from each
+    ``keep_out`` ((x, y), r) circle (bosses, bores) by ``margin``: each cell an equilateral triangle of side ``cell``
+    shrunk by half the ``rib`` - the pockets a designer cuts to take weight out of a plate and keep it stiff"""
+    import math
+    from shapely.geometry import Polygon, Point
+    area = Polygon(outline).buffer(-margin)
+    for (cx, cy), r in keep_out:
+        area = area.difference(Point(cx, cy).buffer(r + margin))
+    if area.is_empty:
+        return []
+    x0, y0, x1, y1 = area.bounds
+    h = cell * math.sqrt(3) / 2
+
+    def grid(dx, dy):
+        out = []
+        j = 0
+        y = y0 - h + dy
+        while y < y1:
+            x = x0 - cell + dx + (cell / 2) * (j % 2)
+            while x < x1:
+                for tri in (((x, y), (x + cell, y), (x + cell / 2, y + h)),
+                            ((x + cell / 2, y + h), (x + cell, y), (x + 1.5 * cell, y + h))):
+                    t = Polygon(tri).buffer(-rib / 2, join_style=2)
+                    if not t.is_empty and t.area > 0.1 * cell * cell and area.contains(t):
+                        out.append([tuple(map(float, q)) for q in list(t.exterior.coords)[:-1]])
+                x += cell
+            y += h
+            j += 1
+        return out
+    # (the grid placed as a designer lays it out: the offset that fills the region with the most whole cells)
+    return max((grid(cell * i / 6, h * k / 4) for i in range(6) for k in range(4)), key=len)
+
+
+def isogrid_nodes(cells, outline, rib: float, node_r: float, margin: float, keep_out=()) -> list:
+    """the grid's nodes (where the cells' corners meet) that a relief hole of ``node_r`` fits at: inside the outline
+    less the margin, clear of the cells by half a rib and of the keep-outs - as a perforated plate is drawn"""
+    from shapely.geometry import Point, Polygon
+    area = Polygon(outline).buffer(-margin)
+    for (cx, cy), r in keep_out:
+        area = area.difference(Point(cx, cy).buffer(r + margin))
+    tris = [Polygon(c) for c in cells]
+    corners = [(x, y) for c in cells for x, y in c]
+    groups = []                                      # (a node: the corners of neighbouring cells around it)
+    for x, y in corners:
+        for g in groups:
+            if (g[0][0] - x) ** 2 + (g[0][1] - y) ** 2 < (2.2 * rib) ** 2:   # (corners around a node stand a
+                #   rib back from it each, ~1.7 ribs apart)
+                g.append((x, y))
+                break
+        else:
+            groups.append([(x, y)])
+    out = []
+    for vs in groups:
+        cx, cy = sum(v[0] for v in vs) / len(vs), sum(v[1] for v in vs) / len(vs)
+        hole = Point(cx, cy).buffer(node_r)
+        if len(vs) >= 2 and area.contains(hole) and all(t.distance(hole) >= max(0.8, rib * 0.2) for t in tris):
+            out.append((cx, cy))
+    return out
+
+
+def lighten(d: "Design", body: str, outline, plane: dict, depth: float, cell: float = 24.0, rib: float = 3.0,
+            margin: float = 5.0, keep_out=(), corner: float = 2.0, node_r: float = 0.0) -> int:
+    """cut an isogrid of rounded triangular pockets ``depth`` deep into ``body`` inside ``outline`` (sketch
+    coordinates of ``plane``, whose normal points INTO the part), each a feature cut - weight out, stiffness kept,
+    the look of an engineered part (Dec 9, the owner: 'people put patterns on parts to reduce weight, like
+    triangular patterns'). Returns the number of pockets."""
+    cells = isogrid_cells(outline, cell, rib, margin, keep_out, corner)
+    for c in cells:
+        d.profile(None, c, [corner] * len(c), depth, plane=plane, into=body, op="cut")
+    if node_r > 0:                                   # (relief holes at the nodes, as a perforated plate has: the web's
+        for x, y in isogrid_nodes(cells, outline, rib, node_r, margin, keep_out):   # junctions lightened, no
+            d.profile(None, [(x - node_r, y - node_r), (x + node_r, y - node_r), (x + node_r, y + node_r),  # stress
+                             (x - node_r, y + node_r)], [node_r * 0.999] * 4, depth, plane=plane, into=body,  # knot)
+                      op="cut")
+    return len(cells)
+
+
+STUDIO = {"shell": "#eeece8", "bracket": "#5d6168", "bought": "#1b1c1f", "steel": "#a9adb2", "dark": "#2c2f33"}
+#   (the default palette, by what a part is made of - covers and shells a calm warm white, machined brackets gunmetal,
+#    motors and fasteners near-black, rails and gears steel; an accent only on something small, if at all. Dec 9:
+#    saturated colour on whole parts read as a toy - the owner: "think more")
+BODY_COLOR, BOUGHT_COLOR = STUDIO["shell"], STUDIO["bought"]          # (every design coloured in SolidCraft itself: made parts
+BOUGHT_PREFIXES = ("motor", "flange", "screw", "brg", "rail", "carriage", "bearing", "nut", "washer")   # warm
+#   white, bought parts graphite - Dec 9, the owner: "SolidCraft also not coloured")
+
+
+UNION_WARN = 3                                         # (a made part fused from this many separate bodies: noted)
+
+
+def view_solid(d: "Design", name: Optional[str], side=None, plan=None, front=None, pad: float = 2.0) -> str:
+    """A part as an engineer drafts it: its outlines in up to three views, each ``(points, radii)`` with every
+    corner's radius (inside corners too: the bend of a bracket, the root of an arm) - ``side`` in (x, z), ``plan``
+    in (x, y), ``front`` in (y, z) - each extruded through the part and intersected: one solid whose transitions are
+    drawn, not a union of blocks. A design arc goes in ONE view (a round end in plan, a root in side); the edges'
+    rounding is ``edge_break`` after - the same round drawn in two views meets itself in a diagonal mitre (the YAM
+    wrist's R14 in side and front, Dec 9). Cut pockets and holes after.
+    Dec 9: the YAM copy's yoke as two views built in 4.6 s with every edge a designed round, where lofted shells
+    unioned left creases SolidCraft could not fillet (1 of 5)."""
+    import numpy as np
+    views = {k: v for k, v in (("side", side), ("plan", plan), ("front", front)) if v is not None}
+    if len(views) < 2:
+        raise ValueError("view_solid: two views at least")
+    ext = {"x": [], "y": [], "z": []}
+    for k, (pts, _r) in views.items():
+        a = np.asarray(pts, float)
+        u, v = {"side": ("x", "z"), "plan": ("x", "y"), "front": ("y", "z")}[k]
+        ext[u] += [a[:, 0].min(), a[:, 0].max()]
+        ext[v] += [a[:, 1].min(), a[:, 1].max()]
+    lo = {k: min(v) - pad for k, v in ext.items() if v}
+    hi = {k: max(v) + pad for k, v in ext.items() if v}
+    bodies = []
+    for k, (pts, radii) in views.items():
+        if k == "side":
+            pl = {"origin": [0.0, hi["y"], 0.0], "x_dir": [1.0, 0.0, 0.0], "y_dir": [0.0, 0.0, 1.0]}  # (toward -y)
+            t = hi["y"] - lo["y"]
+        elif k == "plan":
+            pl = {"origin": [0.0, 0.0, lo["z"]], "x_dir": [1.0, 0.0, 0.0], "y_dir": [0.0, 1.0, 0.0]}  # (toward +z)
+            t = hi["z"] - lo["z"]
+        else:
+            pl = {"origin": [lo["x"], 0.0, 0.0], "x_dir": [0.0, 1.0, 0.0], "y_dir": [0.0, 0.0, 1.0]}  # (toward +x)
+            t = hi["x"] - lo["x"]
+        bodies.append(d.profile(None, pts, radii, t, plane=pl))
+    out = bodies[0]
+    for b_ in bodies[1:]:                               # (one at a time: intersect with several tools takes their union)
+        out = d.intersect(out, b_)
+    return d.rename(out, name) if name else out
+
+
+def link_curves(stations):
+    """the outlines of a link drawn as an engineer sketches one: ``stations`` [{"x", "yc", "hw", "zb", "zt"}] along the
+    link (its centreline's y, half width, bottom and top), joined by shape-preserving curves (PCHIP: smooth, no
+    overshoot past a station). Returns (x0, x1, f) with f(x) -> (yc, hw, zb, zt)."""
+    import numpy as np
+    from scipy.interpolate import PchipInterpolator
+    st = sorted(stations, key=lambda s_: s_["x"])
+    xs = np.array([s_["x"] for s_ in st], float)
+    fs = {k: PchipInterpolator(xs, [float(s_[k]) for s_ in st]) for k in ("yc", "hw", "zb", "zt")}
+    return float(xs[0]), float(xs[-1]), (lambda x: tuple(float(fs[k](x)) for k in ("yc", "hw", "zb", "zt")))
+
+
+def link_sketch(stations, path, title: str = "link") -> str:
+    """the 2D design of a link before any 3D: its side (top / bottom) and plan (width about its centreline) outlines
+    from the same curves ``link_shell`` lofts, drawn as a sketch with the stations marked - judge the proportions
+    here, as a designer does on paper (Dec 9, the owner: draw it in 2D first)"""
+    import numpy as np
+    from PIL import Image, ImageDraw
+    x0, x1, f = link_curves(stations)
+    xs = np.linspace(x0, x1, 200)
+    v = np.array([f(x) for x in xs])
+    W, H, m = 1400, 900, 60
+    sx = (W - 2 * m) / (x1 - x0)
+    zmin, zmax = float(v[:, 2].min()), float(v[:, 3].max())
+    ymin, ymax = float((v[:, 0] - v[:, 1]).min()), float((v[:, 0] + v[:, 1]).max())
+    sc = min(sx, (H / 2 - 2 * m) / max(zmax - zmin, 1), (H / 2 - 2 * m) / max(ymax - ymin, 1))
+    im = Image.new("RGB", (W, H), "white")
+    dr = ImageDraw.Draw(im)
+    X = lambda x: m + (x - x0) * sc
+    side = lambda z: H / 2 - m - (z - zmin) * sc
+    plan = lambda y: H - m - (y - ymin) * sc
+    for (a, b), col in (((2, 3), (30, 30, 40)),):
+        dr.line([(X(x), side(z)) for x, z in zip(xs, v[:, a])], fill=col, width=2)
+        dr.line([(X(x), side(z)) for x, z in zip(xs, v[:, b])], fill=col, width=2)
+    dr.line([(X(x), plan(y)) for x, y in zip(xs, v[:, 0] - v[:, 1])], fill=(30, 30, 40), width=2)
+    dr.line([(X(x), plan(y)) for x, y in zip(xs, v[:, 0] + v[:, 1])], fill=(30, 30, 40), width=2)
+    dr.line([(X(x), plan(y)) for x, y in zip(xs, v[:, 0])], fill=(160, 160, 170), width=1)
+    for s_ in stations:
+        dr.line([(X(s_["x"]), side(s_["zt"])), (X(s_["x"]), side(s_["zb"]))], fill=(200, 90, 40), width=1)
+        dr.line([(X(s_["x"]), plan(s_["yc"] + s_["hw"])), (X(s_["x"]), plan(s_["yc"] - s_["hw"]))],
+                fill=(200, 90, 40), width=1)
+    dr.text((10, 10), f"{title}: side (top / bottom)", fill=(60, 60, 60))
+    dr.text((10, H / 2 + 10), f"{title}: plan (width about the centreline)", fill=(60, 60, 60))
+    im.save(path)
+    return str(path)
+
+
+def link_shell(d: "Design", name: Optional[str], stations, n: float = 2.8, sections: Optional[int] = None, k: int = 32,
+               rails: bool = False, axis: str = "x") -> str:
+    """A link as one continuous sculpted shell lofted from its 2D design (``link_curves``: side, plan and centreline
+    outlines through ``stations``) - housings, waist and the flare between them one surface, not blocks unioned
+    (Dec 9: the YAM copy's links read as boxes; the owner: "the worst cad"). Sections are superellipses of
+    roundness ``n`` (2 = ellipse, 4+ = boxy), spaced closer where the outlines change fast. Cut the motor pockets and
+    bolt holes after; see ``link_sketch`` to judge the design in 2D first. ``axis`` "y": lofted along world y (the
+    stations' "x" a position in y, "yc" / "hw" across world x) - a clevis's bridge and far tine; "z": an upright
+    (its "x" a height, "yc" / "hw" across world x, "zb" / "zt" its extent in world y)."""
+    import numpy as np
+    x0, x1, f = link_curves(stations)
+    xs = np.linspace(x0, x1, 400)
+    v = np.array([f(x) for x in xs])
+    change = np.abs(np.gradient(v, xs, axis=0)).sum(1) + 0.02     # (stations denser where the outlines turn)
+    cdf = np.concatenate([[0], np.cumsum((change[1:] + change[:-1]) / 2 * np.diff(xs))])
+    if sections:
+        at = np.interp(np.linspace(0, cdf[-1], sections), cdf, xs)
+    else:                                                  # (None: a section on every station and between each
+        sx = sorted(s_["x"] for s_ in stations)            #  pair - the shell hits the drawn outlines there)
+        at = np.array(sorted(set(sx) | {(a_ + b_) / 2 for a_, b_ in zip(sx, sx[1:])}))
+    secs = []
+    for x in at:
+        yc, hw, zb, zt = f(x)
+        secs.append(({"origin": [float(x), 0.0, 0.0], "x_dir": [0.0, 1.0, 0.0], "y_dir": [0.0, 0.0, 1.0]}
+                     if axis == "x" else       # (axis "y": the stations' x runs along world y, yc / hw across x -
+                     {"origin": [0.0, float(x), 0.0], "x_dir": [1.0, 0.0, 0.0], "y_dir": [0.0, 0.0, 1.0]}  # a bridge;
+                     if axis == "y" else       #  axis "z": along world z, yc / hw across x, zb / zt across y)
+                     {"origin": [0.0, 0.0, float(x)], "x_dir": [1.0, 0.0, 0.0], "y_dir": [0.0, 1.0, 0.0]},
+                     ("spline", superellipse_section(max(hw, 0.5), zb, max(zt - zb, 1.0), n, n, k=k, y0=yc,
+                                                     split=0.5))))
+    if not rails:
+        return d.loft(name, secs)
+    # the drawn outlines as guide rails (top, bottom, both sides: each section passes through them). Off by default:
+    # SolidCraft 0.55's railed loft ran past 150 s on a forearm; a section on every station and midpoint (32-point
+    # splines: 72-point ones failed its surface check past 7 sections) hits the outlines in ~2 s instead
+    xr = np.unique(np.round(np.concatenate([np.linspace(x0, x1, 25), at]), 6))   # (through every section)
+    xr = xr[np.concatenate([[True], np.diff(xr) > 2.0]) | np.isin(xr, np.round(at, 6))]
+    sp = [superellipse_section(max(hw, 0.5), zb, max(zt - zb, 1.0), n, n, k=72, y0=yc, split=0.5)
+          for yc, hw, zb, zt in (f(x) for x in xr)]          # (the sections' own points, to the bit)
+    rl = [[(float(x), *pts[i]) for x, pts in zip(xr, sp)] for i in (18, 54, 0, 36)]   # (top, bottom, sides)
+    return d.loft(name, secs, rails=rl)
+
+
+def link_beam(d: "Design", name: Optional[str], p0, p1, size0, size1=None, waist: float = 0.78, n: float = 2.6,
+              up=(0.0, 0.0, 1.0), stations: int = 5) -> str:
+    """A robot link's beam as a product's, not a bar: a rounded (superellipse, ``n``) section lofted straight from p0
+    to p1, ``size`` = (width, height) at each end (height along ``up``), narrowed to ``waist`` of that in the middle -
+    the section of I2RT's YAM and OpenArm links (Dec 9: our copies were 6 mm plates and boxes beside them). Fuse it
+    with a cap coaxial with each motor housing (they turn about their own axis, so their gaps never close) and cut
+    each housing's pocket; ``edge_break`` last."""
+    import numpy as np
+    p0, p1 = np.array(p0, float), np.array(p1, float)
+    t = (p1 - p0) / np.linalg.norm(p1 - p0)
+    yv = np.array(up, float) - np.dot(up, t) * t
+    if np.linalg.norm(yv) < 1e-6:
+        raise ValueError("link_beam: 'up' must not lie along the beam")
+    yv /= np.linalg.norm(yv)
+    xv = np.cross(yv, t)
+    size1 = size1 or size0
+    secs = []
+    for i in range(stations):
+        u = i / (stations - 1)
+        k = 1.0 - (1.0 - waist) * math.sin(math.pi * u)
+        w, h = ((1 - u) * size0[0] + u * size1[0]) * k, ((1 - u) * size0[1] + u * size1[1]) * k
+        o = p0 + (p1 - p0) * u
+        secs.append(({"origin": [float(c) for c in o], "x_dir": [float(c) for c in xv], "y_dir": [float(c) for c in yv]},
+                     ("spline", superellipse_section(w / 2, -h / 2, h, n, n, k=72, split=0.5))))
+    return d.loft(name, secs)
+
+
+_ASSEMBLED: set = set()                              # assemblies built in this process (assembly)
+
+
+def mirror_file(path, plane="XZ") -> list:
+    """a saved part file mirrored in place: every body mirrored across ``plane`` (its own frame), the originals removed,
+    the mirrors given their names - the other hand of a part (a right arm's links from the left's). Place it with
+    ``mirrored_placement``. Why: the bimanual's right arm was the left turned 180 deg - its yoke's motor back faced
+    forward where the left's faced back, its elbow motor inboard (the owner, Dec 11). Returns the bodies' names"""
+    s = scraft.Session(design=Path(path))
+    try:
+        cl = s.execute("component.list")
+        names = [b for c in (cl.get("components", cl) if isinstance(cl, dict) else cl) for b in (c.get("bodies") or [])]
+        if not names:
+            names = list((s.execute("body.list") or {}).get("bodies") or [])
+        names = [n["name"] if isinstance(n, dict) else n for n in names]
+        for n in names:                                # (the originals renamed first: a removed body keeps its name
+            s.execute("body.rename", body=n, name=n + "__l")   # reserved, so the mirror could not take it)
+        r = s.execute("solid.mirror", bodies=[n + "__l" for n in names], plane=plane)
+        made = (r or {}).get("created_bodies") or []
+        s.execute("solid.remove", bodies=[n + "__l" for n in names])
+        for old, new in zip(names, made):
+            s.execute("body.rename", body=new, name=old)
+        s.save(Path(path))
+    finally:
+        s.close()
+    return names
+
+
+def mirrored_placement(M):
+    """the placement of a mirrored part (mirror_file) that mirrors the left one placed by ``M`` across the world's XZ
+    plane: Mw . M . Md - a proper rotation (both mirrors cancel), so SolidCraft can place it; a part symmetric about its
+    own XZ plane (a motor about its axis) needs no mirrored file"""
+    import numpy as _np
+    Mw = _np.diag([1.0, -1.0, 1.0, 1.0])
+    return Mw @ _np.asarray(M, float) @ Mw
+
+
+def assembly(out_path, build_part, names: Sequence[str], params: Optional[dict] = None, connect: bool = False,
+             log: bool = False, instances: Optional[dict] = None, colors: Optional[dict] = None,
+             joints: Optional[list] = None, ground: Optional[str] = None) -> list:
+    """The default shape of a SolidCraft build (the fast one): the design as linked parts. ``build_part((name, target,
+    log))``, a top-level function of the build script, draws the part ``name`` into ``Design(target=target)`` and
+    saves it there; every part is built in a process of its own at once (all the cores), each with its own warm
+    server and journal, so an edit rebuilds only the parts it touches. The parts are then placed, as drawn, into the
+    design at ``out_path`` (grounded, their bodies keeping their names) with ``params`` declared on it. Returns the
+    notes. The Microduck as one 730-feature design took 216 s cold and replayed most of it on an early edit (Dec 8).
+
+        def build(out_path, connect=False, log=False):
+            return scdesign.assembly(out_path, build_part, ["body", "leg_left", "leg_right", "head"], STAND_PARAMS)"""
+    out_path = Path(out_path).resolve()
+    side = scraft.sidecar(out_path) / "linked"
+    side.mkdir(parents=True, exist_ok=True)
+    notes = []
+    jobs = [(nm, str(side / f"{nm}.sc"), log) for nm in names]
+    t_asm = time.time()
+    warm = str(out_path) in _ASSEMBLED                 # (no switch back to the slow path: the owner, Dec 10)
+    if warm:
+        got_all = []
+        for j in jobs:
+            t_j = time.time()
+            got_all.append(build_part(j))           # (a process that built it before - the warm worker, --watch, the
+            if os.environ.get("SCDESIGN_DEBUG"):
+                print(f"[assembly] {j[0]}: {time.time() - t_j:.2f} s", file=sys.stderr)
+    else:                                            #  viewer - keeps each part's server connected: an unchanged part
+        got_all = in_processes(build_part, jobs)     #  0.04 s here against ~1.2 s in a fresh process; Dec 9)
+    _ASSEMBLED.add(str(out_path))
+    if os.environ.get("SCDESIGN_DEBUG"):
+        print(f"[assembly] parts {'in this process' if warm else 'in processes'}: {time.time() - t_asm:.2f} s",
+              file=sys.stderr)
+    for got in got_all:
+        notes += [n for n in (got or []) if n not in notes]
+    t_parts = time.time() - t_asm
+    _ROUND_PARTS.clear()
+    for nm, tgt, _l in jobs:
+        f_ = scraft.sidecar(Path(tgt)) / "build_time.txt"
+        try:
+            _ROUND_PARTS[nm] = float(f_.read_text()) if f_.exists() and f_.stat().st_mtime >= t_asm - 1 else 0.0
+        except ValueError:
+            pass
+    # the assembly itself (placements, joints, parameters) is made again only when what defines it changed: unchanged,
+    # the saved design refreshes its links to the rebuilt parts and is saved - seconds, where making ~50 placements and
+    # ~50 joints again took ~60 s every round however small the edit (Dec 10, the owner: "what would even be the
+    # motivation for a non fast path ... remove any non fast path")
+    key = hashlib.sha1(json.dumps([list(names), params, instances, joints, ground], sort_keys=True,
+                                  default=str).encode()).hexdigest()   # (colours not in it: a colour change is
+    #   re-painted on the fast path in seconds - in the key it made the whole assembly again, ~100 s, Dec 11)
+    kf = scraft.sidecar(out_path) / "assembly_key.txt"
+    src = {inst[0]: side / f"{nm}.sc" for nm in (instances or {}) for inst in instances[nm]}   # (occurrence -> its file)
+    src.update({nm: side / f"{nm}.sc" for nm in names if nm not in (instances or {})})
+
+    def _relink_empty(s):
+        """a linked part SolidCraft left without bodies (update_links called it 'unchanged'; the bimanual's shoulders
+        and v2's wrist bracket came in empty and every check passed without them) relinked from its file -> the names
+        still empty after that"""
+        cl = s.execute("component.list")
+        cl = cl.get("components", cl) if isinstance(cl, dict) else cl
+        empty = [c.get("name") for c in cl or [] if isinstance(c, dict) and c.get("occurrences") and
+                 c.get("features") and not c.get("bodies") and not c.get("children")]
+        still = []
+        for nm in empty:
+            if nm in src:
+                s.execute("component.relink", component=nm, path=str(src[nm]))
+                if not s.execute("component.properties", component=nm).get("body_count"):
+                    still.append(nm)
+            else:
+                still.append(nm)
+        return still
+    if not connect and Path(out_path).exists() and kf.exists() and kf.read_text() == key:
+        t0 = time.time()
+        s = scraft.Session(design=Path(out_path))
+        try:                                           # (a refresh that left a part empty or failed is no fast path:
+            r = s.execute("component.update_links")    #  the shoulder's link came back empty and every check passed
+            empty = _relink_empty(s)                   #  without it - relinked, else the assembly made again)
+            ok = not (r or {}).get("failed") and not empty
+            if ok and colors:                          # (the palette re-applied to the occurrences' bodies there)
+                have = set()
+                for c_ in (s.execute("component.list") or {}).get("components", []):
+                    have.update(c_.get("bodies") or [])
+                by = {}
+                for b_, c_ in colors.items():
+                    if b_ in have:
+                        by.setdefault(c_, []).append(b_)
+                for c_, bs in by.items():
+                    s.execute("appearance.assign", bodies=bs, color=c_)
+            if ok:
+                s.save(out_path)
+        finally:
+            s.close()
+        if ok:
+            _round_time(t_parts, time.time() - t0, reused=True)
+            return notes
+        print(f"[assembly] link refresh left {empty or (r or {}).get('failed')}: made again", file=sys.stderr)
+    t0 = time.time()
+    d = Design(target=out_path, connect=connect, log=log)
+    if colors:                                         # (the parts' palette on the assembly's occurrences too: one
+        d.colors = dict(colors)                        #  palette, the file opening as the parts are painted)
+    for k, v in (params or {}).items():             # (a value, or (value, unit): NOTCH 0 unitless is (0, ""))
+        d.param(k, *v) if isinstance(v, tuple) else d.param(k, v)
+    links = {}
+    instances = instances or {}                     # {group: [(name, translate, axis, angle)]}: a group built once
+    for nm in [n for n in names if n in instances]:  #  and placed as each name (a bought motor at every joint: one
+        for inst, tr, axis, ang in instances[nm]:    #  import in SolidCraft however many joints use it); first, so
+            d.place(side / f"{nm}.sc", inst, translate=tr, axis=axis, angle=ang, origin=tr)   # a group's stale
+            d.run("occurrence.ground", occurrence=f"{inst}:1", grounded=not joints)          # bodies never clash
+    inst_meta = {i[0]: dict(d.meta.get(i[0]) or {}) for nm in instances for i in instances[nm]}
+    for nm in [n for n in names if n not in instances]:
+        d.adopt(side / f"{nm}.sc")
+        d.place(side / f"{nm}.sc", nm, keep_names=True)
+        d.run("occurrence.ground", occurrence=f"{nm}:1", grounded=not joints or nm == ground)
+        pf = scraft.sidecar(side / f"{nm}.sc") / "params.json"
+        own = set(json.loads(pf.read_text())) if pf.exists() else set()
+        if own & set(params or {}):
+            links[nm] = sorted(own & set(params or {}))
+    gears = [j for j in (joints or []) if j.get("type") == "gear"]   # (couplings: made after the joints they tie)
+    js_ = [j for j in (joints or []) if j.get("type") != "gear"]   # (rigid first, then the revolutes from the tip back to the base:
+    depth = {ground: 0} if ground else {}             # (each part's depth from the ground, by the joints' tree: the
+    for _ in range(len(js_) + 1):                      #  moving joints made deepest first - the order the list gave was
+        for j in js_:                                  #  trusted before, and a lift's sliders appended last were made
+            if j["parent"] in depth and j["child"] not in depth:   # first, carrying the torso up before the arms'
+                depth[j["child"]] = depth[j["parent"]] + 1         # joints were made, Dec 11)
+    moving = [j for j in js_ if j.get("type") != "rigid"]
+    moving = sorted(moving[::-1], key=lambda j: -depth.get(j["child"], 0))   # (stable: ties keep tip -> base)
+    js_ = ([j for j in js_ if j.get("type") == "rigid"] +   # each made while its two parts are still where they were
+           moving)                                     # drawn - a frame is given in world, and a joint made
+    #   base-first swung the next part away from it before its own joint was made; joints list base -> tip)
+    for j in js_:                                    # the parts joined as a CAD engineer joins them (Fusion-style):
+        zz = [float(c) for c in j["axis"]]           # each part drawn once
+        xx = [1.0, 0.0, 0.0] if abs(zz[0]) < 0.9 * (sum(c * c for c in zz) ** 0.5) else [0.0, 1.0, 0.0]
+        fr = {"origin": [float(c) for c in j["origin"]], "z": zz, "x": [float(c) for c in j.get("x", xx)]}
+        #   (the frame's x given, the same both sides: left out, SolidCraft picked each side's own and a rigid joint
+        #    turned a motor 90 deg off its link - Dec 10)
+        kw = {}                                      #  at the zero pose; a revolute joint at each axis, its angle the
+        if j.get("type", "revolute") == "revolute" and j.get("value", "0 deg") is not None:  #  parameter's expression -
+            kw["value"] = j.get("value", "0 deg")    #  a pose is the parameters, SolidCraft places the parts (parts posing themselves by
+            if j.get("limits"):                      #  parameters came apart in a new pose; the owner: "use proper
+                kw["limits"] = [[f"{j['limits'][0]} deg", f"{j['limits'][1]} deg"]]   # joints like Fusion 360")
+        if j.get("type") == "slider" and j.get("value") is not None:   # (a slider: its distance the parameter's
+            kw["value"] = j["value"]                 #  expression - a lift's stages, mm; limits in mm)
+            if j.get("limits"):
+                kw["limits"] = [[f"{j['limits'][0]} mm", f"{j['limits'][1]} mm"]]
+        if j.get("type", "revolute") == "revolute":
+            kw["angle"] = 0                          # (SolidCraft's default is "a half turn where that turns b less": the
+            #   bimanual's elbow came out 180 deg off its drawn pose, every pose bending the forearm into the upper arm -
+            #   the owner caught it, Dec 10. At 0 the child is where it was drawn.)
+        kw["flip"] = bool(j.get("flip", True))     # (one frame given both sides, where the parts are: flip keeps the
+        #   child in place - unflipped, SolidCraft mates the frames face to face and turns the child over the joint)
+        d.run("joint.create", type=j.get("type", "revolute"), name=j.get("name"),
+              a={"occurrence": f"{j['parent']}:1", "frame": fr}, b={"occurrence": f"{j['child']}:1", "frame": fr}, **kw)
+    for g_ in gears:                                 # a gear pair: joint b driven by joint a (opposite turn unless
+        d.run("joint.gear", a=g_["a"], b=g_["b"], ra=g_.get("ra", 1.0), rb=g_.get("rb", 1.0),   # internal) - meshed
+              internal=bool(g_.get("internal", False)))   # fingers, a gear train: one parameter drives both
+    for k, v in inst_meta.items():                   # (after the groups' meta: a group's stale entry for a part it
+        d.meta[k] = v                                #  no longer holds hid an instance's record; Dec 9)
+    d.save(out_path)
+    # each assembly parameter a part also declares is pushed into it when it changes (scraft: SolidCraft's link
+    # overrides take values, not the assembly's expressions: component.set_link_parameters, 0.02 s a part)
+    (scraft.sidecar(out_path) / "links.json").write_text(json.dumps(links, indent=1, sort_keys=True))
+    notes += [n for n in d.notes if n not in notes]
+    d.close()
+    s = scraft.Session(design=Path(out_path))          # (made, then the same check: an empty part relinked and saved)
+    try:
+        still = _relink_empty(s)
+        s.save(out_path)
+    finally:
+        s.close()
+    if still:
+        raise RuntimeError(f"assembly: these parts came in empty and would not relink: {still}")
+    kf.write_text(key)
+    _round_time(t_parts, time.time() - t0, reused=False)
+    return notes
+
+
+_CMD_T: dict = {}
+
+
+def _print_cmd_times():
+    if _CMD_T:
+        top = sorted(_CMD_T.items(), key=lambda kv: -kv[1][1])[:10]
+        print("SC_TIMES by command: " + ", ".join(f"{k} {n}x {t:.1f} s" for k, (n, t) in top), file=sys.stderr)
+
+
+import atexit as _atexit                              # noqa: E402
+_atexit.register(_print_cmd_times)
+
+ROUND_LIMIT_S = 30.0                                   # (the owner's round: ~30 s, a requirement, not a target)
+
+
+_ROUND_PARTS = {}                                      # this round's part build times (their build_time.txt)
+
+
+def _round_time(t_parts: float, t_asm: float, reused: bool) -> None:
+    """every assembly build says where its time went, and says so loudly past the owner's 30 s round - a slow path
+    nobody notices is how rounds drifted to 95 s"""
+    tot = t_parts + t_asm
+    msg = (f"[assembly] parts {t_parts:.1f} s, assembly {'links refreshed' if reused else 'made'} {t_asm:.1f} s, "
+           f"total {tot:.1f} s")
+    if tot > ROUND_LIMIT_S:
+        slow = "parts" if t_parts >= t_asm else ("assembly (placements / joints changed)" if not reused else "links")
+        msg += f"  OVER THE {ROUND_LIMIT_S:.0f} s ROUND - slowest: {slow}"
+        if _ROUND_PARTS:                               # (named, with times: the fix is the next task, before any design
+            top = sorted(_ROUND_PARTS.items(), key=lambda kv: -kv[1])[:5]   # work - the owner, Dec 11: rounds drifted
+            msg += ("\n[assembly] SPEED IS THE NEXT TASK" if tot > 5 * ROUND_LIMIT_S else   # to 440 s while the line
+                    "\n[assembly] a little over - when convenient") + " - slowest parts: " + ", ".join(   # (~30 s
+                f"{k} {v:.0f} s" for k, v in top) + (   # is the aim, not a hard line: past 60 it is the next task)
+                "; assembly remade: placements / joints changed (every occurrence and joint made again)"
+                if not reused and t_asm > ROUND_LIMIT_S / 2 else "")
+    print(msg, file=sys.stderr)
+
+
+def in_processes(fn, jobs, workers: int | None = None) -> list:
+    """``[fn(j) for j in jobs]``, each in a process of its own (all the cores: the edge search is Python geometry
+    work, which threads run one at a time). ``fn`` is a top-level function of a build script (from_script loads
+    the script under no importable name, so each process loads it again by its path); every job and result is
+    pickled. A build script builds each leg's linked designs this way:
+
+        done = scdesign.in_processes(build_leg, legs)"""
+    jobs = list(jobs)
+    import multiprocessing as mp
+    from concurrent.futures import ProcessPoolExecutor
+    n = workers or int(os.environ.get("SC_JOBS", "0")) or min(len(jobs), os.cpu_count() or 1)
+    with ProcessPoolExecutor(max_workers=n, mp_context=mp.get_context("spawn"), initializer=_worker_init,
+                             initargs=(os.getpid(),)) as ex:
+        return list(ex.map(_call_in_script, [(fn.__globals__["__file__"], fn.__name__, j) for j in jobs]))
+
+
+def _worker_init(parent: int) -> None:
+    """a build's worker exits with its build: a killed build's orphaned workers kept their parts' server locks and
+    every later build waited on them forever at 0 % CPU (Dec 10: 16 orphans, a bimanual build hung)"""
+    import threading
+
+    def watch():
+        while True:
+            if os.getppid() != parent:
+                os._exit(1)
+            time.sleep(0.5)
+    threading.Thread(target=watch, daemon=True).start()
+
+
+def _call_in_script(job):
+    path, name, arg = job
+    import types
+    mod = types.ModuleType(f"_scjob_{Path(path).stem}")
+    mod.__file__ = path
+    sys.path.insert(0, str(Path(path).parent))
+    exec(compile(Path(path).read_text(), path, "exec"), mod.__dict__)
+    return getattr(mod, name)(arg)
 
 
 BUILD_SECONDS: dict = {}                             # from_script: how long each design's last build took

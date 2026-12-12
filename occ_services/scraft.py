@@ -268,10 +268,10 @@ def _check_body(design, params, d: Path, name: str, shape, want):
     if not sound:                                  # a posed body's STEP (its coordinates moved, B-splines and all)
         try:                                       # can read back a hair out of tolerance: OCCT's ShapeFix mends it
             from OCP.ShapeFix import ShapeFix_Shape     # (the desk arm's posed forearm, Dec 5: "B-Rep invalid" while
-            from build123d import Solid                 #  the same body at the zero pose read clean); kept only when
-            sf = ShapeFix_Shape(shape.wrapped)          #  sound and the same volume
-            sf.Perform()
-            fixed = Solid(sf.Shape())
+            from build123d import Shape                 #  the same body at the zero pose read clean); kept only when
+            sf = ShapeFix_Shape(shape.wrapped)          #  sound and the same volume (cast: it may hand back a
+            sf.Perform()                                #  compound, which Solid() wrapped into an invalid shape - the
+            fixed = Shape.cast(sf.Shape())              #  Microduck's head, Dec 8)
             if fixed.is_valid and abs(fixed.volume - shape.volume) <= 1e-6 * max(1.0, abs(shape.volume)):
                 shape, sound = fixed, True
         except Exception:
@@ -528,9 +528,15 @@ def _load_body(design: Path, params: dict, d: Path, name: str, f: str, want):
     STATS["loaded"] += 1
     try:                                               # for the next process (atomic: MOTION's workers race)
         import numpy as np
-        from build123d import export_brep
+        from build123d import export_brep, import_brep
         tmp = brep.with_name(f".{brep.name}.{os.getpid()}")
         export_brep(shape, str(tmp))
+        if not import_brep(str(tmp)).is_valid:       # a sound body can read back from BREP a hair out of tolerance
+            from OCP.ShapeFix import ShapeFix_Shape   # (the Microduck's head, Dec 8: valid here, "invalid" in every
+            from build123d import Shape               #  later round): the copy kept is the mended one
+            sf = ShapeFix_Shape(import_brep(str(tmp)).wrapped)
+            sf.Perform()
+            export_brep(Shape.cast(sf.Shape()), str(tmp))
         np.save(str(tmp) + ".npy", V)
         os.replace(str(tmp) + ".npy", vfile)
         os.replace(tmp, brep)
@@ -551,8 +557,8 @@ BODIES = CACHE / "bodies"                          # the same across processes a
 def _body_files(h: str):
     """where a body of this content is kept once merged and checked: <cache>/bodies/<hash>.brep (+ .pts.npy), one
     copy for every version of every design it appears in"""
-    d = _mk(BODIES)
-    return d / f"{h}.brep", d / f"{h}.pts.npy"
+    d = _mk(BODIES)                                   # ("v3": bodies whose kept copy reads back sound, Dec 8)
+    return d / f"{h}.v3.brep", d / f"{h}.v3.pts.npy"
 
 
 STATS = {"rigid": 0, "loaded": 0, "same": 0, "brep": 0, "warmed": 0, "hash": 0}
@@ -581,6 +587,11 @@ def parts(design, prefix: str = "", only: Optional[list] = None, rename: Optiona
     key = _key(design, params)
     d = CACHE / key
     with _LOCK:
+        try:                                       # an export of no bodies is a server that held another document
+            if (d / "bodies.json").exists() and not json.loads((d / "bodies.json").read_text()):   # (Dec 8): again
+                shutil.rmtree(d, ignore_errors=True)
+        except (OSError, ValueError):
+            shutil.rmtree(d, ignore_errors=True)
         if not (d / "bodies.json").exists():
             tmp = Path(tempfile.mkdtemp(prefix=key + "_", dir=str(_mk(CACHE))))
             done = False
@@ -590,6 +601,11 @@ def parts(design, prefix: str = "", only: Optional[list] = None, rename: Optiona
                 except SolidCraftError as e:
                     if "no parameter" in str(e):
                         raise
+                    done = False
+                try:                               # (nothing from it: the file itself, in a fresh session)
+                    if done and not json.loads((tmp / "bodies.json").read_text()):
+                        done = False
+                except (OSError, ValueError):
                     done = False
             if not done and SESSION:
                 try:
@@ -627,9 +643,11 @@ def parts(design, prefix: str = "", only: Optional[list] = None, rename: Optiona
             # SolidCraft exports it, checked against SolidCraft's own volume and its tessellation when need be
             # (_check_body), as every other body is (Dec 5: an invalid bearing stopped a pan-tilt head's checks)
             want = sum(v for n, v in vols.items() if (n == base or n.startswith(base + "#")) and v)
-            try:
-                sound = src.is_valid and (not want or abs(src.volume - want) <= 1e-4 * max(1.0, want))
-            except Exception:
+            inst = bool((part_meta(design).get(base) or {}).get("instance_of"))
+            try:                                       # (a placed maker's model: SolidCraft read it, the volumes agree
+                sound = (src.is_valid or inst) and (not want or abs(src.volume - want) <= (1e-3 if inst else 1e-4)
+                                                    * max(1.0, want))   # - Damiao's J4310 has two solids OCCT
+            except Exception:                          #  calls invalid, and its re-export was 291 MB; Dec 9)
                 sound = False
             if not sound:
                 WARNINGS.append({"body": base, "design": str(design), "probe": "its STEP reads back unsound: "
@@ -637,6 +655,10 @@ def parts(design, prefix: str = "", only: Optional[list] = None, rename: Optiona
                 src = None
         if src is not None:
             L0 = (part_meta(design).get(base) or {}).get("location")
+            inst = (part_meta(design).get(base) or {}).get("instance_of")
+            if not L0 and inst:                        # (a placed copy: its own-frame record is its part file's -
+                srcf = Path(design).resolve().parent / inst[0]   # without it the maker's motors sat 10-20 mm off)
+                L0 = (part_meta(srcf).get(inst[1]) or {}).get("location") if srcf.exists() else None
             if not L0:
                 exact[base] = _place(src, M)
             else:                                      # its own-frame shape: the stored (exact) shape taken back
@@ -731,7 +753,7 @@ def parts(design, prefix: str = "", only: Optional[list] = None, rename: Optiona
     return out
 
 
-def paint(design, colors: Optional[dict] = None, bought=(), session=None) -> int:
+def paint(design, colors: Optional[dict] = None, bought=(), session=None, extra=None) -> int:
     """Give every body of a design the colour the harness's viewer shows it in, saved into the design (so it opens
     coloured in SolidCraft): the program's COLORS ({part: (r, g, b)}), a bought part's own colour (scdesign.shape's
     meta), bought parts dark, the rest the renderer's palette in turn. Bodies "name#k" take name's colour; probes are
@@ -741,6 +763,20 @@ def paint(design, colors: Optional[dict] = None, bought=(), session=None) -> int
     colors, meta, bought = dict(colors or {}), part_meta(design), set(bought)
     hexc = lambda c: "#%02x%02x%02x" % tuple(int(round(float(v) * (255 if max(c) <= 1 else 1))) for v in tuple(c)[:3])
     with (contextlib.nullcontext(session) if session is not None else Session(design=str(design))) as s:
+        if extra:                                     # the program's own parts (cables, plugs): into the copy too, so
+            have = {b["name"].split("#")[0] for b in s.call("inspect_design")["bodies"]}   # it opens as the build
+            for name, path in extra:                  # the checks saw (Dec 8: the wiring was only in model.step)
+                if name not in have and os.path.exists(path):
+                    try:
+                        got = s.batch([{"command": "file.insert_step", "params": {
+                            "path": str(Path(path).resolve()), "flatten": True, "name": name, "link": False}}],
+                                    verbose=True)                  # (embedded: no "Linked files" prompt)
+                    except SolidCraftError as e:          # (its STEP reader refuses some swept cables: the rest
+                        print(f"{name}: not imported: {str(e)[:300]}", file=sys.stderr)   #  still go in)
+                        continue
+                    new = (got.get("results") or [{}])[0].get("created_bodies") or []
+                    s.batch([{"command": "body.rename", "params": {"body": b, "name": name if len(new) == 1
+                                                                    else f"{name}#{k}"}} for k, b in enumerate(new)])
         by_colour: dict = {}
         k = 0
         for b in s.call("inspect_design")["bodies"]:
@@ -842,6 +878,13 @@ def off_library(design) -> dict:
         if not isinstance(f, dict):
             continue
         src = str(f.get("file") or "")
+        if src.endswith(".sc"):                                  # a linked design: its own bodies, checked in it
+            sub = next((p for p in (Path(src), Path(design).parent / src, sidecar(design) / "linked" / src)
+                        if p.is_file()), None)
+            if sub is not None and Path(sub).resolve() != Path(design).resolve():
+                out.update(off_library(sub))
+                ok.update(n.split("#")[0] for n in f.get("body_names") or [])
+                continue
         mine = f.get("type") == "import" and src.startswith(("prometheus-", "scd"))
         if f.get("type") == "move" and f.get("copy"):           # a copy of a library body is a library body
             mine = all(str(b).split("#")[0] in ok for b in (f.get("bodies") or []))   # (scdesign.shape's twins)
@@ -1060,11 +1103,28 @@ def stored_shape(design: Path, name: str):
             f = next((f for f in doc.get("features") or [] if f.get("type") == "import" and f.get("name") == name
                       and f.get("step_blob")), None)
             if f is not None:
-                shape = _blob_shape(z.read(f["step_blob"]))
+                blob = z.read(f["step_blob"])
+                shape = _blob_shape(blob) if blob.strip() else None   # (an assembly keeps its placed parts'
+                #   imports as empty blobs: their shapes are in the part files; Dec 9)
+                try:
+                    if shape is not None and not shape.solids():
+                        shape = None
+                except Exception:                      # noqa: BLE001
+                    shape = None
     if shape is None:                                  # a copy of another inserted part (scdesign.shape's twins: a
         src = (part_meta(design).get(name) or {}).get("copy_of")   # SolidCraft copy, no Import feature of its own)
         if src and src != name:
             shape = stored_shape(design, src)
+    if shape is None:                                  # a placed copy of a linked part (scdesign.place): that part's
+        inst = (part_meta(design).get(name) or {}).get("instance_of")   # own stored shape, in its own frame
+        src = Path(design).resolve().parent / inst[0] if inst else None
+        if src is not None and src.exists():
+            shape = stored_shape(src, inst[1])
+    if shape is None:                                  # inserted in one of its linked designs (scdesign.place)
+        for sub in sorted((sidecar(design) / "linked").glob("*.sc")):
+            shape = stored_shape(sub, name)
+            if shape is not None:
+                break
     _BLOBS[key] = shape
     return shape
 
@@ -1213,12 +1273,16 @@ def _session_set(e: dict, design: Path, params: dict) -> None:
     if unknown:
         raise SolidCraftError(f"{design.name}: no parameter {unknown} in the design")
     want.update({k: _expr(v) for k, v in params.items()})
+    changed = {}
     for k, v in want.items():
         if e["current"].get(k) != v:
             got = e["s"].call("set_parameter", name=k, value=v)
             if isinstance(got, dict) and got.get("errors"):
                 raise SolidCraftError(f"{design.name}: {k} = {v}: {got['errors']}")
             e["current"][k] = v
+            changed[k] = v
+    for c in _link_sets(design, changed):
+        e["s"].execute(c["command"], **c["params"])
 
 
 def _session_export(design: Path, out_dir: Path, params: dict) -> None:
@@ -1230,7 +1294,7 @@ def _session_export(design: Path, out_dir: Path, params: dict) -> None:
     _session_set(e, design, params)
     sess = e["s"]
     info = sess.call("inspect_design", measure=False, sketches=False)
-    names = [b["name"] for b in (info.get("bodies") or []) if b.get("visible", True)]
+    names = [b["name"] for b in (info.get("bodies") or []) if b.get("visible", True) or str(b["name"]).endswith("#probe")]   # (probes are hidden in the design, read here)
     files, cmds = {}, []
     for i, n in enumerate(names):
         f = out_dir / f"{i:03d}.step"
@@ -1259,7 +1323,15 @@ def _daemon_batch(design, params: dict, cmds: list) -> Optional[list]:
             mt = design.stat().st_mtime_ns
         except OSError:
             mt = None
-        if st.get("design") != str(design) or st.get("mtime_ns") != mt:
+        same = st.get("design") == str(design) and st.get("mtime_ns") == mt
+        if same:                                     # (the state says it holds this file: a build that saved it there
+            try:                                     #  may have moved its document on after the save - undone to a
+                cur = s.call("inspect_design", measure=False, sketches=False)   # checkpoint: then the file again)
+                same = Path(str(cur.get("path") or "")).resolve() == Path(design).resolve()   # (not "dirty": a
+                #   pose's parameters, set here, make it so)
+            except SolidCraftError:
+                same = False
+        if not same:
             s.call("open", path=str(design))
             st = _daemon_state(key, design=str(design), mtime_ns=mt, params={})
         defaults = st.get("defaults")
@@ -1268,6 +1340,12 @@ def _daemon_batch(design, params: dict, cmds: list) -> Optional[list]:
             defaults = {r["name"]: r.get("expression") for r in rows if r.get("name")}   # program passes its
             st = _daemon_state(key, defaults=defaults, defaults_mtime=mt)               # features' dimensions too)
         unknown = [k for k in params if k not in defaults]
+        if unknown:                                  # the state may say this server holds the file when its document
+            s.call("open", path=str(design))         # is another (a build's, after its save): open it and read again
+            rows = s.execute("parameters.list").get("parameters") or []   # before calling the parameter missing
+            defaults = {r["name"]: r.get("expression") for r in rows if r.get("name")}
+            st = _daemon_state(key, design=str(design), mtime_ns=mt, params={}, defaults=defaults, defaults_mtime=mt)
+            unknown = [k for k in params if k not in defaults]
         if unknown:
             raise SolidCraftError(f"{design.name}: no parameter {unknown} in the design")
         want = dict(defaults)
@@ -1275,13 +1353,42 @@ def _daemon_batch(design, params: dict, cmds: list) -> Optional[list]:
         have = dict(defaults)
         have.update(st.get("params") or {})
         sets = [{"command": "parameters.change", "params": {"name": k, "expression": v}}
-                for k, v in want.items() if have.get(k) != v]
+                for k, v in want.items() if not _same_expr(have.get(k), v)]
+        sets += _link_sets(design, {c["params"]["name"]: c["params"]["expression"] for c in sets})
         got = s.batch(sets + cmds, verbose=True, coalesce_parameters=True) if sets else s.batch(cmds, verbose=True)
         if sets:
             _daemon_state(key, params={k: v for k, v in want.items() if v != defaults.get(k)})
         res = got.get("results") if isinstance(got, dict) else got
         res = list(res or [])
         return res[len(sets):]
+
+
+def _link_sets(design, values: dict) -> list:
+    """the commands that push assembly parameters into the linked parts that declare them (scdesign.assembly's
+    links.json: SolidCraft's link overrides take values, not the assembly's expressions), one per part"""
+    f = sidecar(Path(design)) / "links.json"
+    try:
+        links = json.loads(f.read_text()) if f.exists() else {}
+    except (OSError, ValueError):
+        links = {}
+    out = []
+    for comp, names in links.items():
+        mine = {k: values[k] for k in names if k in values}
+        if mine:
+            out.append({"command": "component.set_link_parameters",
+                        "params": {"component": comp, "parameters": mine, "merge": True}})
+    return out
+
+
+def _same_expr(a, b) -> bool:
+    """two parameter expressions with the same value: "0.0 deg" is "0 deg" (set again, the design's revision moved and
+    the next build went back to a checkpoint and recomputed: ~4 s of a 5.5 s phone stand edit, Dec 9)"""
+    if a == b:
+        return True
+    import re
+    m = [re.fullmatch(r"\s*(-?\d+(?:\.\d*)?(?:[eE]-?\d+)?)\s*([A-Za-z]*)\s*", str(x)) if x is not None else None
+         for x in (a, b)]
+    return bool(m[0] and m[1]) and float(m[0].group(1)) == float(m[1].group(1)) and m[0].group(2) == m[1].group(2)
 
 
 def _daemon_export(design: Path, out_dir: Path, params: dict) -> bool:
@@ -1298,7 +1405,7 @@ def _daemon_export(design: Path, out_dir: Path, params: dict) -> bool:
         if got is None:
             return False
         info = got[-1] if isinstance(got[-1], dict) else {}
-        names = [b["name"] for b in (info.get("bodies") or []) if b.get("visible", True)]
+        names = [b["name"] for b in (info.get("bodies") or []) if b.get("visible", True) or str(b["name"]).endswith("#probe")]   # (probes are hidden in the design, read here)
         _NAMES[(str(design), mt)] = names
     files, cmds = {}, []
     for i, n in enumerate(names):
@@ -1360,6 +1467,8 @@ def values(design, user_only: bool = True, **params) -> dict:
             with Session(design=design) as s:
                 for k, v in params.items():
                     s.call("set_parameter", name=k, value=_expr(v))
+                for c in _link_sets(design, {k: _expr(v) for k, v in params.items()}):
+                    s.execute(c["command"], **c["params"])
                 got = s.execute("parameters.list")
         rows = [{k: r.get(k) for k in ("name", "value", "unit", "source", "expression", "error")}
                 for r in (got.get("parameters") or [])]
@@ -1502,6 +1611,20 @@ class Session:
             self._send(msg)
 
     # -- Streamable HTTP (a daemon: ``solidcraft-cli mcp --http``) --
+    @contextlib.contextmanager
+    def time_limit(self, seconds: float):
+        """calls within it wait at most ``seconds`` for the server (then: "not answering")"""
+        old = self.timeout
+        self.timeout = seconds
+        if getattr(self, "_conn", None) is not None and self._conn.sock is not None:
+            self._conn.sock.settimeout(seconds)
+        try:
+            yield
+        finally:
+            self.timeout = old
+            if getattr(self, "_conn", None) is not None and self._conn.sock is not None:
+                self._conn.sock.settimeout(old)
+
     def _post(self, msg):
         """one JSON-RPC message to the server; the reply's JSON (None for a notification)"""
         import http.client
@@ -1607,7 +1730,9 @@ class Session:
     def export(self, path, **kw):
         return self.call("export", path=str(path), **kw)
 
-    def save(self, path, overwrite: bool = True):
+    def save(self, path, overwrite: bool = True, **kw):
+        if kw:                                      # (file.save's other options: the save tool takes path, format,
+            return self.execute("file.save", path=str(path), overwrite=overwrite, **kw)   # overwrite only)
         return self.call("save", path=str(path), overwrite=overwrite)
 
     def close(self):
@@ -1643,10 +1768,11 @@ class Session:
 # own "many local clients share one warm session"), so a build script's next run, a MOTION pose's export in a
 # forked worker and the viewer's next round all find the design computed, instead of each starting a CLI and
 # recomputing it (6-30 s on the gallery's designs). Started on demand under a small Python keeper that stops it after
-# SCRAFT_DAEMON_IDLE_S without a request; SCRAFT_DAEMON=0 keeps every session a process of its own, as before.
+# SCRAFT_DAEMON_IDLE_S without a request (always: the switch to a process per session is gone - Dec 10).
 
-DAEMON = os.environ.get("SCRAFT_DAEMON", "1") != "0"
-DAEMON_IDLE_S = float(os.environ.get("SCRAFT_DAEMON_IDLE_S", "1800"))
+DAEMON = True                                      # (the warm server always: no switch back to a CLI per session)
+DAEMON_IDLE_S = float(os.environ.get("SCRAFT_DAEMON_IDLE_S", "600"))   # (~80 MB a server, one per part: an
+#   assembly keeps 15; 10 min covers an edit loop (rounds ~30 s apart) and frees them 3x sooner than 30, Dec 10)
 _DAEMONS: dict = {}                                # key -> Session of this process (one HTTP client per server)
 
 
@@ -1752,6 +1878,15 @@ def _start_daemon(d: Path, design, key: str) -> Optional[dict]:
     return None
 
 
+def stop_session(sess) -> None:
+    """stop the server behind a session (one stuck on a call: its next caller starts a fresh one)"""
+    for key, v in list(_DAEMONS.items()):
+        if v.get("s") is sess:
+            _stop_daemon(v["dir"])
+            _DAEMONS.pop(key, None)
+            return
+
+
 def _stop_daemon(d: Path) -> None:
     info = _info(d)
     if info is not None and _alive(info.get("pid")):
@@ -1854,8 +1989,10 @@ def _daemon_main(d: str, design: str) -> None:
         args += ["--in", design]
     log = open(d_ / "server.log", "ab")
     p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
-    _daemon_state(d_.name, design=design or None, started=time.time(), cli=version(),
+    _daemon_state(d_.name, design=design or None, started=time.time(), cli=version(), params={},
                   mtime_ns=(Path(design).stat().st_mtime_ns if design and Path(design).exists() else None))
+    #   (params={}: a server starting holds the file at its own values; the last server's pose left in the state made
+    #   a later pose at those values export at the file's - the glass bottle's cap 3 mm off, Dec 8)
 
     def stop(*_):
         try:

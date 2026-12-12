@@ -137,7 +137,9 @@ def _step(name_a, a, name_b, b) -> Dict:
 
 
 # a declared join that passes torque by its fasteners (a servo horn screwed to a link: the screws are rarely modelled)
-SCREWED = re.compile(r"\b(screw|screwed|bolt|bolted|rivet|riveted)", re.I)
+SCREWED = re.compile(r"\b(screw|screwed|bolt|bolted|rivet|riveted|key|keyed|spline|splined|cross[- ]pin|pinned|"
+                     r"planet carrier)", re.I)   # (a positive torque joint: a planet carrier's pins drive it as the
+#   planets orbit - a planetary's output was read as "round on round", Dec 9)
 
 
 def drive_report(parts, drives, gear_pairs=None, joins=None) -> List[Dict]:

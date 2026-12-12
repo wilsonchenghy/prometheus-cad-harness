@@ -191,7 +191,161 @@ def _manifold_uncached(shape, tol: float = 0.05):
             # (Oct 15: the face-by-face remesh of a leg liner was not manifold, and the part was dropped from every
             #  mesh check - its exact fallback then took hours. The first mesh, watertight but 2.5 % short, is kept)
         mf = mk(m)
-        return mf if ok(mf) else None
+        if ok(mf):
+            return mf
+        return _per_solid(shape, tol, mk, ok)
+    except Exception:                                 # (the whole shape would not mesh: solid by solid)
+        try:
+            import manifold3d
+            mk = lambda mm: manifold3d.Manifold(manifold3d.Mesh(
+                vert_properties=np.asarray(mm.vertices, dtype=np.float32), tri_verts=np.asarray(mm.faces, dtype=np.uint32)))
+            ok = lambda mf_: mf_.status() == manifold3d.Error.NoError and not mf_.is_empty()
+            return _per_solid(shape, tol, mk, ok)
+        except Exception:
+            return None
+
+
+ENVELOPES: set = set()        # shapes whose collision mesh is only an envelope (a hull of a solid OCCT cannot mesh)
+
+
+def _envelope_file():
+    import os
+    from pathlib import Path
+    d = Path(os.environ.get("PROMETHEUS_CACHE", str(Path.home() / ".cache" / "prometheus")))
+    d.mkdir(parents=True, exist_ok=True)
+    return d / "mesh_envelopes.txt"                 # (beside the mesh cache: a cached hull is still a hull)
+
+
+def _load_envelopes():
+    if not ENVELOPES:
+        try:
+            ENVELOPES.update(x for x in _envelope_file().read_text().split() if x)
+        except OSError:
+            pass
+
+
+def _mark_envelope(shape):
+    try:
+        from OCP.TopLoc import TopLoc_Location
+        import build123d as bd
+        from pcad import geom_key
+        w = shape.wrapped if hasattr(shape, "wrapped") else shape
+        k = str(geom_key(bd.Shape.cast(w.Located(TopLoc_Location()))))
+        _load_envelopes()
+        if k not in ENVELOPES:
+            ENVELOPES.add(k)
+            with open(_envelope_file(), "a") as f:
+                f.write(k + "\n")
+    except Exception:
+        pass
+
+
+def is_envelope(shape) -> bool:
+    """is this part's collision mesh only an envelope (its overlaps want the exact B-rep)?"""
+    _load_envelopes()
+    if not ENVELOPES or shape is None:
+        return False
+    try:
+        from OCP.TopLoc import TopLoc_Location
+        import build123d as bd
+        from pcad import geom_key
+        w = shape.wrapped if hasattr(shape, "wrapped") else shape
+        return str(geom_key(bd.Shape.cast(w.Located(TopLoc_Location())))) in ENVELOPES
+    except Exception:
+        return False
+
+
+def _flat_face(f, step: float = 0.5):
+    """a planar face's triangles from its outline (its wires sampled, triangulated in its plane): for the faces OCCT
+    refuses to mesh (two on Damiao's J4340). None if it is not flat or the outline will not make a polygon."""
+    try:
+        import trimesh
+        from shapely.geometry import Polygon
+        if f.geom_type.name != "PLANE":
+            return None
+        o = f.center()
+        n = f.normal_at(o)
+        u = (n.cross((1, 0, 0)) if abs(n.X) < 0.9 else n.cross((0, 1, 0))).normalized()
+        w = n.cross(u)
+
+        def ring(wire):
+            pts = []
+            for e in wire.order_edges():
+                k = max(2, int(e.length / step))
+                pts += [e.position_at(i / k) for i in range(k)]
+            return [((p - o).dot(u), (p - o).dot(w)) for p in pts]
+        poly = Polygon(ring(f.outer_wire()), [ring(h) for h in f.inner_wires()]).buffer(0)
+        if poly.is_empty or poly.geom_type != "Polygon":
+            return None
+        v2, tri = trimesh.creation.triangulate_polygon(poly)
+        v3 = [(o.X + a * u.X + b * w.X, o.Y + a * u.Y + b * w.Y, o.Z + a * u.Z + b * w.Z) for a, b in v2]
+        return v3, [tuple(int(i) for i in t_) for t_ in tri]
+    except Exception:
+        return None
+
+
+def _per_solid(shape, tol, mk, ok):
+    """the last resort before exact geometry (hours a sweep): each solid meshed alone, a closed one kept as it is,
+    one that will not close replaced by its convex hull, the lot joined. A maker's model is a compound of many
+    solids and one bad one (Damiao's J4310: two rings OCCT calls invalid) sent all seven motors of an arm to exact
+    geometry - its motion check 383 s (Dec 9). A hull is a little proud of the bad solid: safe for clearances."""
+    try:
+        import manifold3d
+        import trimesh
+        try:
+            from fastmesh import tessellate as _tess
+        except ImportError:
+            from .fastmesh import tessellate as _tess
+        solids = shape.solids()
+        if len(solids) < 1:
+            return None
+        parts = []
+        for so in solids:
+            mf = None
+            try:
+                v, t = _tess(so, tol, 0.3)
+            except Exception:                         # (faces fastmesh cannot read: each face on its own)
+                vs, ts, n0 = [], [], 0
+                for f in so.faces():
+                    try:
+                        vv, tt = f.tessellate(tol, 0.3)
+                    except Exception:
+                        got = _flat_face(f)           # (a flat face OCCT will not mesh: from its outline)
+                        if got is None:
+                            continue
+                        vs += got[0]
+                        ts += [(a_ + n0, b_ + n0, c_ + n0) for a_, b_, c_ in got[1]]
+                        n0 += len(got[0])
+                        continue
+                    vs += [(p_.X, p_.Y, p_.Z) for p_ in vv]
+                    ts += [(a_ + n0, b_ + n0, c_ + n0) for a_, b_, c_ in tt]
+                    n0 += len(vv)
+                v, t = vs, ts
+            if len(t):                                # (manifold3d's own merge closes the seams OCCT leaves between
+                try:                                  #  faces - a vendor model's solids stay themselves, bores and
+                    mesh = manifold3d.Mesh(vert_properties=np.asarray(v, dtype=np.float32),   # tapped holes kept)
+                                           tri_verts=np.asarray(t, dtype=np.uint32))
+                    mesh.merge()
+                    mf = manifold3d.Manifold(mesh)
+                    if not ok(mf):                    # (faces OCCT could not triangulate leave holes: filled)
+                        tm = trimesh.Trimesh(v, t, process=True)
+                        tm.merge_vertices(digits_vertex=4)
+                        trimesh.repair.fill_holes(tm)
+                        mesh = manifold3d.Mesh(vert_properties=np.asarray(tm.vertices, dtype=np.float32),
+                                               tri_verts=np.asarray(tm.faces, dtype=np.uint32))
+                        mesh.merge()
+                        mf = manifold3d.Manifold(mesh)
+                except Exception:
+                    mf = None
+            if (mf is None or not ok(mf)) and len(v) >= 4:   # (the last resort: its convex hull - proud, but safe
+                mf = mk(trimesh.PointCloud(v).convex_hull)   #  for clearances; its overlaps rechecked exactly)
+                _mark_envelope(shape)
+            if mf is not None and ok(mf):
+                parts.append(mf)
+        if not parts:
+            return None
+        out = manifold3d.Manifold.batch_boolean(parts, manifold3d.OpType.Add) if len(parts) > 1 else parts[0]
+        return out if ok(out) else None
     except Exception:
         return None
 
@@ -439,7 +593,7 @@ def soldered_leads_ok(found, shapes, joins):
 
 
 def confirm_exact(found: List[Dict], shapes: Dict[str, object], below: float = 25.0, frac: float = 0.02,
-                  budget_s: float = 15.0, joined=None, clock=None) -> List[Dict]:
+                  budget_s: float = 15.0, joined=None, clock=None, exact_for=None) -> List[Dict]:
     """Mesh overlaps that are small (under ``below`` mm3, or under ``frac`` of the smaller part) can be tessellation:
     a disc in a pocket with a 0.2 mm gap, a spigot 0.2 mm inside a spline-surfaced shell (chords of a curved surface
     cut the gap). Recheck those pairs with the exact B-rep intersection; drop the ones it finds empty, give the rest
@@ -453,9 +607,22 @@ def confirm_exact(found: List[Dict], shapes: Dict[str, object], below: float = 2
     joined = joined or set()
     is_j = lambda r: frozenset((r["a"], r["b"])) in joined
     out = []
-    for r in sorted(found, key=lambda r: not is_j(r)):
+    def threaded(r):                                   # (a screw in the part it threads into: threads are not
+        a, b = r["a"], r["b"]                          #  modelled, so its engagement overlaps; up to half the
+        sc = a if _is_fastener(a) else (b if _is_fastener(b) else None)   # screw's volume is that, not a clash -
+        if sc is None or (_is_fastener(a) and _is_fastener(b)):           # one through a part with no clearance
+            return False                                                   # hole overlaps far more; Dec 9: 110 of
+        try:                                                               # the YAM arm's 115 were threads)
+            return r["volume"] <= 0.5 * float(shapes[sc].volume)
+        except Exception:
+            return False
+    found = [r for r in found if not threaded(r)]
+    exact_for = exact_for or set()                     # (bought parts: a maker's file may only mesh as an envelope -
+    env = lambda r: (r["a"] in exact_for or r["b"] in exact_for or is_envelope(shapes.get(r["a"]))   # its
+                     or is_envelope(shapes.get(r["b"])))                                             #  overlaps rechecked exactly)
+    for r in sorted(found, key=lambda r: not (is_j(r) or env(r))):
         thin = r.get("thickness", 1e9) < THIN_LAYER_MM
-        j = is_j(r)
+        j = is_j(r) or env(r)                          # (an envelope's overlap is rechecked exactly, as a joined pair)
         want = r["volume"] < below or r.get("fraction", 1.0) < frac or thin or j
         if want and clock() - t0 >= budget_s * (3 if (thin or j) else 1):
             # (out of time: say so; a mesh estimate of flush or close parts is often a false overlap)
@@ -666,10 +833,13 @@ def sweep_joints(parts: List[Tuple[str, object]], joints, budget_s: float = 40.0
         per_joint = budget_s / max(1, len(joints))
         fine_partial = False
         n_coarse = len(amounts)
-        for i_u, u in enumerate(amounts + fine_s):
+        sides = {}                                     # (both directions swept: a hit on one no longer hid the other's,
+        for i_u, u in enumerate(amounts + fine_s):     #  a round each to find, Dec 8)
             if i_u >= n_coarse and time.process_time() - t_joint > per_joint:
                 fine_partial = True                    # the coarse pass is complete; the fine samples ran out of time
                 break
+            if (u > 0) in sides:
+                continue
             hit = collide(u)
             if hit:
                 # bisect back toward the rest pose for the largest clear value on this side
@@ -685,12 +855,17 @@ def sweep_joints(parts: List[Tuple[str, object]], joints, budget_s: float = 40.0
                         else:
                             good = mid
                     hit["clear_to"] = round(good, 1)
-                break
+                sides[u > 0] = hit
+                continue
             clear.append(u)
             if time.process_time() - t0 > budget_s:
                 break
+        found = list(sides.values())
+        hit = found[0] if found else None
         entry = {"joint": names[0], "type": kind, "range": [a0, a1], "ok": hit is None, "moving": sorted(set(groups[0][0])),
-                 "samples": len(clear) + (1 if hit else 0)}
+                 "samples": len(clear) + len(found)}
+        if len(found) > 1:
+            entry["also"] = found[1]                   # (the other direction's first hit)
         if hit is None and use_mesh and focus is None and time.process_time() - t0 < budget_s:
             mc = _min_clearance(groups, static, mf, amounts, deadline=min(t0 + budget_s, time.process_time() + CLEARANCE_BUDGET_S))
             if mc:
@@ -819,6 +994,110 @@ _THIN_OK = ("wire", "cable", "lead", "label", "sticker", "film", "tape", "silk",
             "decal", "membrane", "gasket", "mesh", "fabric", "strap", "tie", "lens", "window", "glass")
 
 
+def _screw_seat(sol, others) -> str:
+    """what is wrong with how one screw sits, or "": its head half-buried in a part's edge (the rim round the head part
+    solid, part air: a counterbore broken out through the side - the Microduck's yaw link, Dec 9), its head bearing
+    on nothing, or bearing on the very part its thread is in (it clamps nothing to it). The head: the screw's widest
+    cylindrical face; its axis points from the head to the tip."""
+    import math as _m
+    from build123d import Vector
+    cyl = [f for f in sol.faces() if f.geom_type.name == "CYLINDER"]
+    if len(cyl) < 2:
+        return ""
+    rad = lambda f: f.radius if hasattr(f, "radius") else 0.0
+    try:
+        head = max(cyl, key=rad)
+        shank = min(cyl, key=rad)
+        rh, rs = rad(head), rad(shank)
+        ax = Vector(*head.axis_of_rotation.direction) if hasattr(head, "axis_of_rotation") else None
+    except Exception:
+        return ""
+    if ax is None or rh <= rs + 0.2:
+        return ""
+    hc, sc = head.center(), shank.center()
+    if (sc - hc).dot(ax) < 0:
+        ax = -ax
+    pos = Vector(*head.axis_of_rotation.position)    # (the head's centre on its axis: a cylindrical face's own
+    o = pos + ax * (hc - pos).dot(ax)                #  centre() lies on its surface)
+    hb = head.bounding_box()
+    hl = max(abs((Vector(hb.max.X, hb.max.Y, hb.max.Z) - Vector(hb.min.X, hb.min.Y, hb.min.Z)).dot(ax)), 0.5)
+    hl = min(hl, 2 * rh)
+    u = ax.cross(Vector(1, 0, 0) if abs(ax.X) < 0.9 else Vector(0, 1, 0)).normalized()
+    v = ax.cross(u)
+    ring = lambda r, t: [o + ax * t + (u * _m.cos(k * _m.pi / 4) + v * _m.sin(k * _m.pi / 4)) * r for k in range(8)]
+    inside = lambda pt: next((m for m, ob in others if _inside(ob, pt)), None)
+    rim = [inside(p) for p in ring(rh + 0.6, 0.0)]
+    n_in = sum(1 for m in rim if m)
+    if 2 <= n_in <= 6:
+        return "its head is half-buried in the edge of '" + next(m for m in rim if m) + "' (its seat breaks out " \
+               "through the side): move the screw or the edge so the head sits on a face or fully in a counterbore"
+    under = [inside(p) for p in ring((rh + rs) / 2, hl / 2 + 0.3)]
+    clamped = max(set(m for m in under if m), key=lambda m: under.count(m), default=None)
+    tip = max((f for f in cyl if rad(f) <= rs + 1e-6), key=lambda f: (f.center() - hc).dot(ax))
+    tb = tip.bounding_box()
+    far = max(((Vector(x, y, z) - hc).dot(ax) for x in (tb.min.X, tb.max.X) for y in (tb.min.Y, tb.max.Y)
+               for z in (tb.min.Z, tb.max.Z)))
+    held = inside(o + ax * (far - 0.8) + u * (rs * 0.98))
+    if clamped is None:
+        return "its head bears on nothing (no part under it)"
+    if held is not None and clamped == held:
+        return f"its head bears on '{clamped}', the part its thread is in: it clamps nothing to it"
+    return ""
+
+
+def join_claims(parts, joins, touch: float = 0.5) -> List[Dict]:
+    """JOINS that name a fastener the model does not have: "screws" / "bolts" / "M3 x 8" with no screw part touching
+    both parts, or a snap / clip / tab / latch with no part so named touching both (a claim is only true when it is
+    modelled; Dec 9: the Microduck's bill claimed snap tabs that were never drawn, and touched the lid held by
+    nothing)."""
+    import re
+    shapes = dict(parts)
+    boxes = {}
+
+    def box(n):
+        if n not in boxes:
+            b = shapes[n].bounding_box(optimal=False)
+            boxes[n] = (np.array([b.min.X, b.min.Y, b.min.Z]), np.array([b.max.X, b.max.Y, b.max.Z]))
+        return boxes[n]
+
+    def touches(f, n):
+        if not _box_overlap(box(f), box(n), pad=touch):
+            return False
+        try:
+            mf, mn = _manifold(shapes[f]), _manifold(shapes[n])
+            return mf is None or mn is None or mf.min_gap(mn, touch + 0.2) <= touch + 0.05
+        except Exception:
+            return True
+    out = []
+    for j in joins or []:
+        if not isinstance(j, (list, tuple)) or len(j) < 3:
+            continue
+        a, b, how = str(j[0]), str(j[1]), str(j[2]).lower()
+        if a not in shapes or b not in shapes:
+            continue
+        stated = bool(re.search(r"not model+ed|not drawn|not shown", how))   # ("M3 screws (not modelled)": a gap
+        how = re.sub(r"\([^)]*\)", " ", how)         #  said is still a gap - Dec 9, the owner: "the screw point is
+        #   ignored"; every YAM and OpenArm join said so and passed. Asides in brackets are not the claim otherwise)
+        if re.search(r"tape|glue|bond|\bca\b|adhesive|epoxy|weld|solder|press[- ]fit|friction", how):
+            continue                                  # (held by the material itself: nothing more to model)
+        if re.search(r"\b(screw|bolt)|\bm\d(\.\d)?\b|\bm\d+\s*x", how):
+            kind, words = "screws", _SCREW_WORDS
+        elif re.search(r"snap|clip|\btab|latch|detent", how):
+            kind, words = "a snap fit", ("tab", "clip", "latch", "snap", "detent")
+        else:
+            continue
+        if not any(any(w in n.lower() for w in words) and touches(n, a) and touches(n, b) for n in shapes):
+            out.append({"a": a, "b": b, "how": str(j[2]), "kind": kind, "stated": stated})
+    return out
+
+
+def _inside(shape, pt) -> bool:
+    try:
+        return bool(shape.is_inside(pt, 0.05))
+    except Exception:
+        return False
+
+
 def loose_and_thin(parts: List[Tuple[str, object]], skip: Sequence[str] = (), touch: float = 0.5, min_t: float = 0.6,
                    budget_s: float = 15.0) -> Tuple[List[Dict], List[Dict]]:
     """(screws that clamp nothing, paper-thin parts). A screw clamps when it touches two things: the part under its
@@ -864,6 +1143,13 @@ def loose_and_thin(parts: List[Tuple[str, object]], skip: Sequence[str] = (), to
                 c = sol.center()
                 loose.append({"part": n, "solid": i, "at": [round(c.X, 1), round(c.Y, 1), round(c.Z, 1)],
                               "touches": hits})
+                continue
+            why = _screw_seat(sol, [(m, o) for m, o in others if m != n and not any(w in m.lower()
+                                                                                    for w in _SCREW_WORDS)])
+            if why:
+                c = sol.center()
+                loose.append({"part": n, "solid": i, "at": [round(c.X, 1), round(c.Y, 1), round(c.Z, 1)],
+                              "touches": hits, "why": why})
     for n, s in parts:
         low = n.lower()
         if n in skip or any(w in low for w in _THIN_OK) or time.process_time() - t0 > budget_s:
@@ -2401,3 +2687,40 @@ def screw_access(parts: List[Tuple[str, object]], skip: Sequence[str] = (), reac
                 blocked.append({"part": name, "at": [round(float(x), 1) for x in mid], "d": round(float(dia), 2),
                                 "axis": [round(float(x), 3) for x in d], "by": by})
     return blocked
+
+
+def one_sided_joints(meshes: dict, joints, near: float = 45.0, span: float = 90.0) -> list:
+    """Joints whose moving link holds the axis from one side only: around each joint's axis (within ``near`` of it,
+    ``span`` along it), the parts that do not turn with it occupy an axial stretch; the moving link and what it carries
+    should have material beyond both ends of that stretch (a clevis: a motor's flange one side, a bearing the other).
+    ``meshes``: {part: trimesh}; ``joints``: the program's JOINTS. Returns [{"joint", "side"}]. Dec 9: the YAM copy's
+    J2 had a yoke and its J3 hung off a flange - the owner caught it."""
+    out = []
+    for j in joints or []:
+        try:
+            (o, a), moving = j["axis"], {j["part"], *j.get("carry", [])}
+            o, a = np.asarray(o, float), np.asarray(a, float) / np.linalg.norm(a)
+        except Exception:
+            continue
+        mv, st = [], []
+        for n, m in meshes.items():
+            if m is None or not len(getattr(m, "vertices", [])):
+                continue
+            v = np.asarray(m.vertices)
+            t = (v - o) @ a
+            r = np.linalg.norm((v - o) - np.outer(t, a), axis=1)
+            k = (r < near) & (np.abs(t) < span)
+            if not k.any():
+                continue
+            (mv if n in moving else st).append(t[k])
+        if not mv or not st:
+            continue
+        tm, ts = np.concatenate(mv), np.concatenate(st)
+        mlo, mhi = tm.min(), tm.max()                            # (extremes: a far plate is few vertices
+        slo, shi = ts.min(), ts.max()                            #  beside a motor's many)
+        moving_clevis = mlo < slo - 0.3 and mhi > shi + 0.3     # (the turning link straddles what it turns about)
+        fixed_clevis = slo < mlo - 0.3 and shi > mhi + 0.3      # (or a yoke on the fixed side straddles it: J2;
+        #   a stub shaft ends 0.5 inside its bearing plate)
+        if not (moving_clevis or fixed_clevis):
+            out.append({"joint": j.get("name", j["part"]), "side": "only beyond one end of what it turns about"})
+    return out

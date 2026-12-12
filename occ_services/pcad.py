@@ -41,7 +41,7 @@ __all__ = [
     "gear_center_distance", "planet_angle", "gear_bending_stress", "cantilever_snap",
     # fasteners / standard parts
     "METRIC", "clearance_hole_d", "tap_drill_d", "hex_nut", "hex_bolt",
-    "socket_head_screw", "button_head_screw", "heat_set_insert", "BUTTON_HEAD", "washer", "ball_bearing", "BEARINGS", "threaded_rod", "cable", "ribbon", "cable_length",
+    "socket_head_screw", "button_head_screw", "heat_set_insert", "BUTTON_HEAD", "washer", "ball_bearing", "BEARINGS", "threaded_rod", "cable", "auto_route", "ribbon", "cable_length",
     "offset_route", "bundle_routes",
     "counterbore_cut", "countersink_cut", "hole_cut",
     # misc
@@ -53,7 +53,7 @@ __all__ = [
     "ROD_END", "extrusion_2020", "print_fit",
     # orientation + mechanisms
     "along", "timing_pulley", "hinge_knuckles", "curved_blades",
-    "sts3215", "STS3215", "sg90", "sg90_horn", "SG90", "sg90_holder", "sg90_u_bracket", "SG90_ARM_T", "SG90_HOLDER_WALL", "SG90_HOLDER_FACE", "SG90_HOLDER_Z0", "SG90_IDLER_Z1", "SG90_HORN_Z", "SG90_MID_Z", "microswitch", "MICROSWITCH", "header_socket", "IMPERIAL_D", "std_servo", "STD_SERVO", "spline_cut", "joint_frame", "nema17", "nema17_shaft", "fin_ray_finger", "cycloid_disc", "cycloid_outline", "tapered_link", "sts3215_fork", "sts3215_holder", "sts3215_seat", "sts3215_holder_cap", "holder_cap_pilots", "AK60_6", "ak60_6", "ak60_holes", "GL30", "gl30", "gl30_holes",
+    "sts3215", "STS3215", "xl330", "xl330_horn", "XL330", "sg90", "sg90_horn", "SG90", "sg90_holder", "sg90_u_bracket", "SG90_ARM_T", "SG90_HOLDER_WALL", "SG90_HOLDER_FACE", "SG90_HOLDER_Z0", "SG90_IDLER_Z1", "SG90_HORN_Z", "SG90_MID_Z", "microswitch", "MICROSWITCH", "header_socket", "IMPERIAL_D", "std_servo", "STD_SERVO", "spline_cut", "joint_frame", "nema17", "nema17_shaft", "fin_ray_finger", "cycloid_disc", "cycloid_outline", "tapered_link", "sts3215_fork", "sts3215_holder", "sts3215_seat", "sts3215_holder_cap", "holder_cap_pilots", "AK60_6", "ak60_6", "ak60_holes", "GL30", "gl30", "gl30_holes",
     "QDD", "QDD_LOOK", "solid_colors", "C_STEEL", "C_ALU", "C_BLACK", "C_BRASS", "C_COPPER", "C_XT30", "C_JST", "C_LABEL", "C_TERMINAL",
     "qdd_actuator", "qdd_holes", "qdd_mount_face", "AK70_10", "ak70_10", "AK80_9", "ak80_9", "AK10_9", "ak10_9",
     "GO_M8010_6", "go_m8010_6", "RMD_X8", "rmd_x8", "RMD_X6", "rmd_x6", "GIM8108_8", "gim8108_8", "zip_tie", "strap", "MGN", "mgn_rail", "mgn_carriage",
@@ -2307,6 +2307,11 @@ def cable(route: Sequence[Tuple[float, float, float]], od: float = 3.0, bend_r: 
     the first and last legs. Real leads are never rectangular: use it for loose wires, and give the route only the
     few points the wire must pass (out of a pad, through a slot, into a cup). Through a hole or grommet, give a point
     just before and just after it on the hole's axis: the curve cuts corners, and with one point it clips the rim."""
+    if getattr(route, "deferred", False):             # a route a draft round deferred (DeferredRoute): a bead at its
+        from build123d import Pos, Sphere            # first end, the cable's name kept in every declaration; nothing
+        out = Pos(*route[0]) * Sphere(od / 2)         # of a straight stand-in reaches the checks
+        out.deferred = True
+        return out
     pts = [tuple(map(float, p)) for p in route]
     merged = [pts[0]]                                     # near-coincident points (a few microns apart from a
     for i, p in enumerate(pts[1:], 1):                    # posed route) leave a leg no fillet fits: merge them
@@ -2317,6 +2322,19 @@ def cable(route: Sequence[Tuple[float, float, float]], od: float = 3.0, bend_r: 
     pts = merged
     if len(pts) < 2:
         raise ValueError("cable(): a route needs at least two distinct points")
+    for a, b, c in zip(pts, pts[1:], pts[2:]):            # a route that turns straight back on itself: OCCT's sweep
+        u, v = [b[k] - a[k] for k in range(3)], [c[k] - b[k] for k in range(3)]   # through it segfaults and takes
+        cos_ = sum(x * y for x, y in zip(u, v)) / (math.hypot(*u) * math.hypot(*v))   # the whole check run down
+        if cos_ < -0.94:                                  # (> ~160 deg; a servo bus between two sockets that face
+            raise ValueError(                             #  apart, Dec 7): an error to fix instead
+                f"cable(): the route turns back on itself at {tuple(round(x, 1) for x in b)} "
+                f"({math.degrees(math.acos(max(-1.0, cos_))):.0f} deg); route it around (a point to one side)")
+    def _tight(a, b, c):                                  # a sharp turn (> ~115 deg) next to a leg shorter than
+        u, v = [b[k] - a[k] for k in range(3)], [c[k] - b[k] for k in range(3)]   # two diameters: the spline loops
+        lu, lv = math.hypot(*u), math.hypot(*v)               # there and OCCT's sweep of it segfaults (Dec 8, a lead
+        return sum(x * y for x, y in zip(u, v)) / (lu * lv) < -0.42 and min(lu, lv) < 2.0 * od   # into pins)
+    if smooth and len(pts) > 2 and any(_tight(*t) for t in zip(pts, pts[1:], pts[2:])):
+        smooth = False                                    # (the filleted polyline below builds it)
     if smooth and len(pts) > 2:                           # corner cutting (Chaikin): stays inside the route's corners
         q = pts
         for _ in range(4):
@@ -2399,6 +2417,304 @@ def ribbon(route: Sequence[Tuple[float, float, float]], width: float = 11.0, thi
         w0 = d0.cross(Vector(1, 0, 0)) if abs(d0.X) < 0.9 else d0.cross(Vector(0, 1, 0))
     prof = Plane(origin=pts[0], z_dir=d0, x_dir=w0.normalized()) * Rectangle(width, thickness)
     return sweep(prof, path=wire, transition=Transition.ROUND)
+
+
+_ROUTE_VOX: dict = {}
+_DEFER_ROUTES = False                                 # set by the runner on a draft (quick) round: see auto_route
+
+
+def _os_env(k):
+    import os as _os
+    return _os.environ.get(k, "")
+
+
+class DeferredRoute(list):
+    """a route not computed yet (a draft round): the ends and their leads only; the cable built on it is a stand-in
+    the checks leave out (occ_runner), routed for real on the next full round"""
+    deferred = True
+
+
+def auto_route(start, end, obstacles, od: float = 3.0, start_dir=None, end_dir=None, pitch: float = 2.0,
+               margin: float = 25.0, clearance: float = 0.6, lead: float = 6.0, slack: float = 0.0) -> list:
+    """A route for a cable from ``start`` to ``end`` (points in mm) that keeps ``od / 2 + clearance`` from every shape
+    in ``obstacles`` (shapes, or a {name: shape} dict): the shortest path on a ``pitch`` grid round them (A*), cut to
+    its few corners (each kept corner sees the next with the clearance to spare). ``start_dir`` / ``end_dir``: the
+    directions the cable leaves the start and enters the end (a plug's axis, pointing out of the socket): it runs
+    ``lead`` mm straight there first. Give the result to cable(route, od, smooth=True) and to the wire's "route".
+    Searches a box round the ends grown by ``margin``; ValueError when no way exists in it (open a channel, or grow the
+    margin). The parts the cable plugs into belong in ``obstacles`` too: the leads take it clear of them.
+    ``slack`` > 0: a cable across a joint - the route made that many mm longer than the shortest one, through a point
+    pushed out to one side of its middle (a service loop, as a builder leaves one): the shortest route is taut when the
+    joint turns (electrical.flex_slack checks it over every JOINT's range). The shortest route where no side is free."""
+    import heapq
+    import numpy as np
+    from scipy import ndimage
+    shapes = list(obstacles.values()) if isinstance(obstacles, dict) else list(obstacles)
+    a, b = np.asarray(start, float), np.asarray(end, float)
+    pa = a + lead * np.asarray(start_dir, float) / np.linalg.norm(start_dir) if start_dir is not None else a
+    pb = b + lead * np.asarray(end_dir, float) / np.linalg.norm(end_dir) if end_dir is not None else b
+    lo = np.minimum(pa, pb) - margin
+    hi = np.maximum(pa, pb) + margin
+    near_ = []                                       # (the shapes in the search box: with the ends and settings,
+    for sh in shapes:                                #  the route's key in the disk memory - an unchanged route
+        try:                                         #  costs nothing on the next run, or the next MOTION pose)
+            bb = cached_bbox(sh)
+        except Exception:
+            continue
+        if not (bb.max.X < lo[0] or bb.min.X > hi[0] or bb.max.Y < lo[1] or bb.min.Y > hi[1]
+                or bb.max.Z < lo[2] or bb.min.Z > hi[2]):
+            near_.append(sh)
+    try:
+        import hashlib
+        import json as _json
+        rkey = hashlib.sha1(_json.dumps([[round(float(v), 3) for v in x] for x in (a, b, pa, pb)]
+                                       + [od, pitch, margin, clearance, lead, float(slack), "v8"]
+                                       + sorted(repr(geom_key(sh)) for sh in near_)).encode()).hexdigest()
+    except Exception:
+        rkey = None
+    hit = _route_memo_get(rkey) if rkey else None
+    if hit is not None:
+        return [tuple(p_) for p_ in hit]
+    if _DEFER_ROUTES or _os_env("PROMETHEUS_DEFER_ROUTES") == "1":   # a draft round (the quick tier): the parts round it still move,
+        return DeferredRoute(p_ for i_, p_ in enumerate(  # so its routing waits for a full round; a straight stand-in
+            map(tuple, (a, pa, pb, b))) if i_ in (0, 3) or (start_dir, end_dir)[i_ - 1] is not None)
+    if slack > 0:
+        import numpy as np
+        kw = dict(od=od, pitch=pitch, margin=margin, clearance=clearance, lead=lead)
+        base = auto_route(start, end, obstacles, start_dir=start_dir, end_dir=end_dir, **kw)
+        P = np.asarray(base, float)
+        seg = np.linalg.norm(np.diff(P, axis=0), axis=1)
+        L0, cum = float(seg.sum()), np.concatenate([[0.0], np.cumsum(seg)])
+        i = int(np.searchsorted(cum, L0 / 2)) - 1
+        i = min(max(i, 0), len(seg) - 1)
+        mid = P[i] + (P[i + 1] - P[i]) * ((L0 / 2 - cum[i]) / max(seg[i], 1e-9))
+        t = (P[-1] - P[0]) / max(np.linalg.norm(P[-1] - P[0]), 1e-9)
+        n0 = np.cross(t, (0.0, 0.0, 1.0) if abs(t[2]) < 0.9 else (1.0, 0.0, 0.0))
+        n0 /= np.linalg.norm(n0)
+        n1 = np.cross(t, n0)
+        h = float(np.sqrt((L0 / 2 + slack / 2) ** 2 - (L0 / 2) ** 2))
+        shapes_ = list(obstacles.values()) if isinstance(obstacles, dict) else list(obstacles)
+        cs = []
+        for sh in shapes_:                            # the loop toward the parts round it, not out into the open (a
+            try:                                      # loop thrown sideways off a leg read as a loose wire, Dec 8)
+                bb = cached_bbox(sh)
+                if bb.size.X * bb.size.Y * bb.size.Z > 0:
+                    cs.append(((bb.min.X + bb.max.X) / 2, (bb.min.Y + bb.max.Y) / 2, (bb.min.Z + bb.max.Z) / 2))
+            except Exception:
+                pass
+        hub = np.mean(np.asarray(cs, float), axis=0) if cs else mid
+        dirs = sorted((n0, -n0, n1, -n1, (n0 + n1) / 2 ** 0.5, -(n0 + n1) / 2 ** 0.5),
+                      key=lambda n: float(np.linalg.norm(mid + n * h - hub)))
+        for f in (1.0, 1.5):
+            for n in dirs:
+                via = tuple(mid + n * h * f)
+                try:
+                    r1 = auto_route(start, via, obstacles, start_dir=start_dir, **kw)
+                    r2 = auto_route(via, end, obstacles, end_dir=end_dir, **kw)
+                except ValueError:
+                    continue
+                u, v = np.subtract(r1[-1], r1[-2]), np.subtract(r2[1], r2[0])
+                if float(u @ v) / (np.linalg.norm(u) * np.linalg.norm(v) + 1e-12) < -0.5:
+                    continue                          # (a turn back at the loop's point: the sweep refuses it)
+                route = list(r1) + list(r2[1:])
+                if float(np.linalg.norm(np.diff(np.asarray(route, float), axis=0), axis=1).sum()) >= L0 + 0.7 * slack:
+                    if rkey:
+                        _route_memo_put(rkey, route)
+                    return route
+        return base
+    shapes = near_
+    n = np.maximum(np.ceil((hi - lo) / pitch).astype(int) + 1, 2)
+    occ = np.zeros(n, bool)
+    try:
+        import trimesh
+    except ImportError as e:
+        raise ValueError(f"auto_route(): needs trimesh: {e}")
+    for sh in shapes:
+        try:
+            bb = cached_bbox(sh)
+        except Exception:
+            continue
+        if (bb.max.X < lo[0] or bb.min.X > hi[0] or bb.max.Y < lo[1] or bb.min.Y > hi[1]
+                or bb.max.Z < lo[2] or bb.min.Z > hi[2]):
+            continue
+        key = (id(sh.wrapped) if hasattr(sh, "wrapped") else id(sh), pitch)
+        hit = _ROUTE_VOX.get(key)
+        if hit is not None and hit[0] is sh:
+            pts = hit[1]
+        else:
+            pts = _route_vox_disk(sh, pitch)         # (a part unchanged since an earlier round: its cells from disk)
+            if pts is None:
+                try:                                 # (each part's cells once a run: a robot's 16 routes share them)
+                    v, f = sh.tessellate(0.3, 0.5)
+                    pts = _surface_cells(np.array([(p.X, p.Y, p.Z) for p in v]), np.array(f), pitch)   # (its
+                    #   skin: a cable reaches no inside without crossing it,
+                    #                                   and fill() flooded a hollow part's open side - a slot closed)
+                except Exception:
+                    continue
+                _route_vox_disk(sh, pitch, pts)
+            _ROUTE_VOX[key] = (sh, pts)
+        idx = np.round((pts - lo) / pitch).astype(int)
+        ok = np.all((idx >= 0) & (idx < n), axis=1)
+        occ[tuple(idx[ok].T)] = True
+    r = int(math.ceil((od / 2 + clearance) / pitch))
+    if r > 0:
+        # (every cell within r cells of a part's: the same ball as a binary dilation, in one linear pass - the
+        #   dilation took 9 s of a 0.5 mm grid round the Microduck's head, Dec 8)
+        occ = ndimage.distance_transform_edt(~occ) <= r if occ.any() else occ
+    cell = lambda p: tuple(np.clip(np.round((np.asarray(p) - lo) / pitch).astype(int), 0, n - 1))
+    s0, s1 = cell(pa), cell(pb)
+    for e, pe in ((a, pa), (b, pb)):                 # the ends sit at the parts they plug into: the plug's own way
+        d_ = pe - e                                   # (socket to lead point, and two cells on) kept open
+        L = float(np.linalg.norm(d_))
+        u = d_ / L if L > 1e-9 else np.zeros(3)
+        for t in np.arange(0.0, L + (r + 2.0) * pitch + 1e-9, pitch / 2.0):   # (past the clearance's reach)
+            occ[cell(e + u * t)] = False
+    from skimage.graph import MCP_Geometric           # (the shortest way on the grid in compiled code: the Python
+    mcp = MCP_Geometric(np.where(occ, np.inf, 1.0), fully_connected=True)   # A* it replaces took most of a 127 s
+    cum, _tb = mcp.find_costs([s0], [s1])              # full round's routing, Dec 8)
+    if not np.isfinite(cum[s1]):
+        seen = np.argwhere(np.isfinite(cum))
+        k_ = int(np.argmin(np.linalg.norm(seen - np.asarray(s1), axis=1))) if len(seen) else 0
+        near = (float(np.linalg.norm(seen[k_] - np.asarray(s1))) if len(seen) else 0.0,
+                tuple(seen[k_]) if len(seen) else s0)
+        raise ValueError(f"auto_route(): no way from {tuple(round(float(x), 1) for x in a)} to "
+                         f"{tuple(round(float(x), 1) for x in b)} keeping "
+                         f"{od / 2 + clearance:g} mm from the parts: it gets to "
+                         f"{tuple(round(float(v), 1) for v in lo + np.asarray(near[1]) * pitch)}, "
+                         f"{near[0] * pitch:.0f} mm short, {len(seen)} cells reached (open a channel there, or a "
+                         f"larger margin)")
+    path = [tuple(int(v) for v in c_) for c_ in mcp.traceback(s1)]
+
+    def free(c0, c1):                                # the straight leg between two cells stays in free space
+        k = max(abs(c1[i] - c0[i]) for i in range(3)) * 2 + 1
+        for t in np.linspace(0.0, 1.0, k):
+            c = tuple(int(round(c0[i] + (c1[i] - c0[i]) * t)) for i in range(3))
+            if occ[c]:
+                return False
+        return True
+    keep, i = [path[0]], 0
+    while i < len(path) - 1:
+        j = len(path) - 1
+        while j > i + 1 and not free(path[i], path[j]):
+            j -= 1
+        keep.append(path[j])
+        i = j
+    mid = [tuple(float(v) for v in lo + np.asarray(c) * pitch) for c in keep[1:-1]]
+    route = [tuple(map(float, a))] + ([tuple(map(float, pa))] if start_dir is not None else []) + mid \
+        + ([tuple(map(float, pb))] if end_dir is not None else []) + [tuple(map(float, b))]
+    out = [route[0]]
+    for p_ in route[1:]:
+        if math.dist(p_, out[-1]) > 0.5:
+            out.append(p_)
+    cell = lambda q: tuple(int(round(v)) for v in (np.asarray(q) - lo) / pitch)
+    fixed = {0, len(out) - 1}
+    k = 1
+    while k < len(out) - 1:                          # a turn straight back (a cell centre a little behind a lead
+        u = np.subtract(out[k], out[k - 1])          # point): cable() refuses it, so drop the point behind and go
+        v = np.subtract(out[k + 1], out[k])          # straight on where that leg is free (Dec 8, a regulator's pins)
+        if float(u @ v) / (np.linalg.norm(u) * np.linalg.norm(v) + 1e-12) < -0.9:
+            done = False
+            for drop in (k - 1, k + 1, k):            # the point behind first, then the lead point itself
+                if 0 < drop < len(out) - 1 and free(cell(out[drop - 1]), cell(out[drop + 1])):
+                    del out[drop]
+                    k, done = max(1, k - 1), True
+                    break
+            if not done:                              # else a step to one side: two square turns, not one U
+                n0 = np.cross(u, (1.0, 0.0, 0.0) if abs(u[0]) < 0.9 * np.linalg.norm(u) else (0.0, 0.0, 1.0))
+                n1 = np.cross(u, n0)
+                for n in (n0, -n0, n1, -n1):         # (wide enough for two bends of the cable's own radius)
+                    q = tuple(np.asarray(out[k]) + n / np.linalg.norm(n) * max(4.0 * od, 3.0 * pitch))
+                    if free(cell(out[k]), cell(q)) and free(cell(q), cell(out[k + 1])):
+                        out.insert(k + 1, q)
+                        done = True
+                        break
+            if done:
+                continue
+        k += 1
+    if rkey:
+        _route_memo_put(rkey, out)
+    return out
+
+
+def _surface_cells(V, F, pitch):
+    """the centres of the grid cells (multiples of ``pitch``) a triangle mesh's surface passes through, as
+    trimesh's ``voxelized(pitch).points``: each triangle sampled on a barycentric grid at half a cell (trimesh
+    subdivided and merged the mesh, 27 s of a Microduck round, Dec 8)"""
+    import numpy as np
+    T = np.asarray(V, float)[np.asarray(F, int)]
+    if not len(T):
+        return np.zeros((0, 3))
+    L = np.linalg.norm(T - np.roll(T, 1, axis=1), axis=2).max(axis=1)
+    K = np.maximum(np.ceil(L / (0.5 * pitch)).astype(int), 1)
+    cells = []
+    for k in np.unique(K):
+        t = T[K == k]
+        i, j = np.meshgrid(np.arange(k + 1), np.arange(k + 1), indexing="ij")
+        keep = (i + j) <= k
+        u, w = (i[keep] / k)[None, :, None], (j[keep] / k)[None, :, None]
+        P = t[:, None, 0] + u * (t[:, None, 1] - t[:, None, 0]) + w * (t[:, None, 2] - t[:, None, 0])
+        cells.append(np.round(P.reshape(-1, 3) / pitch).astype(np.int64))
+    return np.unique(np.concatenate(cells), axis=0) * pitch
+
+
+def _route_vox_disk(sh, pitch, pts=None):
+    """a part's surface cells at ``pitch`` kept on disk by its geometry (read, or written when ``pts`` is given):
+    re-voxelizing every part each round was 24 s of the Microduck's routing (Dec 8)"""
+    import hashlib as _h
+    import os as _os
+    from pathlib import Path as _P
+    import numpy as _np
+    try:
+        k = _h.sha1(repr((geom_key(sh), round(float(pitch), 4))).encode()).hexdigest()
+    except Exception:
+        return None
+    f = _P(_os.environ.get("PROMETHEUS_CACHE", _P.home() / ".cache" / "prometheus")) / "route_vox" / f"{k}.npy"
+    if pts is None:
+        try:
+            return _np.load(f)
+        except Exception:
+            return None
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_name(f"{f.stem}.{_os.getpid()}.npy")
+        _np.save(tmp, _np.asarray(pts, float))
+        _os.replace(tmp, f)
+    except Exception:
+        pass
+    return None
+
+
+def _route_memo_path():
+    import os as _os
+    from pathlib import Path as _P
+    return _P(_os.environ.get("PROMETHEUS_CACHE", _P.home() / ".cache" / "prometheus")) / "auto_route_memo.jsonl"
+
+
+_ROUTE_MEMO: dict = {}
+
+
+def _route_memo_get(key):
+    if not _ROUTE_MEMO:
+        try:
+            import json as _json
+            for line in _route_memo_path().read_text().splitlines():
+                k, v = _json.loads(line)
+                _ROUTE_MEMO[k] = v
+        except Exception:
+            _ROUTE_MEMO["_"] = None
+    return _ROUTE_MEMO.get(key)
+
+
+def _route_memo_put(key, route):
+    _ROUTE_MEMO[key] = route
+    try:
+        import json as _json
+        p_ = _route_memo_path()
+        p_.parent.mkdir(parents=True, exist_ok=True)
+        with open(p_, "a") as f:
+            f.write(_json.dumps([key, [list(map(float, q)) for q in route]]) + "\n")
+    except Exception:
+        pass
 
 
 def cable_length(route: Sequence[Tuple[float, float, float]], extra: float = 15.0) -> float:
@@ -2658,6 +2974,53 @@ def _official_sg90():
             print(f"[pcad] SG90 STEP unavailable ({e}); drawn box used")
             _OFFICIAL_CACHE["sg90"] = None
     return _OFFICIAL_CACHE["sg90"]
+
+
+XL330 = {
+    # ROBOTIS Dynamixel XL330-M288-T / -M077-T: 20 x 34 x 26 mm, 18 g (e-Manual). In a joint frame like STS3215:
+    # output axis +Z, horn face z = 0, the case toward -X. The horn's place on the 20 x 34 face and its screw circle
+    # follow the X series' layout (the drawing is an image only): check against ROBOTIS's drawing before cutting.
+    "case_x": (-24.0, 10.0),        # case length 34: the axis 10 mm from one end
+    "half_y": 10.0,                 # case width 20
+    "case_z": (-27.8, -1.8),        # case depth 26 under the horn
+    "horn_r": 8.0, "horn_t": 1.8,   # plastic horn, z -1.8..0
+    "horn_holes": [(3.5, 3.5), (-3.5, 3.5), (-3.5, -3.5), (3.5, -3.5)],   # M2
+    "idler_r": 4.0, "idler_t": 1.0,  # rear idler boss, z -28.8..-27.8
+    "case_holes": [(-20.0, -5.0), (-20.0, 5.0)],   # M2 tapped, on the horn face's far end (frame screws)
+    "mass_g": 18.0, "stall_Nm": 0.52, "speed_rpm": 103,   # M288 at 5 V
+}
+
+
+def xl330(clearance: float = 0.0, horn: bool = True) -> Part:
+    """Dynamixel XL330 in its joint frame (see XL330); ``clearance`` > 0 grows it for cutting pockets; ``horn=False``
+    leaves the horn off (xl330_horn(): it turns with the link screwed to it)"""
+    c = clearance
+    x0, x1 = XL330["case_x"]
+    z0, z1 = XL330["case_z"]
+    case = Pos((x0 + x1) / 2, 0, (z0 + z1) / 2) * Box(x1 - x0 + 2 * c, 2 * XL330["half_y"] + 2 * c, z1 - z0 + 2 * c)
+    idler = Pos(0, 0, z0 - XL330["idler_t"] / 2) * Cylinder(XL330["idler_r"] + c, XL330["idler_t"] + 0.02 + c)
+    if c == 0:
+        case = safe_fillet(case, case.edges().filter_by(Axis.Z), 1.5)
+        for y in (-5.0, 5.0):                                         # the two JST EH bus sockets on the far end
+            case = case - Pos(x0 + 2.0, y, (z0 + z1) / 2) * Box(4.02, 7.6, 4.6)
+        case = case + idler
+        for x, y in XL330["case_holes"]:                              # the frame screws' tapped holes
+            case = case - Pos(x, y, z1 - 2.0) * Cylinder(0.8, 4.02)
+        case = case - Pos(0, 0, z0 - 0.5) * Cylinder(0.8, 3.02)        # the idler's screw
+    else:
+        case = case + idler
+    return case + xl330_horn(c) if horn else case
+
+
+def xl330_horn(clearance: float = 0.0) -> Part:
+    """the XL330's horn alone (z -1.8..0, four M2 holes and the centre one), in the joint frame"""
+    c = clearance
+    h = Pos(0, 0, -XL330["horn_t"] / 2) * Cylinder(XL330["horn_r"] + c, XL330["horn_t"] + c)
+    if c == 0:
+        h = h - Pos(0, 0, -XL330["horn_t"] / 2) * Cylinder(1.1, XL330["horn_t"] + 0.02)
+        for hx, hy in XL330["horn_holes"]:
+            h = h - Pos(hx, hy, -XL330["horn_t"] / 2) * Cylinder(0.8, XL330["horn_t"] + 0.02)
+    return h
 
 
 def sg90(horn: bool = True, clearance: float = 0.0, horn_angle: float = 0.0, official: bool = True) -> Part:

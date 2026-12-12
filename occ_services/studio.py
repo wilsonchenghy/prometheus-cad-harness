@@ -62,7 +62,7 @@ BUILD_TIMEOUT_S = int(os.getenv("STUDIO_BUILD_TIMEOUT", "900"))   # CPU seconds 
 # the guard the worker gets (RLIMIT_CPU counts every thread: the numba render kernels and the meshers run on every
 # core, so an honest round burns CPU seconds about cores times faster than the wall clock; a 4-core box killed the
 # QDD quadruped's first full round at 528 s of wall time)
-CPU_BUDGET_S = BUILD_TIMEOUT_S * max(1, min(os.cpu_count() or 1, 8))
+CPU_BUDGET_S = BUILD_TIMEOUT_S * max(1, os.cpu_count() or 1)   # (every core a build can use: was at most 8)
 
 ARTIFACT_TYPES = {
     ".glb": "model/gltf-binary",
@@ -79,6 +79,17 @@ ARTIFACT_TYPES = {
 # ---------------------------------------------------------------------------
 # Jobs & artifacts
 # ---------------------------------------------------------------------------
+
+
+def mem_cap_gb(full: bool) -> float:
+    """one build process's memory cap: STUDIO_FULL_MEM_GB / STUDIO_QUICK_MEM_GB, else 4 / 8 GB (sized for the
+    16 GB cloud containers that run several jobs) or 40 / 60 % of this machine's memory where that is more (Dec 8: a
+    person's own 32-64 GB machine took the cloud's caps)"""
+    v = os.getenv("STUDIO_FULL_MEM_GB" if full else "STUDIO_QUICK_MEM_GB")
+    if v:
+        return float(v)
+    from machine import ram_gb
+    return max(8.0 if full else 4.0, round(ram_gb() * (0.6 if full else 0.4), 1))
 
 def new_job_id() -> str:
     return time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
@@ -200,7 +211,8 @@ def apply_params(code: str, values: Dict[str, float]) -> str:
 # ---------------------------------------------------------------------------
 
 QUICK_JOB = {"feature_audit": False, "screw_access": False, "assembly_seq": False, "structure": False, "looks": False, "joint_budget_s": 15,
-             "balance_full": False}
+             "balance_full": False, "defer_routes": True, "form": False, "model_files": False}   # (cable routes, stacked faces and
+#   pass-throughs: on the full round, once the parts settle - a draft round stays under ~20 s)
 
 
 def _timed_out(budget, t0: float) -> str:
@@ -219,8 +231,7 @@ async def build(code: str, out: Path, quick: bool = False, flags: Optional[Dict[
            **(flags or {}),                                      # checks the program's plan turns off (check_plan)
            "motion_budget_s": float(os.getenv("STUDIO_MOTION_BUDGET_S", "300")),   # all MOTION poses' re-runs + checks
            # the full tier's FEA meshes a bolted frame while the whole assembly is in memory: 4 GB ran out on a big arm
-           "mem_bytes": (int(os.getenv("STUDIO_QUICK_MEM_GB", "4")) if quick else int(os.getenv("STUDIO_FULL_MEM_GB", "8")))
-           * 1024 ** 3}
+           "mem_bytes": int(mem_cap_gb(not quick) * 1024 ** 3)}
     t0 = time.time()
     own_events = None
     if not job.get("events_path"):                               # (the runner's events: the budget reads the design's
@@ -302,7 +313,7 @@ async def _build(job, code, out, quick, flags, _cold, t0) -> Dict[str, Any]:
         err_txt = se.decode(errors="replace")
         el = round(time.time() - t0, 1)
         if rc in (-_sig.SIGXCPU, -_sig.SIGKILL) or "MemoryError" in err_txt or "std::bad_alloc" in err_txt:
-            gb = job["mem_bytes"] // 1024 ** 3
+            gb = round(job["mem_bytes"] / 1024 ** 3, 1)
             # the advice follows the cause (a memory kill used to tell people to raise the time limit)
             if "MemoryError" in err_txt or "bad_alloc" in err_txt:
                 msg = (f"The build was killed after {el} s: it ran out of memory ({gb} GB limit). Raise it with "
@@ -314,7 +325,7 @@ async def _build(job, code, out, quick, flags, _cold, t0) -> Dict[str, Any]:
                        f"(STUDIO_BUILD_TIMEOUT x cores; more for a design with many parts or poses). Raise it for a large assembly, or cut the work: fewer MOTION steps, "
                        f"cache pose-independent geometry, simpler fillets.")
         elif rc == -_sig.SIGSEGV:
-            lim = job["mem_bytes"] // 1024 ** 3
+            lim = round(job["mem_bytes"] / 1024 ** 3, 1)
             msg = (f"CAD runner crashed (segfault) after {el} s. OpenCascade usually does this when it runs out of "
                    f"memory under the {lim} GB limit: big assemblies (vendor STEP models, many parts) need more: set "
                    f"{'STUDIO_QUICK_MEM_GB' if quick else 'STUDIO_FULL_MEM_GB'}={2 * lim}. If it still crashes, it is a "
@@ -322,7 +333,8 @@ async def _build(job, code, out, quick, flags, _cold, t0) -> Dict[str, Any]:
         else:
             msg = f"CAD runner produced no result (exit code {rc} after {el} s)."
         return {"ok": False, "error": msg, "traceback": err_txt[-3000:]}
-    res = json.loads(text[i + len(RUNNER_RESULT_MARKER):])
+    res = json.JSONDecoder().raw_decode(text[i + len(RUNNER_RESULT_MARKER):].lstrip())[0]   # (the first object: a
+    #   stray line printed after it - a library's message on exit - lost a whole round, Dec 9)
     res["build_s"] = round(time.time() - t0, 2)
     if cold_env:
         res["warm_fallback"] = True
@@ -367,6 +379,11 @@ def _looks_feedback(res: Dict[str, Any]) -> List[str]:
         problems.append(f"Looks: {what} shows through a gap at {tuple(st['at'])} seen from the {st['view']} (about "
                         f"{st['mm2']:g} mm2): a finished product does not show its insides. Close the shell there or "
                         f"cover it (a bezel, a lip, a cap); if it is meant to show, declare HIDDEN_OK = ['{st['part']}'].")
+    for sb in res.get("skin_breaks") or []:
+        problems.append(f"Looks: something inside breaks through '{sb['part']}''s skin at {tuple(sb['at'])} (a "
+                        f"{sb['mm2']:g} mm2 crescent or sliver on the outside): an inside feature - a standoff, boss or "
+                        "screw hole - reaches the shell's outer surface. Trim it to the shell's own surface inset by "
+                        "0.5-1 mm (intersect it with the shell's loft shrunk by that much).")
     for lg in res.get("ledges") or []:
         problems.append(f"Looks: '{lg['part']}' has {lg['n']} near-flush step(s) on its outer skin ({lg['gap']:g} mm at "
                         f"{tuple(lg['at'])}): two widths that nearly match read as a mistake. Make the faces flush or a "
@@ -377,10 +394,6 @@ def _looks_feedback(res: Dict[str, Any]) -> List[str]:
                         "the edge overlay show a line where the part has no edge. Merge with pcad.unify(part); if the line stays, a cut "
                         "or hole ends exactly on that face (tangent to it, or flush with it): move it 0.2 mm or more so it "
                         "clears the face or cuts into it.")
-    for rf in res.get("radius_families") or []:
-        problems.append(f"Looks: '{rf['part']}' uses {rf['n']} unrelated radius families "
-                        f"({', '.join(f'R{r:g}' for r in rf['radii'])}): it reads accidental. Use one family (edge breaks "
-                        "one size, the outline radii in proportion).")
     for cx in res.get("near_coaxial") or []:
         problems.append(f"Looks: a {cx['d_a']:g} mm bore in '{cx['a']}' and a {cx['d_b']:g} mm one in '{cx['b']}' are "
                         f"{cx['gap']:g} mm off one axis at {tuple(cx['at'])}: meant to line up and do not (a screw loaded "
@@ -472,17 +485,31 @@ def check_feedback(res: Dict[str, Any], looks: bool = False) -> List[str]:
         problems.append(f"{len(fi)} screw hole(s) face the outside with nothing modelled on them (mounting holes?): " +
                         "; ".join(f["why"] for f in fi[:3]) + (" ..." if len(fi) > 3 else "") +
                         " Declare each interface (FEATURE_PURPOSE) so a reviewer knows what it is for, or remove it.")
-    if res.get("loose_screws"):
-        ls = res["loose_screws"]
+    if [r for r in res.get("loose_screws") or [] if r.get("why")]:
+        sw = [r for r in res["loose_screws"] if r.get("why")]
+        problems.append(f"{len(sw)} screw(s) sit wrong: " + "; ".join(f"{r['part']} at {tuple(r['at'])}: {r['why']}"
+                                                                         for r in sw[:4]) + (" ..." if len(sw) > 4 else "") + ".")
+    if [r for r in res.get("loose_screws") or [] if not r.get("why")]:
+        ls = [r for r in res["loose_screws"] if not r.get("why")]
         problems.append(f"{len(ls)} screw(s) clamp nothing (each touches fewer than two parts: a head bearing on one, the "
                         f"thread in another or a nut): " + "; ".join(f"{r['part']} at {tuple(r['at'])}" for r in ls[:4]) +
                         (" ..." if len(ls) > 4 else "") + ". Give each a part to clamp (counterbored into it) or remove it.")
+    for jc in res.get("join_claims") or []:
+        if jc.get("stated"):
+            problems.append(f"JOINS says '{jc['a']}' and '{jc['b']}' are held by \"{jc['how']}\": fasteners not "
+                            "modelled are not checked for access, length or clash, and do not show. Draw them: the "
+                            "screws (pcad.socket_head_screw, at the bolt circle), their clearance and tapped holes.")
+            continue
+        problems.append(f"JOINS says '{jc['a']}' and '{jc['b']}' are joined by \"{jc['how']}\", but no {jc['kind']} in "
+                        "the model touches both: model the fastener (the screws and their holes and bosses, or the tabs "
+                        "and what they catch), or say how they are really held.")
     if res.get("thin_parts"):
         problems.append("Paper-thin parts (mean wall under 0.6 mm, a skin, not a part): " +
                         ", ".join(f"{r['part']} ({r['thickness']} mm)" for r in res["thin_parts"][:6]) +
                         ". Make each a closed shell 1.5-2.5 mm thick, joined to what holds it.")
-    if res.get("floating_parts"):
-        problems.append(f"Floating parts: {', '.join(repr(n) for n in res['floating_parts'])} do not touch the rest of the "
+    _fl = [n for n in res.get("floating_parts") or [] if n not in set(res.get("deferred_parts") or [])]
+    if _fl:                                          # (a draft round's stand-in cables: routed on the full round)
+        problems.append(f"Floating parts: {', '.join(repr(n) for n in _fl)} do not touch the rest of the "
                         f"assembly (nothing within 0.5 mm). Add the support/pin/boss they sit on, or move them into contact.")
     jams = {}
     for m in res.get("motion") or []:
@@ -529,7 +556,10 @@ def check_feedback(res: Dict[str, Any], looks: bool = False) -> List[str]:
                      f"really stops there, otherwise") if j.get("clear_to") is not None else ""
             problems.append(f"Motion collision: {verb} {j['joint']!r} through {j['range'][0]:g}..{j['range'][1]:g} {unit}, "
                             f"{j['part']!r} hits {j['with']!r} at {j['angle']:g} {unit} ({j['volume']:g} mm3 overlap).{clear} "
-                            f"Add clearance/chamfers or move the part so the mechanism can move.")
+                            + (lambda o: f"The other way: {o['part']!r} hits {o['with']!r} at {o['angle']:g} {unit}"
+                               + (f" (clear to {o['clear_to']:g} {unit})" if o.get("clear_to") is not None else "")
+                               + ". " if o else "")(j.get("also"))
+                            + f"Add clearance/chamfers or move the part so the mechanism can move.")
         elif (j.get("min_clearance") or {}).get("mm", 9.0) < MIN_PASS_MM:
             c = j["min_clearance"]
             unit = "mm" if j.get("type") == "slide" else "deg"
@@ -550,7 +580,8 @@ def check_feedback(res: Dict[str, Any], looks: bool = False) -> List[str]:
                 return True
         return False
 
-    for it in res.get("interference") or []:
+    _dn = set(res.get("deferred_parts") or [])          # (a draft round's stand-in cables: not placed yet)
+    for it in [i for i in res.get("interference") or [] if not (isinstance(i, dict) and {i.get("a"), i.get("b")} & _dn)]:
         if (it.get("fraction", 0) <= 0.002 and it.get("volume", 0) > 1.0
                 and (it["a"] in bought or it["b"] in bought)):
             # a bought part (servo, bearing, rail) cannot be trimmed to fit: any real overlap means it won't go in
@@ -571,9 +602,13 @@ def check_feedback(res: Dict[str, Any], looks: bool = False) -> List[str]:
         problems.append(f"{res['model_inverted_solids']} solid(s) are inside-out (negative volume), typically from a loft or "
                         f"sweep; booleans with them silently drop geometry. Use pcad.safe_loft(...) or fix_orientation(solid).")
     if res.get("model_is_valid") is False:
-        bad = [p_["name"] for p_ in res.get("parts") or [] if p_.get("is_valid") is False]
-        problems.append("The B-Rep is invalid (self-intersection or a failed boolean)"
-                        + (f" in {', '.join(repr(n_) for n_ in bad)}" if bad else "") + ". Simplify the failing feature.")
+        bought = set(res.get("purchased") or [])        # (a bought part's file is its maker's: Damiao's J4310 has two
+        bad_all = [p_["name"] for p_ in res.get("parts") or [] if p_.get("is_valid") is False]   # rings OCCT calls
+        bad = [n_ for n_ in bad_all if n_ not in bought]                                          # invalid; noted)
+        if bad or not bad_all:
+            problems.append("The B-Rep is invalid (self-intersection or a failed boolean)"
+                            + (f" in {', '.join(repr(n_) for n_ in bad)}" if bad else "") + ". Simplify the failing feature.")
+
     if n == 0:
         problems.append("The result contains no solid (only faces/wires?). Extrude or revolve sketches into solids.")
     def _short(f):                                   # a rounding that came out much smaller than asked, or partly not at all
