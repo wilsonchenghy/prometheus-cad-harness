@@ -290,11 +290,17 @@ REVIEW_KEYS = ("joins", "fasteners", "gaps", "looks")
 def _part_hashes(design) -> dict:
     """{part: sha1} of the design's linked part files (a mirrored *_R counts as its part)"""
     import hashlib
+    import zipfile
     side = Path(str(design) + ".parts") / "linked"
     out = {}
     for f in sorted(side.glob("*.sc")) if side.exists() else []:
-        out.setdefault(f.stem[:-2] if f.stem.endswith("_R") else f.stem, []).append(hashlib.sha1(f.read_bytes()).hexdigest())
-    return {k: "".join(v) for k, v in out.items()}
+        try:                                       # (the part's modelling - its features and parameters - not the file's
+            doc = json.loads(zipfile.ZipFile(f).read("document.json"))   # bytes: every rebuild rewrites those, and
+            key = json.dumps([doc.get("features"), doc.get("params")], sort_keys=True)   # all 34 parts read "changed")
+        except Exception:
+            key = f.read_bytes().hex()
+        out.setdefault(f.stem[:-2] if f.stem.endswith("_R") else f.stem, []).append(hashlib.sha1(key.encode()).hexdigest())
+    return {"_v": "2", **{k: "".join(v) for k, v in out.items()}}
 
 
 def changed_parts(design) -> list:
@@ -303,7 +309,9 @@ def changed_parts(design) -> list:
     if not bf.exists():
         return []
     was = json.loads(bf.read_text())
-    return sorted(k for k, v in _part_hashes(design).items() if was.get(k) != v)
+    if was.get("_v") != "2":                       # (a baseline of the old byte fingerprints: no baseline)
+        return []
+    return sorted(k for k, v in _part_hashes(design).items() if k != "_v" and was.get(k) != v)
 
 
 def review_problems(design) -> list:

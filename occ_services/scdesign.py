@@ -1148,7 +1148,7 @@ class Design(Library):
             except scraft.SolidCraftError as e:      # (colour is no reason to lose a build: noted)
                 self.notes.append({"paint": c, "error": str(e)[:160]})
         try:                                          # the harness's own helpers out of sight: each bought part's
-            probes = [b_ for b_ in self.bodies() if str(b_).endswith("#probe")]   # placement tetrahedron (98 on
+            probes = [b_ for b_ in self.bodies() if "#probe" in str(b_)]   # placement tetrahedron (98 on
             if probes:                                #  the YAM arm: dots floating in the model, Dec 9) and the
                 self.run("browser.visibility", visible=False, items=probes)   # sketches the features were drawn on
             self.run("browser.visibility", visible=False, folder="sketches")
@@ -4006,7 +4006,15 @@ def assembly(out_path, build_part, names: Sequence[str], params: Optional[dict] 
                         by.setdefault(c_, []).append(b_)
                 for c_, bs in by.items():
                     s.execute("appearance.assign", bodies=bs, **look(c_))
-            if ok:
+            if ok:                                     # (the parts' placement probes out of sight here too: the refresh
+                pr_ = set()                            #  showed the upper arm's screw probes as a dot in the air, Dec 19)
+                for c_ in (s.execute("component.list") or {}).get("components", []):
+                    pr_.update(b_ for b_ in (c_.get("bodies") or []) if "#probe" in str(b_))
+                if pr_:
+                    try:
+                        s.execute("browser.visibility", visible=False, items=sorted(pr_))
+                    except Exception:
+                        pass
                 s.save(out_path)
         finally:
             s.close()
