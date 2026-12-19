@@ -287,6 +287,25 @@ def _views(design, poses):
 REVIEW_KEYS = ("joins", "fasteners", "gaps", "looks")
 
 
+def _part_hashes(design) -> dict:
+    """{part: sha1} of the design's linked part files (a mirrored *_R counts as its part)"""
+    import hashlib
+    side = Path(str(design) + ".parts") / "linked"
+    out = {}
+    for f in sorted(side.glob("*.sc")) if side.exists() else []:
+        out.setdefault(f.stem[:-2] if f.stem.endswith("_R") else f.stem, []).append(hashlib.sha1(f.read_bytes()).hexdigest())
+    return {k: "".join(v) for k, v in out.items()}
+
+
+def changed_parts(design) -> list:
+    """the parts whose files changed since the design was last signed (DESIGN.signed_parts.json, written on signing)"""
+    bf = Path(str(design) + ".signed_parts.json")
+    if not bf.exists():
+        return []
+    was = json.loads(bf.read_text())
+    return sorted(k for k, v in _part_hashes(design).items() if was.get(k) != v)
+
+
 def review_problems(design) -> list:
     """the design's written review, DESIGN.review.md - required to sign (the owner, Dec 19: "have the harness rule to
     jot down key thinking trace when designing" - after a frame left with 12 mm gaps between its members, a shoulder
@@ -306,6 +325,10 @@ def review_problems(design) -> list:
     if not blocks:
         return [f"{rf.name} has no '## part' blocks"]
     out = []
+    heads = " ".join(b.splitlines()[0] for b in blocks)
+    for part in changed_parts(design):             # (every part changed since the last signing reviewed, by name: the
+        if part not in heads:                      #  hollowed core went unreviewed - its shell bolted to nothing)
+            out.append(f"no '## {part}' block (its part file changed since the last signing)")
     for b in blocks:
         name = b.splitlines()[0].strip()
         for k in REVIEW_KEYS:
@@ -352,6 +375,8 @@ def main():
             sys.exit(1)
         prev["statement"], prev["signed"] = a.statement.strip(), True
         jf.write_text(json.dumps(prev, indent=1))
+        Path(str(a.design) + ".signed_parts.json").write_text(json.dumps(_part_hashes(a.design), indent=1))   # (the
+        #   baseline the next review is held to: every part changed after it needs its block)
         print("SIGNED")
         sys.exit(0)
     motors = dict(kv.split("=", 1) for kv in a.motors.split(",") if "=" in kv)
