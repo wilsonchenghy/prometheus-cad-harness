@@ -284,6 +284,37 @@ def _views(design, poses):
     return {"ok": True, "sheet": base + ".png", "s": round(time.time() - t)}
 
 
+REVIEW_KEYS = ("joins", "fasteners", "gaps", "looks")
+
+
+def review_problems(design) -> list:
+    """the design's written review, DESIGN.review.md - required to sign (the owner, Dec 19: "have the harness rule to
+    jot down key thinking trace when designing" - after a frame left with 12 mm gaps between its members, a shoulder
+    stepped in where it should be one surface and bare plates were signed, each one found by the owner). One "## part"
+    block per part changed since the last sign-off, each answering, in a sentence of its own:
+      - joins: what it touches and how (flush faces, miters, a member reaching its joint)
+      - fasteners: what holds it (which screws, into what: slots, inserts, tapped holes)
+      - gaps: the gaps / steps / floating bits looked for and what was found (close-up, shells hidden)
+      - looks: against the reference / the professional product it should read as (one surface, fillets, palette)
+    Written after the last edit (newer than the design file). -> what is missing (empty: ready to sign)"""
+    rf = Path(str(design).rsplit(".sc", 1)[0] + ".review.md")
+    if not rf.exists():
+        return [f"no {rf.name} (one '## part' block a changed part: joins / fasteners / gaps / looks)"]
+    if rf.stat().st_mtime < Path(design).stat().st_mtime:
+        return [f"{rf.name} is older than the design - review the parts as built now"]
+    blocks = [b for b in rf.read_text().split("\n## ")[1:] if b.strip()]
+    if not blocks:
+        return [f"{rf.name} has no '## part' blocks"]
+    out = []
+    for b in blocks:
+        name = b.splitlines()[0].strip()
+        for k in REVIEW_KEYS:
+            ln = [l for l in b.splitlines() if l.strip().lstrip("-* ").lower().startswith(k + ":")]
+            if not ln or len(ln[0].split(":", 1)[1].strip()) < 12:
+                out.append(f"{name}: no '{k}:' answer")
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("design")
@@ -313,9 +344,11 @@ def main():
         prev = json.loads(jf.read_text()) if jf.exists() else {}
         fresh = jf.exists() and jf.stat().st_mtime >= Path(a.design).stat().st_mtime
         ok_ = prev.get("passed") and prev.get("checks", {}).get("views", {}).get("ok")
-        if not (fresh and ok_ and a.statement.strip()):
+        rv = review_problems(a.design)
+        if not (fresh and ok_ and a.statement.strip()) or rv:
             print("NOT SIGNED: " + ("no statement" if not a.statement.strip() else
-                                     "the design changed since the checks" if not fresh else "the checks did not pass"))
+                                     "the design changed since the checks" if not fresh else
+                                     "the checks did not pass" if not ok_ else "the design review: " + "; ".join(rv)))
             sys.exit(1)
         prev["statement"], prev["signed"] = a.statement.strip(), True
         jf.write_text(json.dumps(prev, indent=1))
@@ -347,6 +380,8 @@ def main():
         print("   sweep", x)
     if out["checks"].get("views", {}).get("sheet"):
         print("   views sheet (look at it before signing):", out["checks"]["views"]["sheet"])
+    for x in review_problems(a.design):                # (the review is required to sign: say now what it lacks)
+        print("   review:", x)
     print("SIGNED" if out["signed"] else "NOT SIGNED")
     sys.exit(0 if out["signed"] else 1)
 
