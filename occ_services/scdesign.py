@@ -923,7 +923,7 @@ class Design(Library):
                         by_col.setdefault(c, []).append(f"{name}#{k}" if len(got) > 1 else got[0])
                 for c, bodies in by_col.items():
                     try:
-                        self.run("appearance.assign", bodies=bodies, color=c)   # (journaled: a change)
+                        self.run("appearance.assign", bodies=bodies, **look(c))   # (journaled: a change)
                     except Exception:                 # (an older SolidCraft: scraft.paint colours them on save)
                         pass
         try:                                          # its placement as a Location (Pos(...) * board(...)): a board's
@@ -1144,7 +1144,7 @@ class Design(Library):
             groups.setdefault(c, []).append(n)
         for c, bs in groups.items():
             try:
-                self.run("appearance.assign", bodies=bs, color=c)
+                self.run("appearance.assign", bodies=bs, **look(c))
             except scraft.SolidCraftError as e:      # (colour is no reason to lose a build: noted)
                 self.notes.append({"paint": c, "error": str(e)[:160]})
         try:                                          # the harness's own helpers out of sight: each bought part's
@@ -3705,6 +3705,15 @@ def lighten(d: "Design", body: str, outline, plane: dict, depth: float, cell: fl
     return len(cells)
 
 
+def look(c) -> dict:
+    """appearance.assign's look for a colour: "#rrggbb", or "#rrggbbaa" for a see-through body (a smoked visor: the
+    printed head's is clear, Dec 19) - the alpha as SolidCraft's opacity, carried into its GLB and the studio render"""
+    c = str(c)
+    if c.startswith("#") and len(c) == 9:
+        return {"color": c[:7], "opacity": round(int(c[7:], 16) / 255.0, 3)}
+    return {"color": c}
+
+
 STUDIO = {"shell": "#eeece8", "bracket": "#5d6168", "bought": "#1b1c1f", "steel": "#a9adb2", "dark": "#2c2f33"}
 #   (the default palette, by what a part is made of - covers and shells a calm warm white, machined brackets gunmetal,
 #    motors and fasteners near-black, rails and gears steel; an accent only on something small, if at all. Dec 9:
@@ -3996,7 +4005,7 @@ def assembly(out_path, build_part, names: Sequence[str], params: Optional[dict] 
                     if b_ in have:
                         by.setdefault(c_, []).append(b_)
                 for c_, bs in by.items():
-                    s.execute("appearance.assign", bodies=bs, color=c_)
+                    s.execute("appearance.assign", bodies=bs, **look(c_))
             if ok:
                 s.save(out_path)
         finally:
