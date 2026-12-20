@@ -193,8 +193,10 @@ class Design(Library):
                    into: Optional[str] = None, op: str = "join") -> str:
         """``into``: a feature of that body (``op`` join / cut), as ``profile``'s"""
         if into is not None:
+            n0_ = self._shells(into) if op == "join" else 0
             self.run("solid.box", length=_v(size[0]), width=_v(size[1]), height=_v(size[2]), corner=_p3(corner),
                      name=feature, operation=op, targets=[into])
+            self._no_float(into, n0_, op, ["solid.box"])
             return into
         name = name or self.tmp("box")
         self.run("solid.box", length=_v(size[0]), width=_v(size[1]), height=_v(size[2]), corner=_p3(corner),
@@ -208,8 +210,10 @@ class Design(Library):
         ``into``: a feature of that body (``op`` join: a boss / seat; cut: a bore, pocket, seat), as ``profile``'s."""
         ax = axis if isinstance(axis, str) else [_v(a) for a in axis]
         if into is not None:
+            n0_ = self._shells(into) if op == "join" else 0
             self.run("solid.cylinder", radius=_v(r), height=_v(h), base=_p3(base), axis=ax, name=feature,
                      operation=op, targets=[into])
+            self._no_float(into, n0_, op, ["solid.cylinder"])
             return into
         name = name or self.tmp("cyl")
         self.run("solid.cylinder", radius=_v(r), height=_v(h), base=_p3(base), axis=ax, body_name=name, name=feature)
@@ -375,8 +379,10 @@ class Design(Library):
         self.run("sketch.finish")
         kw = {"taper": _v(taper)} if taper is not None else {}
         if into is not None:
+            n0_ = self._shells(into) if op == "join" else 0
             self.run("solid.extrude", distance=_v(height), name=feature, direction=direction, sketch=sk,
                      operation=op, targets=[into], **kw)
+            self._no_float(into, n0_, op, ["solid.extrude"])
             return into
         self.run("solid.extrude", distance=_v(height), body_name=name, name=feature, direction=direction,
                  sketch=sk, **kw)
@@ -1054,6 +1060,19 @@ class Design(Library):
             self.rename(got[0], f"{name}#probe")
 
     # ---- booleans, placement ------------------------------------------------------------------------------------
+    def _shells(self, body):
+        try:
+            return int(((self.measure(body).get(body) or {}).get("kernel") or {}).get("shells") or 0)
+        except Exception:
+            return 0
+
+    def _no_float(self, body, n0, op, what):
+        """a join that added a SHELL to the body touched nothing of it: the piece floats inside the part (SolidCraft keeps
+        it as one body; the export then splits it off). Dec 20: a shell's mount boss shortened 2 mm stood clear of its
+        wall - no error, the exact check found a 1.5 cm3 "head" """
+        if op == "join" and n0 and self._shells(body) > n0:
+            raise scraft.SolidCraftError(f"join: {list(what)} touches nothing of {body} (a floating piece inside it)")
+
     def _combine(self, target, tools, op, feature=None, keep_tools=False):
         """One Combine feature; when SolidCraft's boolean refuses the set (a tool that only touches another along
         a line or a point), the tools one at a time, then (a join) the tools joined to each other first. Each
@@ -1067,10 +1086,12 @@ class Design(Library):
             return [b for b in self.bodies() if b not in before and b.startswith(target + " (")]
 
         def go(tgt, tls, **k):
+            n0 = self._shells(tgt) if op == "join" else 0
             self.run("solid.combine", target=tgt, tools=list(tls), operation=op, **k)
             s = strays()
             if s and op == "join":
                 raise scraft.SolidCraftError(f"join left {s} apart from {target}")
+            self._no_float(tgt, n0, op, tls)
 
         try:
             go(target, tools, name=feature, **kw)

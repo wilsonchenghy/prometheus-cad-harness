@@ -20,7 +20,7 @@ VIEWS = {"iso": (-0.3, 0.3), "front": (-1.5708, 0.0), "right": (0.0, 0.0), "back
 
 
 def shot(design, out, yaw=-0.3, pitch=0.3, distance=None, target=None, size=1000, joint=None, params=None,
-         hide=None):
+         hide=None, only=None):
     """``hide``: part names (their occurrences, e.g. "airframe,nose") hidden for this still - a cut-away the motion
     exporter keeps (a Section Analysis plane reached it one still late: not offered); the file is not changed"""
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "occ_services"))
@@ -46,12 +46,13 @@ def shot(design, out, yaw=-0.3, pitch=0.3, distance=None, target=None, size=1000
               "to": f"({v0}) + 0.01 deg" if v0 is not None else 0.01})
     pre, post = [], []                                # (the warm server keeps hides between calls: each still puts
     #   back what it hid)
-    if hide:
-        comps = scraft._daemon_batch(D, params or {}, [{"command": "component.list", "params": {"compact": True}}])[0]
-        want = {h.strip() for h in hide.split(",") if h.strip()}
-        ids = [o["id"] for c in comps.get("components", []) for o in c.get("occurrences", [])
-               if c.get("name") in want or o.get("name", "").split(":")[0] in want]
-        if len(ids) < len(want):
+    if hide or only:                                 # (``only``: every other part hidden - one part alone, to judge
+        comps = scraft._daemon_batch(D, params or {}, [{"command": "component.list", "params": {"compact": True}}])[0]  # its looks)
+        want = {h.strip() for h in (hide or only).split(",") if h.strip()}
+        occ = [(c.get("name"), o) for c in comps.get("components", []) for o in c.get("occurrences", [])]
+        hit = [o["id"] for n, o in occ if n in want or o.get("name", "").split(":")[0] in want]
+        ids = hit if hide else [o["id"] for n, o in occ if o["id"] not in hit]
+        if len(hit) < len(want):
             raise SystemExit(f"sc_shot --hide: found {len(ids)} of {sorted(want)}")
         pre.append({"command": "browser.visibility", "params": {"visible": False, "paths": [[i] for i in ids]}})
         post.append({"command": "browser.visibility", "params": {"visible": True, "paths": [[i] for i in ids]}})
@@ -69,17 +70,18 @@ def main(argv) -> int:
     ap.add_argument("--size", type=int, default=1000); ap.add_argument("--views")
     ap.add_argument("--set", action="append", default=[], help="NAME=VALUE: a parameter for this shot (a pose)")
     ap.add_argument("--hide", help="part names hidden for this still: airframe,nose")
+    ap.add_argument("--only", help="part names shown alone (every other part hidden)")
     a = ap.parse_args(argv)
     tg = [float(v) for v in a.target.split(",")] if a.target else None
     prm = dict(kv.split("=", 1) for kv in a.set)
     if not a.views:
-        print(shot(a.design, a.out, a.yaw, a.pitch, a.distance, tg, a.size, params=prm, hide=a.hide))
+        print(shot(a.design, a.out, a.yaw, a.pitch, a.distance, tg, a.size, params=prm, hide=a.hide, only=a.only))
         return 0
     from PIL import Image, ImageDraw
     names = a.views.split(",")
     sheet = Image.new("RGB", (a.size * len(names), a.size), "white")
     for i, v in enumerate(names):
-        f = shot(a.design, a.out + f".{v}.png", *VIEWS[v], a.distance, tg, a.size, params=prm, hide=a.hide)
+        f = shot(a.design, a.out + f".{v}.png", *VIEWS[v], a.distance, tg, a.size, params=prm, hide=a.hide, only=a.only)
         im = Image.open(f).convert("RGB"); ImageDraw.Draw(im).text((8, 8), v, fill=(30, 30, 30))
         sheet.paste(im, (i * a.size, 0)); os.remove(f)
     sheet.save(a.out)

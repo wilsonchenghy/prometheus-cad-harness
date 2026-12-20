@@ -333,6 +333,11 @@ def review_problems(design) -> list:
     if not blocks:
         return [f"{rf.name} has no '## part' blocks"]
     out = []
+    ps = Path(str(design).rsplit(".sc", 1)[0] + ".parts.png")   # every part looked at ALONE, as built now (the owner,
+    if not ps.exists() or ps.stat().st_mtime < Path(design).stat().st_mtime:   # Dec 20: "inspect piece one by one" - a
+        out.append(f"no {ps.name} newer than the design: python -m cad_bench.inspect_sheet DESIGN --parts, look at "
+                   "every part")                   #  wrist plate bolted to nothing, a solid base, a bare stand-in motor
+        #   all passed a review written from the whole-robot views)
     heads = " ".join(b.splitlines()[0] for b in blocks)
     for part in changed_parts(design):             # (every part changed since the last signing reviewed, by name: the
         if part not in heads:                      #  hollowed core went unreviewed - its shell bolted to nothing)
@@ -413,6 +418,11 @@ def main():
         print("   sweep", x)
     if out["checks"].get("views", {}).get("sheet"):
         print("   views sheet (look at it before signing):", out["checks"]["views"]["sheet"])
+        try:                                           # (and every part alone: the review is written from it)
+            from cad_bench.inspect_sheet import sheet as _sheet
+            print("   parts sheet (every part alone - look at each):", _sheet(a.design, parts=True))
+        except Exception as e_:
+            print("   parts sheet failed:", e_)
     for x in review_problems(a.design):                # (the review is required to sign: say now what it lacks)
         print("   review:", x)
     print("SIGNED" if out["signed"] else "NOT SIGNED")
