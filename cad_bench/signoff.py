@@ -354,6 +354,8 @@ def review_problems(design) -> list:
         out.append(f"no {st.name} newer than the design: python -m cad_bench.strength_check DESIGN --motors ...")
     elif not json.loads(st.read_text()).get("ok"):
         out.append(f"{st.name}: a link is too weak for its motor, or was not checked")
+    from cad_bench import finish_check                 # (and does it look finished: the mechanism, the edges, each area
+    out += finish_check.problems(design)               #  beside a finished product of its kind - Dec 22)
     heads = " ".join(b.splitlines()[0] for b in blocks)
     for part in changed_parts(design):             # (every part changed since the last signing reviewed, by name: the
         if part not in heads:                      #  hollowed core went unreviewed - its shell bolted to nothing)

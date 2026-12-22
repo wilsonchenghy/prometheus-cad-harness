@@ -47,6 +47,17 @@ choice that is genuinely the owner's (a payload target, a budget). Keep each ste
 round, one check) so an owner who happens to be around can follow and redirect; answer their question at once, then
 carry on.
 
+## "Finalize it" (Dec 22, the owner: "once have initial design allow user to say finalize it and get to this quality of finish")
+A design has two stages. The first version answers the brief: layout, motion, the load path. When the person says
+finalize / polish / make it professional - and before ANY design is shown as done - run
+`python -m cad_bench.finalize DESIGN.sc` and work its one list from the top, rebuild, run it again, until READY.
+Before the first run, write DESIGN.finish.json: the areas (every joint, the hand, the base) each with a photo or render
+of the best finished product of its kind (`ref`). Then look at DESIGN.finish.png and answer each area in
+DESIGN.finish.md: ahead, level or behind, and why. "Behind" means redraw it; signoff refuses while one is. Never write
+"level" to pass: name what the reference does better, then do that job in our own shape.
+A shape that will not come clean with one more blend is the wrong construction: draw it as a machinist would (a turned
+foot, milled tines, plain cylinders) - lofts from round to square pinch where a flat shrinks to a point.
+
 ## Done means signed (Dec 10, the owner: "did harness have a writeoff check where agent has to personally sign and vouch it is done")
 
 The order: run the checks (no statement), LOOK at DESIGN.sc.signoff.png, then `signoff DESIGN.sc --sign --statement

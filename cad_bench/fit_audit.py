@@ -57,9 +57,55 @@ def export(design, params=None):
         m = s.geometry[g]
         v = trimesh.transformations.transform_points(m.vertices, T)
         m = trimesh.Trimesh(np.c_[v[:, 0], -v[:, 2], v[:, 1]] * 1000.0, m.faces, process=True)   # (GLB: Y up, metres)
+        W = np.array([[1.0, 0, 0, 0], [0, 0, -1, 0], [0, 1, 0, 0], [0, 0, 0, 1]])     # (its part file's frame, in mm)
+        P = W @ T
+        P[:3, 3] *= 1000.0
+        P[:3, :3] /= np.linalg.norm(P[:3, 0])
+        m.metadata["pose"] = P
         out.append((par.get(n, "").split(":")[0], re.sub(r" \(\d+\)$", "", n), m))
     glb.unlink()
     return out, joints
+
+
+def mounts(bodies):
+    """every actuator held by its maker's own holes (vendor_parts.MOUNTS), both sides: a real screw sitting in at least
+    four of the output's and of the back's -> what is missing. Why: the bimanual was signed with its shoulders bolted to
+    nothing and every other joint on a circle its motor does not have (Dec 22)"""
+    import vendor_parts as vp
+    size = {(98, 62): "damiao_j8009p", (57, 53): "damiao_j4340", (57, 46): "damiao_j4310"}
+    screws = [(o, n, m) for o, n, m in bodies if "screw" in n]
+    lo, hi = (np.array([getattr(m, "bounds")[k] for _, _, m in screws]).reshape(-1, 3) for k in (0, 1))
+    by = collections.defaultdict(list)
+    for o, _, m in bodies:
+        if "motor_" in o:
+            by[o].append(m)
+    out = []
+    for o, ms in by.items():
+        T = ms[0].metadata.get("pose")
+        if T is None:
+            continue
+        inv = np.linalg.inv(T)
+        v = np.vstack([m.vertices for m in ms]) @ inv[:3, :3].T + inv[:3, 3]
+        key = size.get((round(np.ptp(v[:, 0])), round(np.ptp(v[:, 2]))))
+        if not key:
+            continue
+        for side, (sz, r, n, ph, z, dep) in vp.MOUNTS[key].items():
+            s_, good = (1.0 if side == "output" else -1.0), 0
+            for k in range(n):
+                a = np.radians(ph + 360.0 * k / n)
+                c = np.array([r * np.cos(a), r * np.sin(a), z - s_ * min(dep, float(sz[1:])) / 2])     # (half in)
+                w = T[:3, :3] @ c + T[:3, 3]
+                for q in np.nonzero(((lo < w + 0.1) & (hi > w - 0.1)).all(1))[0]:
+                    u = screws[q][2].vertices @ inv[:3, :3].T + inv[:3, 3]
+                    near = u[s_ * (z - u[:, 2]) > 0.2]          # (the thread in the hole, not its head)
+                    d = np.hypot(near[:, 0] - c[0], near[:, 1] - c[1])
+                    tip = (z - u[:, 2]).max() if s_ > 0 else (u[:, 2] - z).max()
+                    if len(d) and abs(2 * d.max() - float(sz[1:])) < 0.6 and tip <= dep + 0.05:
+                        good += 1
+                        break
+            if good < 4:
+                out.append(f"{o}: {side} held by {good} of its maker's {n} x {sz} on r {r} ({dep} deep)")
+    return out
 
 
 def _man(m):
@@ -116,6 +162,26 @@ def fits(bodies, tol, depth, allow):
     return ([{"a": a, "b": b, "mm3": round(v), "thick": round(dp, 2), "box": bx}
              for (a, b), (v, dp, bx) in sorted(found.items(), key=lambda kv: -kv[1][0])],
             [{"inside": r, "a": a, "b": b} for r, a, b in sorted(screws, reverse=True)], sorted(open_))
+
+
+def slides(bodies, rules, tol, depth, allow):
+    """parts a design moves by a parameter, not a joint (a gripper's fingers), at both ends of their travel: DESIGN.travel
+    .json [{"move": regex on occurrence, "by": [dx, dy, dz], "against": regex}]. Why: open, the fingers ran into their new
+    cover's screw posts - no joint, so no sweep looked (Dec 22)"""
+    out = []
+    for r in rules:
+        q = []
+        for o, n, m in bodies:
+            if re.search(r["move"], o):
+                m = m.copy()
+                m.apply_translation(r["by"])
+                q.append((o, n, m))
+            elif re.search(r["against"], f"{o}/{n}"):
+                q.append((o, n, m))
+        for f in fits(q, tol, depth, allow)[0]:
+            if bool(re.search(r["move"], f["a"])) != bool(re.search(r["move"], f["b"])):
+                out.append({**f, "move": r["move"], "by": r["by"]})
+    return out
 
 
 def _rot(o, z, ang):
@@ -232,6 +298,10 @@ def main():
                                    re.search(y, w["a"]) for x, y in allow)]
     RE = [w for w in SW if apart(joints, w["a"], w["b"]) > 2]
     SW = [w for w in SW if w not in RE]
+    tv = Path(str(a.design).rsplit(".sc", 1)[0] + ".travel.json")
+    SL = slides(bodies, json.loads(tv.read_text()), a.tol, a.depth, allow) if tv.exists() and not a.no_sweep else []
+    for w in SL:
+        print(f"SWEEP {w['mm3']:>8} mm3 {w['move']} moved {w['by']}: {w['a']} x {w['b']}")
     left = {(d["a"], d["b"]) for d in F + SC}
     flip = lambda x: re.sub(r"_R(?=_|$)", "_L", re.sub(r"(^|/)R_", r"\1L_", x))
     right = lambda d: d["a"].startswith("R_") and tuple(sorted((flip(d["a"]), flip(d["b"])))) in left   # (a repeat of
@@ -252,10 +322,14 @@ def main():
             f"{j} at {v}: {x[0]}" + (f" + {len(x) - 1}" if len(x) > 1 else "") for (j, v), x in list(far.items())[:4]))
     if op:
         print(f"not closed, not checked: {len(op)}: {', '.join(op[:6])}")
-    ok = not (F or SC or SW)
+    MT = mounts(bodies)
+    for x in MT:
+        if not (x.startswith("R_") and "L_" + x[2:] in MT):
+            print("MOUNT", x)
+    ok = not (F or SC or SW or MT or SL)
     if not a.joints and not a.set:
         Path(str(a.design).rsplit(".sc", 1)[0] + ".fit.json").write_text(json.dumps(
-            {"ok": ok and not a.no_sweep, "fit": F, "screws": SC, "sweep": SW, "reach": RE, "open": op}, indent=1))
+            {"ok": ok and not a.no_sweep, "fit": F, "screws": SC, "mounts": MT, "sweep": SW + SL, "reach": RE, "open": op}, indent=1))
     print(f"{'CLEAN' if ok else 'NOT CLEAN'}: {len(bodies)} bodies, {len(joints)} joints; export {t1 - t:.0f} s, fits "
           f"{t2 - t1:.0f} s, sweep {time.time() - t2:.0f} s")
     return 0 if ok else 1
