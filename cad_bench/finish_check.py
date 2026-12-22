@@ -194,8 +194,9 @@ def problems(design) -> list:
         return out + [f"{cfg.name} has no areas: compare it with a finished product of its kind, area by area"]
     if not new(md):
         return out + [f"no {md.name} newer than the design: look at DESIGN.finish.png, then write each area's line"]
+    kept = {a["name"] for a in areas if a.get("approved")}   # (the owner's pick stays, behind or not: say so to them)
     for n, v in answers(md.read_text(), areas).items():
-        if v in ("", "behind"):
+        if not v or v == "behind" and n not in kept:
             out.append(f"{md.name}: {n} {'has no answer with its reason' if not v else 'is behind its reference: redraw it'}")
     return out
 

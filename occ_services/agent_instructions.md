@@ -53,7 +53,11 @@ finalize / polish / make it professional - and before ANY design is shown as don
 `python -m cad_bench.finalize DESIGN.sc` and work its one list from the top, rebuild, run it again, until READY.
 Before the first run, write DESIGN.finish.json: the areas (every joint, the hand, the base) each with a photo or render
 of the best finished product of its kind (`ref`). Then look at DESIGN.finish.png and answer each area in
-DESIGN.finish.md: ahead, level or behind, and why. "Behind" means redraw it; signoff refuses while one is. Never write
+DESIGN.finish.md: ahead, level or behind, and why. "Behind" means redraw it; signoff refuses while one is. EXCEPT what
+the person approved: write it in DESIGN.approved.json ({"part regex": "their words, date"}) the moment they say it, and
+as `"approved"` on its area. A comparison never overrules them: say "yours is behind here, want it redrawn?" and wait;
+signoff refuses an approved part that changed without their words. A fault in it (a screw into nothing) is fixed with
+its shape kept. Never write
 "level" to pass: name what the reference does better, then do that job in our own shape.
 A shape that will not come clean with one more blend is the wrong construction: draw it as a machinist would (a turned
 foot, milled tines, plain cylinders) - lofts from round to square pinch where a flat shrinks to a point.

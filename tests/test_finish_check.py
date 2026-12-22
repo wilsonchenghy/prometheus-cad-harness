@@ -48,3 +48,11 @@ def test_slides():
     B = [("hand", "post", post), ("finger", "blade", finger)]
     rule = lambda dy: [{"move": "^finger", "by": [0, dy, 0], "against": "hand"}]
     assert fa.slides(B, rule(-8), 5.0, 0.12, []) and not fa.slides(B, rule(8), 5.0, 0.12, [])
+
+
+def test_approved(tmp_path):
+    from cad_bench import signoff
+    (tmp_path / "d.approved.json").write_text('{"^finger": "fine, do not rework them"}')
+    P = lambda t: signoff.approved_problems(tmp_path / "d.sc", ["finger_left", "base"], t)
+    assert len(P("\n## finger_left\n- looks: slimmer blades")) == 1
+    assert not P("\n## finger_left\n- owner asked: make the fingers longer")
