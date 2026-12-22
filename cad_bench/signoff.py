@@ -338,6 +338,17 @@ def review_problems(design) -> list:
         out.append(f"no {ps.name} newer than the design: python -m cad_bench.inspect_sheet DESIGN --parts, look at "
                    "every part")                   #  wrist plate bolted to nothing, a solid base, a bare stand-in motor
         #   all passed a review written from the whole-robot views)
+    ff = Path(str(design).rsplit(".sc", 1)[0] + ".fit.json")    # every pair of bodies in the assembly, and every joint
+    if not ff.exists() or ff.stat().st_mtime < Path(design).stat().st_mtime:   # swept: nobody names the pairs (Dec 22:
+        out.append(f"no {ff.name} newer than the design: python -m cad_bench.fit_audit DESIGN")   # signed with a yoke
+    elif not json.loads(ff.read_text()).get("ok"):      # through the torso's floor, solid covers over solid beams)
+        out.append(f"{ff.name} is not clean: fix each FIT / SCREW / SWEEP line, or allow it with its reason in "
+                   ".fit_allow")
+    mk = Path(str(design).rsplit(".sc", 1)[0] + ".make.md")     # every made part: how it is made, that it fits the
+    if not mk.exists() or mk.stat().st_mtime < Path(design).stat().st_mtime:   # printer, no wall under its limit
+        out.append(f"no {mk.name} newer than the design: python -m cad_bench.make_check DESIGN")
+    elif "## To fix" in mk.read_text():
+        out.append(f"{mk.name} lists parts that cannot be made as they are")
     heads = " ".join(b.splitlines()[0] for b in blocks)
     for part in changed_parts(design):             # (every part changed since the last signing reviewed, by name: the
         if part not in heads:                      #  hollowed core went unreviewed - its shell bolted to nothing)

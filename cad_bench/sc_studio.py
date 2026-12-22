@@ -21,6 +21,15 @@ STEEL = (169, 173, 178)                                          # (scdesign.STU
 
 
 def export(design: Path, params: dict = None) -> Path:
+    """``_export`` one process at a time: close-ups rendered in parallel after a build all exported at once and
+    deleted each other's file (Dec 22); now the first exports, the rest find its cache"""
+    import fcntl
+    with open(str(design) + ".studio.lock", "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        return _export(design, params)
+
+
+def _export(design: Path, params: dict = None) -> Path:
     """the design's per-colour PLYs + shapes.json (cached on the design file's mtime and ``params``: a pose for the
     render - the bimanual's lift raised to a person's height, LIFT=425 - the file itself unchanged)"""
     import trimesh

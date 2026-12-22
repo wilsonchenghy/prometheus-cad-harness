@@ -847,7 +847,7 @@ class Design(Library):
             new = [name]
         return new
 
-    def shape(self, name: str, shape, probe: bool = True, edge_break: float = 0.0) -> str:
+    def shape(self, name: str, shape, probe: bool = True, edge_break: float = 0.0, made: bool = False) -> str:
         """A build123d shape as a body (through STEP): for bought parts drawn by pcad (screws, nuts, bearings, servos).
         A shape of several solids becomes bodies ``name#0``, ``name#1`` ... (one part again in ``scraft.parts``).
 
@@ -860,10 +860,15 @@ class Design(Library):
         comes in with its outside edges already broken by ``pcad.edge_break`` (OCCT, cached): SolidCraft's fillet
         refuses many of those edges once the piece is part of a body (faces narrowing to a point, contact lines
         leaving a face), so the body's own ``edge_break`` left them sharp where plain Prometheus rounds them. Break the
-        body's edges afterwards as usual: only the seams and the native features' edges are left for SolidCraft."""
-        self.__dict__.setdefault("bought", set()).add(name)   # (not a made part: _refuse_monolithic)
+        body's edges afterwards as usual: only the seams and the native features' edges are left for SolidCraft.
+
+        ``made``: one of OUR parts, drawn in build123d and worked on here after (holes, pivot seats): mirrored with the
+        rest at save. A bought piece is mirrored as it comes in, and every hole cut in it afterwards then landed on
+        the wrong side - the bimanual's right arm had its screws buried in solid plastic (fit_audit, Dec 22)."""
+        if not made:
+            self.__dict__.setdefault("bought", set()).add(name)   # (not a made part: _refuse_monolithic)
         from build123d import export_step, Compound, Solid
-        if getattr(self, "mirror_xz", False) or os.environ.get("SC_MIRROR_XZ") == "1":
+        if not made and (getattr(self, "mirror_xz", False) or os.environ.get("SC_MIRROR_XZ") == "1"):
             from build123d import Plane                # (a mirrored part's bought pieces mirrored here, in OCCT: in
             shape = shape.mirror(Plane.XZ)             #  SolidCraft an imported screw took ~10 s to mirror)
         if edge_break and edge_break > 0:
@@ -2102,6 +2107,53 @@ class Design(Library):
             names.append(nm)
         self.cut(body, *tools)
         return names
+
+    def pivot_pin(self, name: str, face: Sequence[float], axis: str, tine0: float, tine_t: float, tine: str = None,
+                  link: str = None, lip: float = 1.5, sunk: float = 3.0, thread: float = 10.0) -> Optional[str]:
+        """The far side of a joint held both sides, as it can be ASSEMBLED: a 6800 bearing dropped into the bracket's
+        tine from OUTSIDE (against a lip) on a shoulder pin that threads M6 into the link, its head flush over the
+        bearing. ``face``: the link's face on the joint's axis; ``axis`` ("+y") outward; the tine from ``tine0`` to
+        ``tine0 + tine_t`` past the face. In the tine's part give ``tine`` (its seat cut, the bearing and the pin
+        drawn), in the link's part ``link`` (the pin's seat and thread). Why: a stub shaft made in one piece with the
+        link sat inside a one-piece bracket - every joint of the bimanual, signed, none could be put together
+        (Dec 22) - and its bearing and shaft end showed bare."""
+        from pcad import ball_bearing
+        from build123d import Cylinder, RegularPolygon, extrude, Pos, Location, Align
+        import numpy as np
+        sign = -1.0 if axis[0] == "-" else 1.0
+        i = "xyz".index(axis[-1].lower())
+        n = np.zeros(3)
+        n[i] = sign
+        ax_l = axis[-1].upper()
+
+        def cyl(r, a, b, body):
+            p = np.array(face, float) + n * (a if sign > 0 else b)
+            self.cylinder(None, r, b - a, tuple(p), ax_l, into=body, op="cut")
+        if link:
+            cyl(5.05, -sunk, 1.0, link)
+            cyl(2.55, -sunk - thread, 0.0, link)
+        if not tine:
+            return None
+        b0 = tine0 + lip
+        h0, h1 = b0 + 5.2, tine0 + tine_t - 0.2
+        if h1 - h0 < 1.5:
+            raise ValueError(f"pivot_pin {name}: the tine ({tine_t}) leaves {h1 - h0:.1f} for the pin's head - "
+                             "lip + 5 (6800) + 0.4 + 1.5 at least")
+        cyl(7.6, tine0 - 1.0, tine0 + tine_t, tine)
+        cyl(9.5, b0, tine0 + tine_t + 1.0, tine)
+        z = np.array([0.0, 0.0, 1.0])
+        rax = np.cross(z, n)
+        ang = float(np.degrees(np.arctan2(np.linalg.norm(rax), np.dot(z, n))))
+        loc = Location(tuple(float(v) for v in face), tuple(rax) if np.linalg.norm(rax) > 1e-9 else (1, 0, 0), ang)
+        up = (Align.CENTER, Align.CENTER, Align.MIN)
+
+        def c(r, a, b):
+            return Pos(0, 0, a) * Cylinder(r, b - a, align=up)
+        pin = c(2.5, -sunk - thread + 1.0, -sunk + 0.5) + c(5.0, -sunk, h0 + 0.5) + c(6.6, 0.0, b0) + c(9.3, h0, h1)
+        dp = min(3.0, h1 - h0 - 0.6)
+        pin -= Pos(0, 0, h1 - dp) * extrude(RegularPolygon(2.5, 6, major_radius=False), dp + 1.0)   # (a 5 mm hex)
+        self.shape(f"brg_{name}", loc * Pos(0, 0, b0) * ball_bearing("6800"))
+        return self.shape(f"pin_{name}", loc * pin, probe=False)
 
     def place(self, path, name: str, translate: Sequence = (0.0, 0.0, 0.0), axis: Optional[Sequence] = None,
               angle: Num = 0.0, origin: Optional[Sequence] = None, parameters: Optional[dict] = None,
