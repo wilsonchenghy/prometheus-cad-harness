@@ -633,7 +633,7 @@ STRUCTURE = [{"part": "upper_arm", "material": "PLA",   # ASSUMED: MATERIALS nam
               "fixed": [{"at": [0.0, Y_C, _Z_COL - 4.0], "r": 16}],
               "loads": [{"at": [0.0, Y_C, Z4 + 15.0], "r": 18, "force": [20.0, 0.0, 0.0]}],
               "safety": 2, "max_deflection_mm": 1.0}]  # 1 mm at the elbow: ASSUMED, the operator feels more as slop
-JOINS = [["crank", "servo_7", "servo horn screws (horn not modelled)"],
+JOINS = [["crank", "servo_7", "on the servo's horn (the horn and its screws not modelled)"],
          ["rail", "rail_plate", "M2 screws (not modelled)"], ["rail_plate", "hand", "M2 screws (not modelled)"]] + \
     [[f"carriage_{s}", "rail", "MGN guide: the carriage is captured on its rail"] for s in ("left", "right")] + \
     [[f"jaw_{s}", f"carriage_{s}", "M2 screws (not modelled)"] for s in ("left", "right")] + \

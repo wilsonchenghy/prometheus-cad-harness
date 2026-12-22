@@ -313,6 +313,16 @@ CATALOG: Dict[str, Dict] = {
         "color": "#37474f",
         "elec": {"kind": "battery", "cells": 2, "chem": "lipo", "capacity_mAh": 850, "c_cont": 25, "c_burst": 50},
     },
+    "npf550": {
+        "title": "NP-F550 7.2 V 2600 mAh Li-ion camera pack (2S)", "verified": False,
+        "source": "the common NP-F550 case: 70.6 x 38.2 x 20.5 mm, ~110 g; check the pack you buy",
+        "body": (70.6, 38.2, 20.5), "mount": "slide", "holes": [],
+        "ports": [_plug("terminals", (0.0, 19.1, 10.25), NX, 12, 10, False,
+                        "the two contacts on the slide face: a NP-F dummy plate / sled takes them")],
+        "heat_w": 0.0, "t_max_c": 60, "theta": {"bare": 0.0}, "mass_g": 110,
+        "color": "#26292c",
+        "elec": {"kind": "battery", "cells": 2, "chem": "li-ion", "capacity_mAh": 2600, "c_cont": 2, "c_burst": 3},
+    },
     "reg_pololu_d24v22f5": {
         "title": "Pololu D24V22F5 5 V 2.5 A step-down regulator", "verified": False,
         "source": "Pololu #2858 product page values from memory: 17.8 x 17.8 x 8 mm, pads along one edge",

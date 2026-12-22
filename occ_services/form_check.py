@@ -72,6 +72,51 @@ def _pocket_floor(outer, inner, ax: int, tol: float = 0.05) -> bool:
     return False
 
 
+def skin_breaks(shape, small: float = 20.0, big: float = 300.0, turn_deg: float = 20.0) -> List[Dict]:
+    """Small faces (< ``small`` mm2) on the outer skin of a styled part (one with a freeform face > ``big`` mm2) that
+    meet that freeform face across a sharp edge (>= ``turn_deg``): an inside feature (a standoff, a boss, a screw's
+    hole) breaking through the shell as a crescent or a sliver. A fillet strip is tangent to its neighbours and is not
+    counted. [{"at", "mm2"}] per break (nearby faces grouped). Dec 8: board standoffs sized from an old formula broke
+    through the Microduck's crown, two crescents found by eye an hour later."""
+    free = [f for f in shape.faces() if f.area > big]   # (any skin face, flat or curved: a boss 0.5 mm proud of a
+    #   flat wall is the same mistake as a standoff through a curved crown, Dec 9)
+    if not free:
+        return []
+    fe = {}
+    for f in free:
+        for e in f.edges():
+            fe[hash(e)] = (f, e)
+    depth = _hull_depth(shape)
+    hits = []
+    for f in shape.faces():
+        if f.area >= small:
+            continue
+        c = f.bounding_box().center()                    # (where it is, the same from either kernel: a face's centre
+        for e in f.edges():                              #  of mass moved 2 mm with its parametrisation)
+            got = fe.get(hash(e))
+            if got is None or not got[1].wrapped.IsSame(e.wrapped):
+                continue
+            p = e.position_at(0.5)
+            try:                                         # (on the outer skin: judged by the freeform face's own
+                nf = got[0].normal_at(p)                 #  outward normal - the inner skin reads as inside)
+                if ((c - p).dot(nf) > 0.05                # (standing out past the skin: a recess cut into it - a
+                        and depth(p, nf) <= 1.0           #  screw's spot face - is meant)
+                        and f.normal_at(p).get_angle(nf) >= turn_deg):
+                    hits.append((c, f.area))
+                    break
+            except Exception:
+                continue
+    out: List[Dict] = []
+    for c, a in hits:                                    # (a crescent is a few faces: one break each)
+        for o in out:
+            if (c - bd.Vector(*o["at"])).length < 4.0:
+                o["mm2"] = round(o["mm2"] + a, 1)
+                break
+        else:
+            out.append({"at": [round(c.X, 1), round(c.Y, 1), round(c.Z, 1)], "mm2": round(a, 1)})
+    return out
+
+
 def ledges(shape, skin: float = 1.5) -> List[Dict]:
     """Near-flush steps on the outer skin: parallel same-facing planar faces 0.05-1.2 mm apart whose outlines meet or
     overlap (seen along the normal) and which both lie on the outside (within `skin` of the convex hull), i.e. two
@@ -675,7 +720,7 @@ def looks_report(parts, bought=(), process=None, with_ledges: bool = True, place
                  from_below: bool = True) -> Dict:
     """The assembly's looks measures: {"edge_breaks": [designed parts mostly sharp], "stand_ins": [bought parts that
     are bare boxes], "raw_boxes": [designed parts that are bare boxes], "ledges", "seams" (split faces of one surface),
-    "radius_families" (parts with > FAMILIES_MAX unrelated radii), "share": the length-weighted sharp share}.
+    "share": the length-weighted sharp share}.
     ``parts`` = [(name, shape)]; ``process`` the program's PROCESS (str or {part: process}); ``inside`` (the PCB,
     boards, cables) gives "see_through": those seen through a gap in the shell (see_through())."""
     bought = set(str(x) for x in bought)
@@ -713,10 +758,8 @@ def looks_report(parts, bought=(), process=None, with_ledges: bool = True, place
                     sl = [x for x in seam_lines(s) if x["length"] >= SEAM_MIN_MM]
                     if sl:
                         seams.append({"part": n, "n": len(sl), "length": sl[0]["length"], "at": sl[0]["at"]})
-                    rs = radii(s)
-                    nf = families(rs)
-                    if nf > FAMILIES_MAX:
-                        fams.append({"part": n, "n": nf, "radii": rs[:8]})
+                    #   (no radius-family count: a sloppy mix and a designed one - a joint's R30 with 3 mm edge
+                    #    rounds - differ only to the eye, which the look sheet gives; it blocked the YAM yoke, Dec 9)
                 except Exception:
                     pass
         eb = memo[k]
@@ -743,7 +786,7 @@ def looks_report(parts, bought=(), process=None, with_ledges: bool = True, place
     except Exception:
         seen = []
     return {"edge_breaks": flagged, "see_through": seen, "raw_boxes": raw_boxes, "small_rounds": small, "stand_ins": stand_ins, "ledges": steps,
-            "seams": seams, "radius_families": fams, "near_coaxial": coax,
+            "seams": seams, "near_coaxial": coax,
             "share": round(sharp_mm / outer_mm, 3) if outer_mm else None}
 
 
@@ -1115,4 +1158,77 @@ def connector_clearance(parts, connectors, min_mm3: float = 0.5) -> List[Dict]:
             out.append({"name": str(c.get("name") or f"connector {k + 1}"), "part": c.get("part"), "blocked_by": hit})
         except Exception as e:
             out.append({"name": str(c.get("name") or f"connector {k + 1}"), "part": c.get("part"), "error": str(e)})
+    return out
+
+
+def outline_kinks(shape, min_face: float = 200.0, min_edge: float = 2.0, turn_deg: float = 15.0) -> list:
+    """Where a flat face's outline turns sharply at a curve: an arc (or spline) meeting a line or another arc at an
+    angle instead of tangent - the "boot" a designer never draws (Dec 9: a yoke plate made of a disk and a slanted
+    polygon; the owner caught it, the harness had not). Outer outlines of faces over ``min_face`` mm2; corners where
+    both edges are straight are left alone (a box's corner is a corner). Returns [{"at": (x, y, z), "turn": deg}]."""
+    import math
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    out = []
+    try:
+        faces = shape.faces()
+    except Exception:                                  # noqa: BLE001
+        return out
+    for f in faces:
+        try:
+            if f.geom_type.name != "PLANE" or f.area < min_face:
+                continue
+            edges = [e for e in f.outer_wire().order_edges() if e.length >= min_edge]
+        except Exception:                              # noqa: BLE001
+            continue
+        if len(edges) < 2:
+            continue
+        for i in range(len(edges)):
+            a, b = edges[i - 1], edges[i]
+            if a.geom_type.name == "LINE" and b.geom_type.name == "LINE":
+                continue
+            try:
+                pa, pb = a.position_at(1.0), b.position_at(0.0)
+                if (pa - pb).length > 0.05:
+                    continue
+                ta, tb = a.tangent_at(1.0), b.tangent_at(0.0)
+            except Exception:                          # noqa: BLE001
+                continue
+            c = max(-1.0, min(1.0, ta.dot(tb)))
+            turn = math.degrees(math.acos(c))
+            if turn_deg < turn < 175.0:
+                out.append({"at": (round(pb.X, 1), round(pb.Y, 1), round(pb.Z, 1)), "turn": round(turn, 1)})
+    return out
+
+
+def concave_edges(shape, min_len: float = 3.0) -> list:
+    """The inside corners of a solid: edges whose two faces meet at more than 180 deg inside (where a boss stands on
+    a plate, a beam enters a housing). Returns [{"mid": (x, y, z), "length": mm}]. A professional part rounds them
+    (looks and stress); scdesign.edge_break rounds only the outside ones."""
+    from OCP.BRepClass3d import BRepClass3d_SolidClassifier
+    from OCP.TopAbs import TopAbs_IN
+    from OCP.gp import gp_Pnt
+    out = []
+    try:
+        solid = shape.solids()[0] if shape.solids() else shape
+    except Exception:                                  # noqa: BLE001
+        return out
+    owners: dict = {}                                  # edge -> the faces that share it
+    for f in solid.faces():
+        for e in f.edges():
+            owners.setdefault(e, []).append(f)
+    for e, faces in owners.items():
+        try:
+            if e.length < min_len or len(faces) != 2:
+                continue
+            pm = e.position_at(0.5)
+            n1, n2 = faces[0].normal_at(pm), faces[1].normal_at(pm)
+            if abs(n1.dot(n2)) > 0.995:                # (tangent faces: a seam, not a corner)
+                continue
+            t1 = e.tangent_at(0.5).cross(n1).normalized()   # (across the edge, in face 1: towards it or away)
+            if faces[0].distance_to(pm + t1 * 0.2) > faces[0].distance_to(pm - t1 * 0.2):
+                t1 = -t1                                     # (now pointing away from the edge, into face 1)
+            if n2.dot(t1) > 0.05:                            # (face 2 faces the way face 1 runs on: an inside corner)
+                out.append({"mid": (pm.X, pm.Y, pm.Z), "length": e.length})
+        except Exception:                              # noqa: BLE001
+            continue
     return out

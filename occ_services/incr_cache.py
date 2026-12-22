@@ -399,24 +399,46 @@ def _maybe_prune(every_s: float = 300.0) -> None:
     prune()
 
 
+LIVE = ("daemons", "designs", "journals", "warm", "live")   # (a running build's state: never pruned)
+
+
 def prune(max_gb: Optional[float] = None) -> int:
-    cap = (max_gb if max_gb is not None else float(os.environ.get("PROMETHEUS_INCR_MAX_GB", "4"))) * 1024 ** 3
-    files = []
-    for p in root().rglob("*"):
-        if p.is_file() and p.suffix in (".bin", ".npz", ".json", ".cls", ".key"):
+    """The whole harness cache (every folder beside this one: check results, part exports, SolidCraft bodies, route
+    memos ...) held to one budget, least recently used first: PROMETHEUS_INCR_MAX_GB, else 10 % of the disk's free
+    space (2-20 GB). Only this folder had a cap; the rest grew without one (Dec 8: 2.5 GB on a 95 %-full disk). The
+    live build state (LIVE) is left alone."""
+    import shutil
+    base = root().parent
+    if max_gb is None:
+        if os.environ.get("PROMETHEUS_INCR_MAX_GB"):
+            max_gb = float(os.environ["PROMETHEUS_INCR_MAX_GB"])
+        else:
             try:
-                st = p.stat()
-                files.append((st.st_mtime, st.st_size, p))
+                max_gb = max(2.0, min(20.0, shutil.disk_usage(str(base)).free / 2 ** 30 * 0.10))
             except OSError:
-                pass
-    total = sum(s for _, s, _ in files)
+                max_gb = 4.0
+    cap = max_gb * 1024 ** 3
+    files = []
+    for p in base.rglob("*"):
+        try:
+            rel = p.relative_to(base).parts
+        except ValueError:
+            continue
+        if not rel or any(r in LIVE for r in rel[:2]) or not p.is_file():
+            continue
+        try:
+            st = p.stat()
+            files.append((st.st_atime if st.st_atime > st.st_mtime else st.st_mtime, st.st_size, p))
+        except OSError:
+            pass
+    total = sum(sz for _, sz, _ in files)
     n = 0
-    for _, s, p in sorted(files):
+    for _, sz, p in sorted(files):
         if total <= cap:
             break
         try:
             p.unlink()
-            total -= s
+            total -= sz
             n += 1
         except OSError:
             pass

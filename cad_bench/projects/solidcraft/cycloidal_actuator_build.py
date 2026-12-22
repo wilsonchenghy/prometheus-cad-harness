@@ -39,6 +39,7 @@ def program():
 def build(out_path, connect=False, log=False):
     g = program()
     d = Design(connect=connect, log=log, target=out_path)   # (its warm server and journal: a rebuild replays)
+    d.allow_monolithic = "a gallery design from before Dec 9: not yet linked parts (scdesign.assembly)"
     d.param("INPUT_ANGLE", "0 deg", comment="motor / input shaft angle (the MOTION input)")
     d.param("LOBES", g.LOBES, unit="", comment="ring pins - 1: the reduction")
     d.param("ECC", g.ECC, comment="eccentricity")

@@ -79,6 +79,35 @@ def material_density(material) -> Optional[float]:
     return next((rho for word, rho in MATERIAL_DENSITY if word in m), None) if m else None
 
 
+def _paint_later(copy, cols, bought, stamp, key, extra=(), wait_for=None) -> None:
+    """scraft.paint(copy, cols, bought) in a detached process, then the stamp written: the round does not wait for
+    SolidCraft to open and recompute the copy. A paint of the same copy still running is left to finish."""
+    import subprocess
+    import tempfile
+    lock = copy + ".painting"
+    try:
+        if os.path.exists(lock) and time.time() - os.path.getmtime(lock) < 300:
+            return
+        open(lock, "w").close()
+    except OSError:
+        return
+    fd, args = tempfile.mkstemp(suffix=".json", prefix="paint_")
+    with os.fdopen(fd, "w") as fh:
+        json.dump({"copy": copy, "cols": {k: list(v) for k, v in cols.items()}, "bought": [str(b) for b in bought],
+                   "stamp": stamp, "key": key, "lock": lock,
+                   "extra": [list(e) for e in extra], "wait": wait_for, "t0": time.time()}, fh)
+    code = ("import json, os, sys; sys.path.insert(0, %r); import scraft; a = json.load(open(%r)); os.unlink(%r)\n"
+            "import time\n"   # the extras' STEP files are written after this launches: wait for the build's model.step
+            "while a['extra'] and a['wait'] and time.time() - a['t0'] < 600 and not (os.path.exists(a['wait'])\n"
+            "        and os.path.getmtime(a['wait']) >= a['t0']):\n    time.sleep(2)\n"
+            "try:\n    scraft.paint(a['copy'], {k: tuple(v) for k, v in a['cols'].items()}, a['bought'], extra=a['extra'])\n"
+            "    open(a['stamp'], 'w').write(a['key'])\n"
+            "finally:\n    os.path.exists(a['lock']) and os.unlink(a['lock'])\n") % (os.path.dirname(__file__), args, args)
+    with open(copy + ".paint.log", "w") as log:          # (what went wrong, beside the copy: it runs unseen)
+        subprocess.Popen([sys.executable, "-c", code], start_new_session=True, stdin=subprocess.DEVNULL,
+                         stdout=log, stderr=log)
+
+
 def _mass_properties(parts, ns, keep: Optional[dict] = None) -> dict:
     """Mass, centre of gravity and inertia of the model. Masses: MASSES = {part: grams} for what the designer knows
     (motors, batteries, servos), DENSITY = {part: g/cm3} (or one number) for printed or stock parts, else printed
@@ -233,8 +262,17 @@ def _stance_torques(stance, joints, mass, g: float = 9.81, footprints=None) -> d
         if not feet:
             continue
         xy = np.array([rows[f]["cg"][:2] for f in feet], float)
+        # the split balances the CG's part along the feet's spread (two feet side by side: the lateral part); the
+        # rest is carried by each foot's centre of pressure moving within its sole by the same offset. Point forces
+        # at the feet's CGs alone could not balance a CG forward of both feet, and least squares then pushed a false
+        # side load onto the hip rolls (Dec 8, the Microduck: longer feet "raised" its hip roll torque 0.28 -> 0.32)
+        m_ = xy.mean(axis=0)
+        _, S_, Vt_ = np.linalg.svd(xy - m_)
+        B_ = Vt_[: int((S_ > 1e-6).sum())]
+        cgp = m_ + (B_.T @ (B_ @ (CG[:2] - m_)) if len(B_) else 0.0)
+        cop = np.append(CG[:2] - cgp, 0.0)                 # every foot's centre of pressure offset, mm
         A = np.vstack([np.ones(len(feet)), xy[:, 0], xy[:, 1]])
-        F = np.linalg.lstsq(A, W * np.array([1.0, CG[0], CG[1]]), rcond=None)[0]   # N up at each foot
+        F = np.linalg.lstsq(A, W * np.array([1.0, cgp[0], cgp[1]]), rcond=None)[0]   # N up at each foot
         res = {}
         for j in joints or []:
             if j.get("type", "revolute") != "revolute" or not j.get("axis"):
@@ -254,7 +292,7 @@ def _stance_torques(stance, joints, mass, g: float = 9.81, footprints=None) -> d
             if any(on) and not all(on):
                 for f, fi, o in zip(feet, F, on):
                     if o:
-                        r = (np.asarray(rows[f]["cg"], float) - p) / 1000.0
+                        r = (np.asarray(rows[f]["cg"], float) + cop - p) / 1000.0
                         tau += float(np.dot(np.cross(r, np.array([0.0, 0.0, fi])), d))
             t = round(abs(tau) * fac, 4)
             res[jn] = t
@@ -890,7 +928,8 @@ def _part_key(shape, deflection, check_valid, bought, film):
             shown += repr([c for _, c in solid_colors(shape) or []])
         except Exception:                            # noqa: BLE001
             pass
-        return ic.digest("part", ic.strong_key(shape), lab, shown,
+        return ic.digest("part", "v3", ic.strong_key(shape), lab, shown,   # (v3: stats from before scraft cast
+        #   ShapeFix's result kept a mended body "invalid": its geometry, and so its key, is unchanged, Dec 8)
                          repr(tuple(col) if col is not None and hasattr(col, "__iter__") else col),
                          float(deflection), bool(check_valid), bool(bought), bool(film))
     except Exception:
@@ -899,9 +938,11 @@ def _part_key(shape, deflection, check_valid, bought, film):
 
 def _part_jobs(n_items: int) -> int:
     """how many forked workers the per-part block uses for ``n_items`` parts the cache did not have (1: the serial
-    loop). PROMETHEUS_PART_JOBS (default: min(4, cores)); fewer than 6 parts stay serial (a fork is not free)."""
+    loop). PROMETHEUS_PART_JOBS (default: the cores, ~1.5 GB a worker); fewer than 6 parts stay serial (a fork is not
+    free)."""
     try:
-        j = int(os.environ.get("PROMETHEUS_PART_JOBS", str(min(4, os.cpu_count() or 1))))
+        from machine import workers
+        j = int(os.environ.get("PROMETHEUS_PART_JOBS", "0")) or workers(1.5)
     except ValueError:
         j = 1
     if j <= 1 or n_items < 6 or not hasattr(os, "fork"):
@@ -1561,6 +1602,11 @@ class _Ctx:
 
 
 def run_job(job: dict) -> dict:
+    if os.environ.get("PROMETHEUS_STACKS"):          # a speed hunt: every N s, where the job is (its Python stack)
+        import faulthandler
+        import tempfile
+        _stk = open(os.path.join(tempfile.gettempdir(), f"prometheus_stacks_{os.getpid()}.txt"), "w")
+        faulthandler.dump_traceback_later(float(os.environ["PROMETHEUS_STACKS"]), repeat=True, file=_stk)
     global _PROGRAM_FILE
     code = job.get("code", "")
     out_dir = job.get("out_dir", ".")
@@ -1662,6 +1708,9 @@ def run_job(job: dict) -> dict:
         #                                  run (here, forked, in a check-graph worker; Nov 16: filled only when they
         #                                  forked, a graph worker's poses re-ran every boolean)
         _memo_booleans()                 # (installed after it, every child paid a cold first pose: the dog's MOTION
+    os.environ["PROMETHEUS_DEFER_ROUTES"] = "1" if job.get("defer_routes") else ""   # (a draft round: cable
+    #   routes wait for the full round - the parts round them still move; an env value, so the reactive memo keeps
+    #   the two apart)
     try:                                 #  73 -> 37 s on 4 cores)
         compiled = compile(code, "<generated_model>", "exec")
         if memo_main:
@@ -1716,6 +1765,10 @@ def run_job(job: dict) -> dict:
         except Exception:
             pass
     whole, parts = _collect_shapes(ns)
+    _dn = [str(n) for n, s_ in (ns.get("parts").items() if isinstance(ns.get("parts"), dict) else parts)
+           if getattr(s_, "deferred", False)]       # (the program's own dict: the copies made since lose the mark)
+    if _dn:                                           # (cables a draft round left unrouted: the full round routes them)
+        result["deferred_parts"] = _dn
     _mark("program")
     try:                                         # the work ahead scales with the design: so do the CPU guards
         from memguard import design_scale
@@ -1726,6 +1779,7 @@ def run_job(job: dict) -> dict:
         _scale_cpu_limit(int(job.get("cpu_seconds", 0) or 0), _scale)
         result["cpu_scale"] = _scale
     _emit("program", seconds=result["timings"].get("program"), n_parts=len(parts), scale=_scale)
+    _paints: list = []                               # (SolidCraft copies to paint once the parts are exported)
     _sc = sys.modules.get("scraft")                  # the SolidCraft designs the program read (scraft.parts / values):
     if _sc is not None and getattr(_sc, "LOADED", None):   # beside the build's files, so the person can open the very
         try:                                         # design these parts came from in SolidCraft and edit it there
@@ -1743,16 +1797,21 @@ def run_job(job: dict) -> dict:
                 import hashlib as _hl                # in the viewer's colours (the program's COLORS), so it opens
                 from render_mesh import parse_colors as _pc   # coloured in SolidCraft; painted once per design + scheme
                 _cols = _pc(ns.get("COLORS") or {})
-                _key = _hl.sha1(open(_f, "rb").read() + json.dumps(sorted(_cols.items())).encode()).hexdigest()
+                _extra = ([(n, os.path.join(out_dir, f"{_safe_name(n)}.step")) for n, _s in parts]
+                          if len(_sc.LOADED) == 1 else [])   # (one design: the parts not in it are the program's own)
+                _key = _hl.sha1(open(_f, "rb").read() + json.dumps(sorted(_cols.items())).encode()
+                                + json.dumps(sorted(n for n, _s in parts)).encode()).hexdigest()
                 _stamp = _copy + ".painted"
                 if not (os.path.exists(_copy) and os.path.exists(_stamp) and open(_stamp).read() == _key):
                     _sh.copyfile(_f, _copy)
-                    try:
-                        _sc.paint(_copy, _cols, ns.get("PURCHASED") or ())
-                        with open(_stamp, "w") as _fh:
-                            _fh.write(_key)
-                    except Exception as _e:          # an uncoloured copy is still the design
+                    if os.path.exists(_stamp):       # (an unpainted copy has no stamp: a paint cut short is redone)
+                        os.remove(_stamp)
+                    try:                             # painted in the background: opening the copy headless
+                        _paints.append((_copy, _cols, ns.get("PURCHASED") or (), _stamp, _key, _extra))   # (after
+                        #   the parts' STEP files are written: the program's own parts go into the copy) recomputes its whole
+                    except Exception as _e:          # timeline (26 s of a 75 s round, Dec 7) and nothing in the
                         result.setdefault("check_errors", []).append({"check": "solidcraft_paint", "error": str(_e)[:300]})
+                        #   round reads the colours; an uncoloured copy is still the design until it lands
                 _lstamp = str(_sc.live_colors_file(_f).with_suffix(".key"))   # open in SolidCraft: rebuilt and
                 try:                                 # painted in their own tab (from_script shows a rebuild there at
                     _bt = list(ns.get("PURCHASED") or ()) if isinstance(ns.get("PURCHASED"), (list, tuple, set)) else []
@@ -1951,6 +2010,11 @@ def run_job(job: dict) -> dict:
             _part_put(pk, exported_parts[i], part_corners[i], out_dir, t_glb + t_stats)
     part_corners = [c for c in part_corners if c is not None]
     result["parts"] = exported_parts
+    for _a in _paints:                                   # (the per-part STEP files the copy takes in exist now)
+        try:
+            _paint_later(*_a)
+        except Exception as _e:
+            result.setdefault("check_errors", []).append({"check": "solidcraft_paint", "error": str(_e)[:300]})
     if isinstance(ns.get("PURCHASED"), (list, tuple)):   # (now, not at the end: the early mesh verdict reads it,
         result["purchased"] = [str(x) for x in ns["PURCHASED"]]   # or calls a bought motor's solids a broken part)
     _tensors: dict = {}
@@ -2015,10 +2079,20 @@ def run_job(job: dict) -> dict:
             except Exception:
                 whole = parts[0][1]
 
+        files = job.get("model_files", True)  # (a quick round: no whole-model STEP / GLB - downloads no check
+        if not files:                         #  reads, 14 s of a Microduck round; the full tier writes them. An older
+            for f_ in ("model.step",) + (("model.glb",) if any(p.get("glb") for p in exported_parts)
+                                                    else ()):     # round's are removed: never a stale download)
+                try:
+                    os.remove(os.path.join(out_dir, f_))
+                except OSError:
+                    pass
         if whole is not None:
-            if _export_step(whole, os.path.join(out_dir, "model.step")):
+            if files and _export_step(whole, os.path.join(out_dir, "model.step")):
                 result["model_step"] = "model.step"
-            if not job.get("skip_model_glb") and _export_glb(whole, os.path.join(out_dir, "model.glb"), deflection):
+            if ((files or not any(p.get("glb") for p in exported_parts))   # (the only preview of a design
+                    and not job.get("skip_model_glb")                         #  whose parts have no GLB of their own)
+                    and _export_glb(whole, os.path.join(out_dir, "model.glb"), deflection)):
                 result["model_glb"] = "model.glb"     # (the viewer's checks skip it: it shows each part's own GLB,
                 #                                         and the whole model's was 10 of the robot dog's last 37 s)
             if from_parts:        # the model is its parts together: their stats already describe it (no second analysis)
@@ -2039,7 +2113,8 @@ def run_job(job: dict) -> dict:
                     result["model_solid_count"] = sum(len(sh.solids()) for _, sh in parts)
                 except Exception as e:
                     _check_error("solids", e)
-            if job.get("export_stl", True) and _export_stl(whole, os.path.join(out_dir, "model.stl"), deflection):
+            if job.get("export_stl", True) and _export_stl(whole, os.path.join(out_dir, "model.stl"),
+                                                           deflection):   # (always: the renders are drawn from it)
                 result["model_stl"] = "model.stl"
             spec = ns.get("SPEC")
             if isinstance(spec, dict):
@@ -2068,7 +2143,7 @@ def run_job(job: dict) -> dict:
                 {"check": check, "error": f"{type(e).__name__}: {e}"[:200]}))
             return errs
         key = [whole, [(n, s_) for n, s_ in _parts_all], exported_parts, part_corners, ns.get("SPEC"),
-               job.get("export_stl", True), deflection]                     # (replayed when all of it is the same)
+               job.get("export_stl", True), deflection, job.get("model_files", True)]   # (replayed when all of it is the same)
         check_graph.run_stored(job, "model_export", key, out_dir, result, run)
         return errs
 
@@ -2316,12 +2391,13 @@ def _step_interference(c):
             # or the last ones keep their tessellation volume (a 0.6 mm gap read as 1 % overlap)
             joined = {frozenset((str(j_[0]), str(j_[1]))) for j_ in (ns.get("JOINS") or []) if len(j_) >= 2}
             result["interference"] = confirm_exact(found, dict(parts), budget_s=min(600.0, 15.0 + 10.0 * len(found)),
-                                                   joined=joined)
+                                                   joined=joined, exact_for=set(str(x) for x in (ns.get("PURCHASED") or [])))
         except Exception:
             result["interference"] = _interference(parts, budget_s=float(job.get("interference_budget_s", 20)))
     if result.get("interference"):
         from kinematics import soldered_leads_ok
         result["interference"] = soldered_leads_ok(result["interference"], dict(parts), ns.get("JOINS") or [])
+
 
 
 
@@ -2349,6 +2425,13 @@ def _step_floating(c):
                 result["thin_parts"] = _th
         except Exception as e:
             _check_error('loose_thin', e)
+        try:                                         # a fastener JOINS names must be in the model
+            from kinematics import join_claims
+            _jc = join_claims(parts_all, ns.get("JOINS") if isinstance(ns.get("JOINS"), (list, tuple)) else [])
+            if _jc:
+                result["join_claims"] = _jc
+        except Exception as e:
+            _check_error('join_claims', e)
     _mark("interference_floating")
 
 
@@ -2597,7 +2680,7 @@ def _placeholders_of(ns, parts) -> dict:
 
 
 def _step_form(c):
-    """stacked_faces pass_through edge_breaks stand_ins ledges seams radius_families near_coaxial"""
+    """stacked_faces pass_through edge_breaks stand_ins ledges seams near_coaxial"""
     ns, job, code, result = c.ns, c.job, c.code, c.result
     parts, parts_all, _parts_all, _films = c.parts, c.parts_all, c.parts_all_with_films, c.films
     _boards_found, _att_cache, _tensors, _fn_outputs = c.boards_found, c.att_cache, c.tensors, c.fn_outputs
@@ -2607,7 +2690,10 @@ def _step_form(c):
         if only in (None, "stacked_faces"):
             try:
                 from form_check import stacked_faces
-                sf = stacked_faces(parts, skip=[str(x) for x in (ns.get("PURCHASED") or [])])
+                import incr_cache as _ic             # (unchanged parts: the same answer, from the cache)
+                _sk = [str(x) for x in (ns.get("PURCHASED") or [])]
+                sf = _ic.memo_value("stacked_faces", lambda: stacked_faces(parts, skip=_sk), [s_ for _, s_ in parts],
+                                    [str(n) for n, _ in parts], _sk)
                 if sf:
                     result["stacked_faces"] = sf
             except Exception as e:
@@ -2622,7 +2708,10 @@ def _step_form(c):
                 _el = ns.get("ELECTRICAL") if isinstance(ns.get("ELECTRICAL"), dict) else {}
                 allowed += [(str(w["cable"]), str(t)) for w in (_el.get("wires") or []) if isinstance(w, dict)
                             and w.get("cable") for t in (w.get("through") or [])]
-                pt = pass_through(parts, bought=[str(x) for x in (ns.get("PURCHASED") or [])], allowed=allowed)
+                import incr_cache as _ic
+                _bt = [str(x) for x in (ns.get("PURCHASED") or [])]
+                pt = _ic.memo_value("pass_through", lambda: pass_through(parts, bought=_bt, allowed=allowed),
+                                    [s_ for _, s_ in parts], [str(n) for n, _ in parts], _bt, allowed)
                 if pt:
                     result["pass_through"] = pt
             except Exception as e:
@@ -2656,12 +2745,24 @@ def _step_form(c):
                 result["ledges"] = lr["ledges"]
             if lr.get("seams"):
                 result["seams"] = lr["seams"]
-            if lr.get("radius_families"):
-                result["radius_families"] = lr["radius_families"]
             if lr.get("near_coaxial"):
                 result["near_coaxial"] = lr["near_coaxial"]
         except Exception as e:
             _check_error('edge_breaks', e)
+        try:                                       # an inside feature breaking through a styled shell's skin
+            from form_check import skin_breaks
+            import incr_cache as _ic
+            _sb = []
+            _skip = set(str(x) for x in (ns.get("PURCHASED") or []))
+            for n, s_ in parts:
+                if n in _skip or str(n).startswith(("cable_", "wire_", "plug_", "lead_", "screw_")):
+                    continue
+                for b in _ic.memo_value("skin_breaks.v3", lambda s_=s_: skin_breaks(s_), [s_]) or []:
+                    _sb.append({"part": n, **b})
+            if _sb:
+                result["skin_breaks"] = _sb
+        except Exception as e:
+            _check_error('skin_breaks', e)
 
 
 def _step_connectors(c):
@@ -2852,6 +2953,10 @@ def _step_electrical(c):
             result["electrical"] = elec_report(ns["ELECTRICAL"])
             if parts:
                 result["electrical"]["routes"] = route_report(parts, ns["ELECTRICAL"])
+            if ns.get("FLEX") and ns.get("JOINTS"):
+                from electrical import flex_slack
+                result["electrical"].setdefault("problems", []).extend(
+                    flex_slack(ns["ELECTRICAL"], ns["JOINTS"], ns["FLEX"]))
         except Exception as e:
             result["electrical"] = {"problems": [f"electrical check failed: {type(e).__name__}: {e}"]}
 
@@ -3013,10 +3118,33 @@ def _step_feature_audit(c):
             th_decl = ns.get("THERMAL") if isinstance(ns.get("THERMAL"), dict) else {}
             vented = [w for z in th_decl.get("zones") or [] if float(z.get("vent_mm2", 0) or 0) > 0
                       for w in z.get("walls") or []]
-            result["feature_audit"] = audit(parts, joints=joints or None, order=_str_order(ns.get("ASSEMBLY") or []) or None,
-                                            bought=bought, purpose=fp if isinstance(fp, dict) else None,
-                                            budget_s=float(job.get("audit_budget_s", 60)), envelopes=envs,
-                                            vented=vented)
+            _fk = None
+            try:                                     # (the same parts and declarations: the same answer - 92 s on
+                import incr_cache as _ic              #  the Microduck each full round with nothing changed, Dec 8)
+                import inspect as _insp
+                import feature_audit as _fa
+                import re as _re                      # (no object addresses in the key: they differ every run)
+                _r = lambda v: _re.sub(r" at 0x[0-9a-fA-F]+", "", repr(v))
+                _fk = _ic.digest("feature_audit", _insp.getsource(_fa),
+                                 sorted((str(n), _ic.strong_key(s_)) for n, s_ in parts), _r(joints),
+                                 _r(_str_order(ns.get("ASSEMBLY") or [])), _r(bought), _r(fp), _r(envs),
+                                 _r(vented)) if _ic.enabled() else None
+                _hit = _ic.get_json("feature_audit", _fk) if _fk else None
+            except Exception:
+                _hit = None
+            if _hit is not None:
+                result["feature_audit"] = _hit
+            else:
+                result["feature_audit"] = audit(parts, joints=joints or None,
+                                                order=_str_order(ns.get("ASSEMBLY") or []) or None,
+                                                bought=bought, purpose=fp if isinstance(fp, dict) else None,
+                                                budget_s=float(job.get("audit_budget_s", 60)), envelopes=envs,
+                                                vented=vented)
+                if _fk:
+                    try:
+                        _ic.put_json("feature_audit", _fk, result["feature_audit"])
+                    except Exception:
+                        pass
         except Exception as e:
             result["feature_audit"] = [{"kind": "error", "why": f"feature audit failed: {e}"}]
     _mark("feature_audit")

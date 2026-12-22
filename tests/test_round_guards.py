@@ -85,6 +85,12 @@ def test_scdesign_saves_again_until_the_model_cache_is_kept(tmp_path, monkeypatc
         def __init__(self):
             self.n = 0
 
+        def call(self, tool, **kw):                     # (save lists the bodies: the paint, the made-parts guard)
+            return {"bodies": []}
+
+        def batch(self, commands, **kw):                # (the paint's appearance batch: nothing to paint)
+            return [{} for _ in commands]
+
         def save(self, path, overwrite=True):
             self.n += 1
             if self.n < 3:

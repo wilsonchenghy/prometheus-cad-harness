@@ -94,7 +94,8 @@ NODES: Tuple[Node, ...] = (
     Node("cnc_bed_fit", writes=("cnc", "bed_fit", "process_missing", "choices_missing", "choices"), est_s=1.0,
          checks=("cnc", "bed_fit", "process", "choices")),
     Node("interference", writes=("interference",), view="mirrored", est_s=2.0, occ=True, checks=("interference",)),
-    Node("floating", writes=("floating_parts", "loose_screws", "thin_parts"), view="mirrored", est_s=1.0, checks=("floating", "loose_screws", "thin_parts")),
+    Node("floating", writes=("floating_parts", "loose_screws", "thin_parts", "join_claims"), view="mirrored", est_s=1.0,
+         checks=("floating", "loose_screws", "thin_parts", "join_claims")),
     Node("stance", writes=("stance",), reads=("mass",), est_s=0.2, checks=("stance",)),
     Node("attachment", ctx_out=("att",), est_s=1.0, step="_graph_attachment"),
     Node("motion", writes=("motion", "tendons"), reads=("mass", "stance"),
@@ -106,9 +107,9 @@ NODES: Tuple[Node, ...] = (
          seconds_as="form", est_s=0.5, checks=("stacked_faces",)),
     Node("pass_through", writes=("pass_through",), step="_step_form", ctx_set=(("form_only", "pass_through"),), occ=True,
          seconds_as="form", est_s=0.5, checks=("pass_through",)),
-    Node("looks", writes=("sharp_share", "edge_breaks", "stand_ins", "ledges", "seams", "radius_families",
-                         "near_coaxial"), step="_step_form", ctx_set=(("form_only", "looks"),), seconds_as="form", est_s=2.0,
-         checks=("edge_breaks", "stand_ins", "ledges", "seams", "radius_families", "near_coaxial")),
+    Node("looks", writes=("sharp_share", "edge_breaks", "stand_ins", "ledges", "seams",
+                         "near_coaxial", "skin_breaks"), step="_step_form", ctx_set=(("form_only", "looks"),), seconds_as="form", est_s=2.0,
+         checks=("edge_breaks", "stand_ins", "ledges", "seams", "near_coaxial", "skin_breaks")),
     Node("connectors", writes=("connectors",), checks=("connectors",)),
     Node("boards", writes=("boards",), est_s=0.5, checks=("boards",)),
     Node("thermal", writes=("thermal",), checks=("thermal",)),
@@ -1086,12 +1087,13 @@ class Graph:
             heavy = [n for n in heavy if n != self.keep_here]    # boolean-bound node runs here, after the forks
             light = sorted((n for n in ready if n not in heavy and n != self.keep_here),
                            key=lambda n: (n not in crit_anc, NODES.index(BY_NAME[n])))
-            if self.keep_here in ready and not light:
-                light = [self.keep_here]
+            if self.keep_here in ready:                      # (the long node kept here goes before the short ones:
+                light = [self.keep_here] + light             #  after them it started 6 s late and ended the round)
             waiting = [n for n in heavy if n in pending]
             while (self.idle and self.jobs > 1 and len(running) < self.jobs - 1
                    and (crit_started[0] or self.critical not in pending)
-                   and not any(est[n] > IDLE_EST_S for n in waiting)):     # before the short checks: it is a tail
+                   and (self.jobs > 3 or not any(est[n] > IDLE_EST_S for n in waiting))):   # (with workers to
+                #   spare it starts at once: the model export, 12 s, waited behind the checks and ended the round)
                 task = self.idle.pop(0)                          # the runner's own work: in a free worker
                 key = f"idle:{len(self._idle_nodes)}"
                 node = Node(key)
@@ -1262,8 +1264,10 @@ class Graph:
     def _fork(self, node: Node):
         if not hasattr(os, "fork"):                             # (Windows: every node runs in this process)
             return None, None
-        if sys.platform == "darwin" and "manifold3d" in sys.modules:   # (macOS: a child forked after manifold3d's TBB pool
-            return None, None                                   # started dies with SIGTRAP; run it here, as kinematics.fork_safe)
+        # (macOS: a child that uses manifold3d after the parent started its TBB pool dies with SIGTRAP. Such a child
+        #   gets a manifold3d that raises _ManifoldHere and the node runs again here; the rest still run in parallel -
+        #   refusing every fork once any round had loaded it made a warm worker check one node at a time, 26 s, Dec 8)
+        stub = sys.platform == "darwin" and "manifold3d" in sys.modules
         if sys.platform == "darwin":                            # (macOS: Objective-C refuses forked children otherwise)
             os.environ.setdefault("OBJC_DISABLE_INITIALIZE_FORK_SAFETY", "YES")
         self._payload_path(node.name)                           # (the folder exists before the child needs it)
@@ -1288,11 +1292,15 @@ class Graph:
                         os.nice(NICE_OFF_PATH)
                     except OSError:
                         pass
+                if stub:
+                    sys.modules["manifold3d"] = _NoManifold("manifold3d")
                 try:
                     run = (self._run_idle(self._idle_nodes[node.name][1]) if node.name.startswith("idle:")
                            else execute(node, self))
                     payload = pickle.dumps(("ok", run.delta, run.errors, run.ctx_out, run.ns_read, run.job_read,
                                             run.undeclared, run.seconds, run.files, run.mesh_stats), protocol=4)
+                except _ManifoldHere:
+                    payload = pickle.dumps(("here",), protocol=4)
                 except BaseException:
                     payload = pickle.dumps(("crash", traceback.format_exc()[-1500:]), protocol=4)
                 with open(self._payload_path(node.name), "wb") as f:      # (a pipe would block on a big answer)
@@ -1351,6 +1359,15 @@ class Graph:
                 os.remove(self._payload_path(name))
             except Exception:
                 msg = None
+            if (msg and msg[0] == "here") or (msg is None and sys.platform == "darwin" and "manifold3d" in sys.modules
+                                               and os.WIFSIGNALED(status)
+                                               and os.WTERMSIG(status) in (4, 5, 6, 10, 11)):   # (macOS: a native
+                #   library unsafe after fork - manifold3d's TBB, a kernel's pool - killed the child: run it here, as
+                #   every node ran here before forks were allowed with manifold3d loaded)
+                run = (self._run_idle(self._idle_nodes[name][1]) if name.startswith("idle:")
+                       else execute(BY_NAME[name], self))
+                out.append((name, run))
+                continue
             if msg and msg[0] == "ok":
                 (_, run.delta, run.errors, run.ctx_out, run.ns_read, run.job_read, run.undeclared, run.seconds,
                  run.files, run.mesh_stats) = msg
@@ -1369,6 +1386,18 @@ class Graph:
                 run.errors = [{"check": name, "error": f"check worker failed: {why}"[-200:]}]
             out.append((name, run))
         return out
+
+
+class _ManifoldHere(BaseException):
+    """a forked check needed manifold3d (macOS: unsafe there): the node runs again in the parent. A BaseException,
+    so a check's own ``except Exception`` cannot turn it into a wrong answer"""
+
+
+class _NoManifold(type(sys)):
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        raise _ManifoldHere(name)
 
 
 def _runner(c):
@@ -1604,11 +1633,8 @@ def _default_jobs(job: dict) -> int:
             return max(1, int(v))
         except ValueError:
             pass
-    try:
-        n = len(os.sched_getaffinity(0))
-    except Exception:
-        n = os.cpu_count() or 1
-    return max(1, min(4, n))
+    from machine import workers
+    return workers(1.5)                                  # (was at most 4: the cloud's containers)
 
 
 def run_stored(job: dict, name: str, key, out_dir: str, result: dict, fn: Callable[[], list]) -> bool:

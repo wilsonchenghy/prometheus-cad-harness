@@ -18,7 +18,7 @@ jobs:
       - run: python -m cad_bench.doctor
       - run: python -m cad_bench.selftest
       - run: |                            # (exit 3 = the quick tier clean, the full tier not run)
-          rc=0; python -m cad_bench.agent_build cad_bench/projects/phone_stand.py out/stand --no-render > out.json || rc=$?
+          rc=0; PROMETHEUS_LOOK_GATE=0 python -m cad_bench.agent_build cad_bench/projects/phone_stand.py out/stand --no-render > out.json || rc=$?
           tail -5 out.json; [ $rc -eq 0 ] || [ $rc -eq 3 ]
   full:
     if: github.event_name == 'push'

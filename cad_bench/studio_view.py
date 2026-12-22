@@ -71,6 +71,11 @@ REVIEW_IMAGES = ("render.png", "views_color.png", "views.png", "exploded.png", "
                  "schematic.png", "look.png")
 
 
+
+def mem_cap_gb(full: bool) -> float:
+    from occ_services.studio import mem_cap_gb as cap      # (one rule for every build path)
+    return cap(full)
+
 def _now() -> float:
     return round(time.time(), 3)
 
@@ -897,7 +902,7 @@ class Builder:
         self._stage(n, "geometry", "Building the model...")
         if self.geom is None:
             self.geom = GeomWorker()
-        mem = float(os.getenv("STUDIO_FULL_MEM_GB" if self.full else "STUDIO_QUICK_MEM_GB", "8" if self.full else "4"))
+        mem = mem_cap_gb(self.full)
         gjob = {"code": job["code"], "out_dir": str(d), "deflection": 0.05, "mem_gb": mem, "program_file": st.source,
                 "cpu_s": int(os.getenv("STUDIO_BUILD_TIMEOUT", "240")), **({"no_session": True} if self.no_session else {})}
         stall = {"hit": False}
@@ -1595,7 +1600,7 @@ class MotionSweeper:
         w = threading.Thread(target=watch, daemon=True)
         w.start()
         t = time.time()
-        rep = self.geom.run({"frames": frames, "deflection": 0.05, "mem_gb": float(os.getenv("STUDIO_QUICK_MEM_GB", "4")),
+        rep = self.geom.run({"frames": frames, "deflection": 0.05, "mem_gb": mem_cap_gb(False),
                              "cpu_s": int(os.getenv("STUDIO_BUILD_TIMEOUT", "240")) * 2}, lambda: job["cancelled"])
         done.set()
         w.join()
@@ -1652,7 +1657,7 @@ class LookRenderer:
             return
         w = job["worker"] = GeomWorker()
         try:
-            rep = w.run({"code": code, "look": look, "mem_gb": float(os.getenv("STUDIO_QUICK_MEM_GB", "4")),
+            rep = w.run({"code": code, "look": look, "mem_gb": mem_cap_gb(False),
                          "cpu_s": int(os.getenv("STUDIO_BUILD_TIMEOUT", "240"))}, lambda: job["cancelled"])
         finally:
             w.close()
@@ -1711,7 +1716,7 @@ class ParamProber:
             return
         w = job["worker"] = GeomWorker()                # (its own worker, closed after: no memory kept idle)
         try:
-            rep = w.run({"code": code, "probes": probes, "budget_s": job["budget_s"], "mem_gb": float(os.getenv("STUDIO_QUICK_MEM_GB", "4")),
+            rep = w.run({"code": code, "probes": probes, "budget_s": job["budget_s"], "mem_gb": mem_cap_gb(False),
                          "cpu_s": int(os.getenv("STUDIO_BUILD_TIMEOUT", "240"))}, lambda: job["cancelled"])
         finally:
             w.close()

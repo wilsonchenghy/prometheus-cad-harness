@@ -222,10 +222,11 @@ def test_a_build_hands_back_the_solidcraft_design(tmp_path):
     assert sc and (tmp_path / "out" / sc[0]["file"]).exists()
 
 
-def test_the_solidcraft_instruction_only_when_asked():
+def test_the_solidcraft_instruction_by_default():
     import ai_prompts_v2 as a
     assert "SOLIDCRAFT" in a.user_message_v2("a hinged box, in SolidCraft please")
-    assert "SOLIDCRAFT" not in a.user_message_v2("a hinged box")
+    assert "SOLIDCRAFT" in a.user_message_v2("a hinged box")          # (the default engine since Dec 10)
+    assert "SOLIDCRAFT" not in a.user_message_v2("a hinged box, in build123d")
 
 
 def test_loft_sweep_shell_pattern_build_what_build123d_builds(tmp_path):
@@ -598,9 +599,9 @@ def test_the_screw_library_is_packaged_for_solidcraft(tmp_path):
 
 def test_paint_colours_every_body_but_the_probes(tmp_path):
     import shutil
-    sc = tmp_path / "phone_stand.sc"
-    shutil.copy(STAND, sc)
-    n = scraft.paint(sc, {"base": (55, 71, 79)})
+    sc = tmp_path / "glass_bottle.sc"                 # (one design: the phone stand is linked parts since Dec 9,
+    shutil.copy(os.path.join(os.path.dirname(STAND), "glass_bottle.sc"), sc)   #  its bodies in its part files)
+    n = scraft.paint(sc, {"bottle": (55, 71, 79)})
     with scraft.Session(design=str(sc)) as s:
         bodies = [b["name"] for b in s.call("inspect_design")["bodies"]]
     assert n == len([b for b in bodies if not b.endswith("#probe")]) > 0

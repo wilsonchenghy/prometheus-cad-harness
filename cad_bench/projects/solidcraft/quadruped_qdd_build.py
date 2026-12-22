@@ -21,6 +21,9 @@ from build123d import Pos, Rot, Location, Plane, Cylinder, Box, Compound, Axis  
 from pcad import (ak60_6, ak60_holes, AK60_6, timing_pulley, ball_bearing, socket_head_screw, hex_nut,  # noqa: E402
                   tapered_link, BELTS, safe_fillet)
 from boards import board                                                     # noqa: E402
+from pathlib import Path                                                     # noqa: E402
+import scraft                                                                # noqa: E402
+import scdesign                                                              # noqa: E402
 from scdesign import Design                                                  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -107,16 +110,56 @@ def _perp(n):
     return (1, 0, 0) if abs(n[0]) < 0.9 else (0, 0, 1)
 
 
-def build(out_path, connect=False, log=False):
-    d = Design(connect=connect, log=log)
-    d.param("ABAD", "0 deg", comment="hip ab/ad, + = foot outward (every leg)")
-    d.param("HIP", f"{HIP0} deg", comment="hip pitch, + = knee back (front legs), mirrored on the rear legs")
-    d.param("KNEE", f"{KNEE0} deg", comment="knee, relative to the thigh; standing -104 deg")
-    d.param("RATIO", f"{RATIO}", unit="", comment="knee belt reduction: HTD5M 32 T / 20 T")
-    for nm, v, why in (("THIGH", THIGH, "hip axis to knee axis (informational: the parts are drawn to it)"),
-                       ("SHANK", SHANK, "knee axis to foot centre (informational)")):
-        d.param(nm, v, comment=why)
+# The robot is an assembly of linked part files (out_path's sidecar, linked/): the body (with each leg's fixed abad
+# housing) and, per leg, its abad, thigh, shank and drive-pulley groups, posed by joints that follow ABAD / HIP /
+# KNEE. leg() and body() draw into a Router that sends each body's commands to its group's design, and the pose moves
+# at the end of leg() become the joints. An edit re-runs only the designs it touches; each leg builds in its own
+# process (all the cores).
+GROUPS = {
+    "knee": ["shank", "shin", "foot", "pulley_knee", "bearing_knee_shank", "bearing_knee_pulley", "screw_pulley_knee"],
+    "drive": ["pulley_drive", "screw_pulley_drive", "motor_knee_output"],
+    "thigh": ["thigh_link", "thigh_cover", "cap_knee", "knee_pin", "screw_knee_pin", "screw_rail", "nut_rail",
+              "belt_knee", "motor_knee", "screw_knee_mount", "screw_hip_hub", "motor_hip_output"],
+    "abad": ["motor_hip", "cap_hip", "screw_hip_mount", "hip_bracket", "screw_abad_hub", "motor_abad_output"],
+}
+TAGS = ((1, 1, "front_left"), (1, -1, "front_right"), (-1, 1, "rear_left"), (-1, -1, "rear_right"))
+POSE = ("ABAD", "HIP", "KNEE")
 
+
+class Router:
+    """one Design's interface over several: each call goes to the design of the body it names (first argument), a
+    call naming no body (a cutting tool) to the design last used"""
+    def __init__(self, designs: dict, where):
+        self.designs, self.where, self.cur = designs, where, None
+
+    def _pick(self, a, k):
+        x = a[0] if a else k.get("name")
+        if isinstance(x, (list, tuple)) and x:
+            x = x[0]
+        if isinstance(x, str):
+            g = self.where(x.split("#")[0])
+            if g is not None:
+                self.cur = g
+        return self.designs[self.cur]
+
+    def move(self, *a, **k):
+        if k.get("axis") is not None and any(p in str(k.get("angle", "")) for p in POSE):
+            return None                                 # (the pose: the assembly's joints)
+        return self._pick(a, k).move(*a, **k)
+
+    def __getattr__(self, attr):
+        def call(*a, **k):
+            return getattr(self._pick(a, k), attr)(*a, **k)
+        return call
+
+
+def _names(tag=None):
+    if tag is None:
+        return ["body"] + [n for *_, t in TAGS for n in _names(t)]
+    return [f"{g}_{tag}" for g in ("base",) + tuple(GROUPS)]
+
+
+def _actuators():
     ak = ak60_6()
     boss = Pos(0, 0, -3.0) * Cylinder(AK60_6["boss_r"], 6.0)          # the output boss, z -6..0
     ak_out = boss
@@ -125,9 +168,60 @@ def build(out_path, connect=False, log=False):
     ak = ak - boss
     for hx, hy in ak60_holes("housing"):                             # the rear-face M3 holes (the drawn model has
         ak = ak - Pos(hx, hy, AK60_6["can_rear"]) * Cylinder(1.25, 6.0)   # only the front ones)
-    for sx, sy, tag in ((1, 1, "front_left"), (1, -1, "front_right"), (-1, 1, "rear_left"), (-1, -1, "rear_right")):
-        leg(d, sx, sy, tag, ak, ak_out)
-    body(d)
+    return ak, ak_out
+
+
+def build_group(job):
+    """one leg's five designs (or the body's) built and saved (the assembly adopts what they saved)"""
+    t, side, log = job
+    subs = {nm: Design(target=Path(side) / f"{nm}.sc", log=log) for nm in (["body"] if t is None else _names(t[2]))}
+    if t is None:
+        r = Router(subs, lambda body: None if body.startswith("_") else "body")
+        r.cur = "body"
+        body(r)
+    else:
+        sx, sy, tag = t
+        owner = {f"{base}_{tag}": f"{g}_{tag}" for g, bases in GROUPS.items() for base in bases}
+        r = Router(subs, lambda body: None if body.startswith("_") else owner.get(body, f"base_{tag}"))
+        r.cur = f"base_{tag}"
+        leg(r, sx, sy, tag, *_actuators())
+    for nm, sub in subs.items():
+        sub.save(Path(side) / f"{nm}.sc")
+        sub.close()
+
+
+def build(out_path, connect=False, log=False):
+    out_path = Path(out_path).resolve()
+    side = scraft.sidecar(out_path) / "linked"
+    side.mkdir(parents=True, exist_ok=True)
+    scdesign.in_processes(build_group, [(t, str(side), log) for t in TAGS] + [(None, str(side), log)])
+    d = Design(target=out_path, connect=connect, log=log)
+    d.param("ABAD", "0 deg", comment="hip ab/ad, + = foot outward (every leg)")
+    d.param("HIP", "0 deg", comment="hip pitch, + = knee back (front legs), mirrored on the rear legs")
+    d.param("KNEE", "0 deg", comment="knee, relative to the thigh; standing -104 deg")
+    d.param("RATIO", f"{RATIO}", unit="", comment="knee belt reduction: HTD5M 32 T / 20 T")
+    for nm, v, why in (("THIGH", THIGH, "hip axis to knee axis (informational: the parts are drawn to it)"),
+                       ("SHANK", SHANK, "knee axis to foot centre (informational)")):
+        d.param(nm, v, comment=why)
+    for nm in _names():
+        d.adopt(side / f"{nm}.sc")
+        d.place(side / f"{nm}.sc", nm, keep_names=True)
+    for g in ["body"] + [f"base_{t}" for *_, t in TAGS]:
+        d.run("occurrence.ground", occurrence=f"{g}:1", grounded=True)
+
+    def joint(a, b, pt, axis, xdir, value, name):
+        o = {"point": [float(c) for c in pt], "z": [float(c) for c in axis], "x": [float(c) for c in xdir]}
+        d.run("joint.create", type="revolute", a=dict(o, occurrence=f"{a}:1"), b=dict(o, occurrence=f"{b}:1"),
+              values=[value], flip=True, angle=0, name=name)   # (angle 0: no half turn; the parts as drawn at 0)
+    for sx, sy, t in TAGS:
+        S = lambda x, y, z: (sx * x, sy * y, z)
+        neg = "" if sx > 0 else "-1 * "
+        joint(f"base_{t}", f"abad_{t}", (0, sy * YA, 0), (1, 0, 0), (0, 1, 0), "ABAD" if sy > 0 else "-1 * ABAD", f"abad_{t}")
+        joint(f"abad_{t}", f"thigh_{t}", S(XH, 0, 0), (0, 1, 0), (1, 0, 0), f"{neg}HIP", f"hip_{t}")
+        joint(f"thigh_{t}", f"knee_{t}", S(XH, 0, -THIGH), (0, 1, 0), (1, 0, 0), f"{neg}KNEE", f"knee_{t}")
+        joint(f"thigh_{t}", f"drive_{t}", S(XH, 0, 0), (0, 1, 0), (1, 0, 0), f"{neg}KNEE * RATIO", f"drive_{t}")
+    for nm, v in (("HIP", HIP0), ("KNEE", KNEE0)):     # (the joints were made at zero, the parts as drawn: a joint
+        d.run("parameters.change", name=nm, expression=f"{v} deg")   # snaps its part to the pose at once)
     d.save(out_path)
     notes = list(d.notes)
     d.close()

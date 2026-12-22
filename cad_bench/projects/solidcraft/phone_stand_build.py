@@ -29,6 +29,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "..", "..", "occ_services"))
 
 from build123d import Pos, Rot                                         # noqa: E402
 from pcad import socket_head_screw, hex_nut, tap_drill_d, clearance_hole_d   # noqa: E402
+import scdesign                                                        # noqa: E402
 from scdesign import Design                                            # noqa: E402
 
 # the program's numbers (phone_stand.py): each becomes a SolidCraft parameter of the same name
@@ -55,8 +56,23 @@ DIMS = [
 ]
 
 
+GROUPS = ["base", "ballast", "feet", "cradle", "kickstand", "hinge"]   # each a linked part file (scdesign.assembly)
+INPUTS = {n: (f"{v!r} mm" if isinstance(v, float) else v) for n, v, _ in DIMS}
+INPUTS.update({"NOTCH": (0, ""), "ORIENT": "0 deg", "TILT0": "55 deg", "TILT_STEP": "8 deg",
+               # (the derived values the program reads back, as expressions on the assembly too)
+               "BASE_Z0": "FOOT_H", "BASE_Z1": "FOOT_H + BASE_T", "HZ": "BASE_Z1 + 6 mm",
+               "TILT": "TILT0 + NOTCH * TILT_STEP"})
+
+
 def build(out_path, connect=False, log=False):
-    d = Design(connect=connect, log=log, target=out_path)   # (its warm server and journal: a rebuild replays)
+    """the stand as linked parts, built in parallel; the assembly's parameters (INPUTS) are pushed into every part
+    that declares them, so an edit still flows through the whole stand"""
+    return scdesign.assembly(out_path, build_part, GROUPS, INPUTS, connect=connect, log=log)
+
+
+def build_part(job):
+    group, out_path, log = job
+    d = Design(log=log, target=out_path)   # (its warm server and journal: a rebuild replays)
     for name, v, why in DIMS:
         d.param(name, v, comment=why)
     d.param("BASE_Z0", "FOOT_H", comment="bottom of the base")
@@ -89,60 +105,10 @@ def build(out_path, connect=False, log=False):
     def kick_pose(body, sfx):
         d.move(body, axis=(0, 1, 0), angle="KPHI" + sfx, origin=(0, 0, 0), translate=("PX" + sfx, 0, "PZ" + sfx))
 
-    # ---- base -------------------------------------------------------------------------------------------------
-    base = d.profile("base", [("BASE_X0", "-BASE_W / 2"), ("BASE_X1", "-BASE_W / 2"), ("BASE_X1", "BASE_W / 2"),
-                              ("BASE_X0", "BASE_W / 2")], "BASE_R", "BASE_T", z0="FOOT_H")
-    tools = []
-    for s in (1, -1):                                       # hinge knuckles |y| 22..34 on a web down to the base
-        tools += [d.cylinder(None, 6.0, 12.0, (0, 22.0 if s > 0 else -34.0, "HZ"), "Y"),
-                  d.box(None, (12.0, 12.0, "HZ - BASE_Z1 + 2 mm"), (0, s * 28.0, "(BASE_Z1 - 2 mm + HZ) / 2"))]
-    d.fuse(base, *tools)
-    d.cut(base, d.cylinder(None, "PIN_D / 2", 80.0, (0, -40.0, "HZ"), "Y"))
-    for i in range(4):                                      # the notch the foot drops into, relieved where the bar
-        d.cut(base, d.cylinder(None, "FOOT_R", 52.0, (f"FX{i}", -26.0, "BASE_Z1"), "Y"))   # comes in at its angle
-        k = kick_local(d.tmp("kick"))
-        kick_pose(k, str(i))
-        d.cut(base, k)
-    d.cut(base, d.box(None, (8.0, 9.0, "BASE_T + 2 mm"), (5.0, 0, "BASE_Z0 + BASE_T / 2")),     # cable slot,
-          d.box(None, ("9 mm - BASE_X0 + 2 mm", 9.0, 4.01), ("(BASE_X0 + 9 mm) / 2", 0, "BASE_Z0 + 2 mm")))  # channel
-    d.cut(base, *[d.rounded_rect(None, "BAL_X1 - BAL_X0 + 2 * PLATE_FIT", "BAL_YO - BAL_YI + 2 * PLATE_FIT",
-                                 "PLATE_R + PLATE_FIT", 8.01, ("(BAL_X0 + BAL_X1) / 2", f"{s} * (BAL_YI + BAL_YO) / 2"),
-                                 z0="BASE_Z0 - 0.01 mm")
-                  for s in (1, -1)])
-    d.edge_break(base, 2.0, keep=lambda e: e["mid"][2] < 3.0 + 0.05)   # the bed face's border stays sharp
-
-    # ---- ballast plates, feet ---------------------------------------------------------------------------------
-    for k, s in enumerate((1, -1)):
-        pl = d.rounded_rect(f"ballast_{k}", "BAL_X1 - BAL_X0", "BAL_YO - BAL_YI", "PLATE_R", 8.0,
-                            ("(BAL_X0 + BAL_X1) / 2", f"{s} * (BAL_YI + BAL_YO) / 2"), z0="BASE_Z0")
-        d.edge_break(pl, 0.5, chamfer=True)                  # a cut steel plate: deburred, 0.5 x 45 all round
-        d.cut(pl, *[d.cylinder(None, 3.2, 3.21, (f"(BAL_X0 + BAL_X1) / 2 + {dx} mm", f"{s} * (BAL_YI + BAL_YO) / 2",
-                                                 "BASE_Z0 - 0.01 mm")) for dx in (-18, 18)])
-    for k, (x, y) in enumerate((("FEET_XF", "FEET_Y"), ("FEET_XF", "-FEET_Y"), ("FEET_XR", "FEET_Y"),
-                                ("FEET_XR", "-FEET_Y"))):
-        d.cylinder(f"foot_{k}", "FEET_D / 2", "FOOT_H", (x, y, 0))
-
-    # ---- cradle, in its own frame (X' up the plate, Z' out of the front face, origin on the hinge axis) --------
-    cr = d.profile("cradle", [(6.0, "-CR_W / 2"), ("CR_L", "-CR_W / 2"), ("CR_L", "CR_W / 2"), (6.0, "CR_W / 2")],
-                   ["CR_R_LOW", "CR_R_TOP", "CR_R_TOP", "CR_R_LOW"], "CR_T", z0="-CR_T")
-    d.fuse(cr, *[d.box(None, (6.0, 13.0, "CR_T"), (3.0, s * 14.5, "-CR_T / 2")) for s in (1, -1)],
-           d.cylinder(None, 5.5, 13.0, (0, 8.0, 0), "Y"), d.cylinder(None, 5.5, 13.0, (0, -21.0, 0), "Y"))
-    d.cut(cr, d.cylinder(None, 6.6, 13.2, (0, 21.4, 0), "Y"), d.cylinder(None, 6.6, 13.2, (0, -34.6, 0), "Y"))
-    d.cut(cr, d.cylinder(None, "PIN_D / 2", 80.0, (0, -40.0, 0), "Y"))
-    d.fuse(cr, d.box(None, (4.0, "CR_W", "LEDGE_D"), ("LX - 2 mm", 0, "LEDGE_D / 2")),                    # ledge
-           d.box(None, ("LIP + 4 mm", "CR_W", 3.0), ("LX + (LIP - 4 mm) / 2", 0, "LEDGE_D - 1.5 mm")))    # lip
-    d.cut(cr, d.box(None, (4.2, 14.0, "LEDGE_D - 3 mm + 2 mm"), ("LX - 2 mm", 0, "(LEDGE_D - 5 mm) / 2")))  # USB-C
-    d.cut(cr, d.box(None, ("LX - 10 mm", 14.0, 2.01), ("(10 mm + LX) / 2", 0, -1.0)))       # recess: the plug's room
-    lugs = []
-    for s in (1, -1):                                       # kickstand lugs |y| 24..32
-        lugs += [d.cylinder(None, 6.0, 8.0, ("KICK_A", 24.0 if s > 0 else -32.0, "KICK_Z"), "Y"),
-                 d.box(None, (12.0, 8.0, "-KICK_Z - CR_T + 1 mm"), ("KICK_A", s * 28.0, "(KICK_Z - CR_T) / 2 + 0.5 mm"))]
-    d.fuse(cr, *lugs)
-    d.cut(cr, d.cylinder(None, "PIN_D / 2", 80.0, ("KICK_A", -40.0, "KICK_Z"), "Y"))
-    d.edge_break(cr, 1.0, keep=lambda e: e["mid"][0] < 7.0)    # the hinge knuckles stay crisp
-
-    # ---- the phone (built flat at the origin, as the program's _phone), then on the ledge ----------------------
-    ph = d.rounded_rect("phone", "PL", "PW", 9.0, "PT")
+    def ballast_holes():                                   # the ballast screws' centres (base taps, plate clearances)
+        for k, s in enumerate((1, -1)):
+            for j, dx in enumerate((-18, 18)):
+                yield k, j, f"(BAL_X0 + BAL_X1) / 2 + {dx} mm", f"{s} * (BAL_YI + BAL_YO) / 2", "BASE_Z0 + 3.2 mm"
 
     def cradle_pose(bodies):
         """cradle_at: Plane(origin=(0, 0, HZ), x_dir=U, z_dir=N), U = (-cos t, 0, sin t), N = (sin t, 0, cos t):
@@ -150,29 +116,83 @@ def build(out_path, connect=False, log=False):
         d.move(bodies, axis=(1, 0, 0), angle=180.0, origin=(0, 0, 0))
         d.move(bodies, axis=(0, 1, 0), angle="180 deg + TILT", origin=(0, 0, 0), translate=(0, 0, "HZ"))
 
-    d.move(ph, axis=(0, 0, 1), angle="ORIENT", origin=(0, 0, 0), translate=("LX + TALL / 2", 0, 0))
-    cradle_pose([cr, ph])
+    if group == "base":
+        base = d.profile("base", [("BASE_X0", "-BASE_W / 2"), ("BASE_X1", "-BASE_W / 2"), ("BASE_X1", "BASE_W / 2"),
+                                  ("BASE_X0", "BASE_W / 2")], "BASE_R", "BASE_T", z0="FOOT_H")
+        tools = []
+        for s in (1, -1):                                   # hinge knuckles |y| 22..34 on a web down to the base
+            tools += [d.cylinder(None, 6.0, 12.0, (0, 22.0 if s > 0 else -34.0, "HZ"), "Y"),
+                      d.box(None, (12.0, 12.0, "HZ - BASE_Z1 + 2 mm"), (0, s * 28.0, "(BASE_Z1 - 2 mm + HZ) / 2"))]
+        d.fuse(base, *tools)
+        d.cut(base, d.cylinder(None, "PIN_D / 2", 80.0, (0, -40.0, "HZ"), "Y"))
+        for i in range(4):                                  # the notch the foot drops into, relieved where the bar
+            d.cut(base, d.cylinder(None, "FOOT_R", 52.0, (f"FX{i}", -26.0, "BASE_Z1"), "Y"))   # comes in at its angle
+            k = kick_local(d.tmp("kick"))
+            kick_pose(k, str(i))
+            d.cut(base, k)
+        d.cut(base, d.box(None, (8.0, 9.0, "BASE_T + 2 mm"), (5.0, 0, "BASE_Z0 + BASE_T / 2")),     # cable slot,
+              d.box(None, ("9 mm - BASE_X0 + 2 mm", 9.0, 4.01), ("(BASE_X0 + 9 mm) / 2", 0, "BASE_Z0 + 2 mm")))  # channel
+        d.cut(base, *[d.rounded_rect(None, "BAL_X1 - BAL_X0 + 2 * PLATE_FIT", "BAL_YO - BAL_YI + 2 * PLATE_FIT",
+                                     "PLATE_R + PLATE_FIT", 8.01, ("(BAL_X0 + BAL_X1) / 2", f"{s} * (BAL_YI + BAL_YO) / 2"),
+                                     z0="BASE_Z0 - 0.01 mm")
+                      for s in (1, -1)])
+        d.edge_break(base, 2.0, keep=lambda e: e["mid"][2] < 3.0 + 0.05)   # the bed face's border stays sharp
+        for k, j, cx, cy, z in ballast_holes():
+            d.cut(base, d.cylinder(None, tap_drill_d("M3") / 2, 8.0, (cx, cy, z)))
 
-    # ---- kickstand: pivot on the cradle, foot in the notch (follows NOTCH) -------------------------------------
-    ks = kick_local("kickstand")
-    d.edge_break(ks, 1.0)
-    kick_pose(ks, "")
-
-    # ---- bought parts: hinge bolts (M4 x 70) and nyloc nuts, ballast screws ------------------------------------
-    d.shape("screw_hinge", Pos(0, -34.0, 0) * Rot(90, 0, 0) * socket_head_screw("M4", 70, thread="cosmetic"))
-    d.shape("nut_hinge", Pos(0, 34.0, 0) * Rot(-90, 0, 0) * hex_nut("M4"))
-    d.move(["screw_hinge", "nut_hinge"], translate=(0, 0, "HZ"))
-    d.shape("screw_kick", Pos(0, -32.0, 0) * Rot(90, 0, 0) * socket_head_screw("M4", 70, thread="cosmetic"))
-    d.shape("nut_kick", Pos(0, 32.0, 0) * Rot(-90, 0, 0) * hex_nut("M4"))
-    d.move(["screw_kick", "nut_kick"], translate=("PX", 0, "PZ"))
-    for k, s in enumerate((1, -1)):
-        for j, dx in enumerate((-18, 18)):
-            cx, cy, z = f"(BAL_X0 + BAL_X1) / 2 + {dx} mm", f"{s} * (BAL_YI + BAL_YO) / 2", "BASE_Z0 + 3.2 mm"
+    if group == "ballast":                                  # steel plates in the base's pockets, screwed up into it
+        for k, s in enumerate((1, -1)):
+            pl = d.rounded_rect(f"ballast_{k}", "BAL_X1 - BAL_X0", "BAL_YO - BAL_YI", "PLATE_R", 8.0,
+                                ("(BAL_X0 + BAL_X1) / 2", f"{s} * (BAL_YI + BAL_YO) / 2"), z0="BASE_Z0")
+            d.edge_break(pl, 0.5, chamfer=True)              # a cut steel plate: deburred, 0.5 x 45 all round
+            d.cut(pl, *[d.cylinder(None, 3.2, 3.21, (f"(BAL_X0 + BAL_X1) / 2 + {dx} mm", f"{s} * (BAL_YI + BAL_YO) / 2",
+                                                     "BASE_Z0 - 0.01 mm")) for dx in (-18, 18)])
+        for k, j, cx, cy, z in ballast_holes():
+            d.cut(f"ballast_{k}", d.cylinder(None, clearance_hole_d("M3") / 2, 8.0, (cx, cy, z)))
             nm = f"screw_ballast_{k}{j}"
             d.shape(nm, Rot(180, 0, 0) * socket_head_screw("M3", 8, thread="pilot"))
             d.move(nm, translate=(cx, cy, z))
-            d.cut(base, d.cylinder(None, tap_drill_d("M3") / 2, 8.0, (cx, cy, z)))
-            d.cut(f"ballast_{k}", d.cylinder(None, clearance_hole_d("M3") / 2, 8.0, (cx, cy, z)))
+
+    if group == "feet":
+        for k, (x, y) in enumerate((("FEET_XF", "FEET_Y"), ("FEET_XF", "-FEET_Y"), ("FEET_XR", "FEET_Y"),
+                                    ("FEET_XR", "-FEET_Y"))):
+            d.cylinder(f"foot_{k}", "FEET_D / 2", "FOOT_H", (x, y, 0))
+
+    if group == "cradle":                                   # in its own frame (X' up the plate, Z' out of the front
+        cr = d.profile("cradle", [(6.0, "-CR_W / 2"), ("CR_L", "-CR_W / 2"), ("CR_L", "CR_W / 2"),   # face, origin
+                                  (6.0, "CR_W / 2")],                                               # on the hinge)
+                       ["CR_R_LOW", "CR_R_TOP", "CR_R_TOP", "CR_R_LOW"], "CR_T", z0="-CR_T")
+        d.fuse(cr, *[d.box(None, (6.0, 13.0, "CR_T"), (3.0, s * 14.5, "-CR_T / 2")) for s in (1, -1)],
+               d.cylinder(None, 5.5, 13.0, (0, 8.0, 0), "Y"), d.cylinder(None, 5.5, 13.0, (0, -21.0, 0), "Y"))
+        d.cut(cr, d.cylinder(None, 6.6, 13.2, (0, 21.4, 0), "Y"), d.cylinder(None, 6.6, 13.2, (0, -34.6, 0), "Y"))
+        d.cut(cr, d.cylinder(None, "PIN_D / 2", 80.0, (0, -40.0, 0), "Y"))
+        d.fuse(cr, d.box(None, (4.0, "CR_W", "LEDGE_D"), ("LX - 2 mm", 0, "LEDGE_D / 2")),                    # ledge
+               d.box(None, ("LIP + 4 mm", "CR_W", 3.0), ("LX + (LIP - 4 mm) / 2", 0, "LEDGE_D - 1.5 mm")))    # lip
+        d.cut(cr, d.box(None, (4.2, 14.0, "LEDGE_D - 3 mm + 2 mm"), ("LX - 2 mm", 0, "(LEDGE_D - 5 mm) / 2")))  # USB-C
+        d.cut(cr, d.box(None, ("LX - 10 mm", 14.0, 2.01), ("(10 mm + LX) / 2", 0, -1.0)))       # recess: the plug's room
+        lugs = []
+        for s in (1, -1):                                   # kickstand lugs |y| 24..32
+            lugs += [d.cylinder(None, 6.0, 8.0, ("KICK_A", 24.0 if s > 0 else -32.0, "KICK_Z"), "Y"),
+                     d.box(None, (12.0, 8.0, "-KICK_Z - CR_T + 1 mm"), ("KICK_A", s * 28.0, "(KICK_Z - CR_T) / 2 + 0.5 mm"))]
+        d.fuse(cr, *lugs)
+        d.cut(cr, d.cylinder(None, "PIN_D / 2", 80.0, ("KICK_A", -40.0, "KICK_Z"), "Y"))
+        d.edge_break(cr, 1.0, keep=lambda e: e["mid"][0] < 7.0)    # the hinge knuckles stay crisp
+        ph = d.rounded_rect("phone", "PL", "PW", 9.0, "PT")   # (built flat at the origin, as the program's _phone)
+        d.move(ph, axis=(0, 0, 1), angle="ORIENT", origin=(0, 0, 0), translate=("LX + TALL / 2", 0, 0))
+        cradle_pose([cr, ph])
+
+    if group == "kickstand":                                # pivot on the cradle, foot in the notch (follows NOTCH)
+        ks = kick_local("kickstand")
+        d.edge_break(ks, 1.0)
+        kick_pose(ks, "")
+
+    if group == "hinge":                                    # bought: hinge bolts (M4 x 70) and nyloc nuts
+        d.shape("screw_hinge", Pos(0, -34.0, 0) * Rot(90, 0, 0) * socket_head_screw("M4", 70, thread="cosmetic"))
+        d.shape("nut_hinge", Pos(0, 34.0, 0) * Rot(-90, 0, 0) * hex_nut("M4"))
+        d.move(["screw_hinge", "nut_hinge"], translate=(0, 0, "HZ"))
+        d.shape("screw_kick", Pos(0, -32.0, 0) * Rot(90, 0, 0) * socket_head_screw("M4", 70, thread="cosmetic"))
+        d.shape("nut_kick", Pos(0, 32.0, 0) * Rot(-90, 0, 0) * hex_nut("M4"))
+        d.move(["screw_kick", "nut_kick"], translate=("PX", 0, "PZ"))
     d.save(out_path)
     notes = list(d.notes)
     d.close()

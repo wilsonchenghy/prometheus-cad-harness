@@ -803,19 +803,19 @@ _JOB_WFD: dict = {"fd": None}                           # (the job child's reply
 
 
 def _probe_workers() -> int:
-    """forks for the parameter probe: the cores but one (STUDIO_VIEW_PROBE_WORKERS), at most 3, and no more than the
-    memory available holds at ~2.5 GB a fork (each fork has the job's whole memory limit)"""
+    """forks for the parameter probe: the cores but one (STUDIO_VIEW_PROBE_WORKERS), no more than the memory holds at
+    ~2.5 GB a fork (each fork has the job's whole memory limit; was at most 3, and the memory read Linux-only)"""
     try:
-        k = max(1, int(os.getenv("STUDIO_VIEW_PROBE_WORKERS", "0")) or min(3, (os.cpu_count() or 2) - 1))
+        k = int(os.getenv("STUDIO_VIEW_PROBE_WORKERS", "0"))
     except ValueError:
         return 1
+    if k > 0:
+        return k
     try:
-        with open("/proc/meminfo") as f:
-            avail = next(int(x.split()[1]) for x in f if x.startswith("MemAvailable:")) / 1024 ** 2   # GB
-        k = min(k, max(1, int(avail // 2.5)))
-    except (OSError, StopIteration, ValueError):
-        pass
-    return k
+        from occ_services.machine import workers
+    except ImportError:
+        from machine import workers
+    return workers(2.5, spare=1)
 
 
 def _die_with_parent() -> None:

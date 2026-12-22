@@ -229,9 +229,74 @@ def main(prog: str, out: str, drawings: bool = False, render: bool = True, log: 
         print(json.dumps(summary, indent=1))
         _log(log, summary, t_wall, failed=True)            # a failed round is a round too
         return 1
+    if quick and os.environ.get("PROMETHEUS_BACKGROUND_FULL", "1") != "0":
+        try:                                            # the full tier queued behind the draft round (its findings
+            _background_full(prog, out, summary)        #  come with the next round): no wait for its slow checks
+        except Exception as e:
+            summary["background_full_error"] = f"{type(e).__name__}: {e}"
     print(json.dumps(summary, indent=1, default=str))
     _log(log, summary, t_wall)
     return rc
+
+
+def _version(prog: str) -> str:
+    """the program and the Python files beside it (its build scripts), as one hash"""
+    import hashlib
+    h = hashlib.sha1()
+    d = Path(prog).resolve().parent
+    for f in sorted([Path(prog).resolve()] + [q for q in d.glob("*.py") if q.resolve() != Path(prog).resolve()]):
+        try:
+            h.update(f.name.encode() + f.read_bytes())
+        except OSError:
+            pass
+    return h.hexdigest()[:16]
+
+
+def _background_full(prog: str, out: str, summary: dict) -> None:
+    """The full tier as a queue behind the draft rounds (Dec 8, the owner: work that is not useful at once waits).
+    The last background full round's findings join this round's summary ("full_tier": for this version or an
+    earlier one); then a full round of this version starts detached into out/.full (one at a time: a run for an older
+    version is stopped). PROMETHEUS_BACKGROUND_FULL=0 turns it off."""
+    import signal
+    import subprocess
+    full = Path(out) / ".full"
+    full.mkdir(parents=True, exist_ok=True)
+    ver = _version(prog)
+    done = full / "summary.json"
+    if done.exists():
+        try:
+            meta = json.loads((full / "version.json").read_text())
+            txt = done.read_text()
+            res = json.JSONDecoder().raw_decode(txt[txt.index("{"):])[0]
+            fb = [str(f) for f in res.get("feedback") or []]
+            summary["full_tier"] = {"for": "this version" if meta.get("version") == ver else "an earlier version",
+                                    "age_s": round(time.time() - done.stat().st_mtime), "ok": res.get("ok"),
+                                    "feedback": fb[:12]}
+            if meta.get("version") == ver and fb:
+                summary["feedback"] = list(summary.get("feedback") or []) + [f"[full tier] {f}" for f in fb]
+        except Exception:
+            pass
+    if summary.get("full_tier", {}).get("for") == "this version":
+        return                                          # (this version's full round is done: nothing to queue)
+    pidf = full / "pid.json"
+    try:
+        run = json.loads(pidf.read_text())
+        os.kill(int(run["pid"]), 0)                     # still running
+        if run.get("version") == ver:
+            summary.setdefault("full_tier", {})["running"] = "this version"
+            return
+        os.killpg(int(run["pid"]), signal.SIGTERM)      # (an older version's: this one replaces it)
+    except Exception:
+        pass
+    cmd = (f"{sys.executable!r} -m cad_bench.agent_build {str(prog)!r} {str(full / 'out')!r} --full --no-view "
+           f"> {str(full / 'summary.part')!r} 2>/dev/null; mv {str(full / 'summary.part')!r} {str(done)!r} && "
+           f"echo '{json.dumps({'version': ver})}' > {str(full / 'version.json')!r}")
+    env = dict(os.environ, PROMETHEUS_BACKGROUND_FULL="0")
+    p = subprocess.Popen(["/bin/sh", "-c", cmd], cwd=str(Path(__file__).resolve().parents[1]), env=env,
+                         start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
+    pidf.write_text(json.dumps({"pid": p.pid, "version": ver}))
+    summary.setdefault("full_tier", {})["running"] = "this version (started)"
 
 
 def _watch_stop(out: str, since: float) -> None:
@@ -404,11 +469,12 @@ def run_round(prog: str, out: str, drawings: bool = False, render: bool = True, 
     return summary, (2 if summary["feedback"] else (3 if quick else 0))
 
 
-LOOK_DIRS = {"iso": (1.0, -1.0, 0.7), "front": (0.0, -1.0, 0.1), "right": (1.0, 0.0, 0.1), "back": (0.0, 1.0, 0.1),
-             "left": (-1.0, 0.0, 0.1), "top": (0.0, -0.05, 1.0)}
+LOOK_DIRS = {"iso": (1.0, -1.0, 0.7), "front": (0.0, -1.0, 0.0), "right": (1.0, 0.0, 0.0), "back": (0.0, 1.0, 0.0),
+             "left": (-1.0, 0.0, 0.0), "top": (0.0, -0.05, 1.0)}   # (side views true orthographic, as a drawing's: a
+#   0.1 tilt showed every flat top edge-on as a dark strip that read as a ledge on every part - Dec 9, the owner)
 
 
-def look(prog: str, out: str, ref: str = None, size: int = 420, views=("iso", "front", "right", "back", "left"),
+def look(prog: str, out: str, ref: str = None, size: int = 420, views=("iso", "front", "right", "back", "left", "top"),
          hide=()) -> int:
     """the --look tier: the program's parts shaded in ``views`` (LOOK_DIRS names or "x,y,z"), no checks"""
     import os
@@ -421,6 +487,8 @@ def look(prog: str, out: str, ref: str = None, size: int = 420, views=("iso", "f
     out_p.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
     os.environ["STUDIO_LOOK"] = "1"
+    os.environ.setdefault("PROMETHEUS_DEFER_ROUTES", "1")   # (a look is the shapes: no cable routes - 20 routes were
+    #   33 s of a 66 s Microduck look round, Dec 9; the checked tiers route them)
     summary = {"ok": False, "tier": "look", "checked": False}
     try:
         import fastmove                 # (Location * shape without a discarded B-rep copy: same shapes)
@@ -468,18 +536,274 @@ def look(prog: str, out: str, ref: str = None, size: int = 420, views=("iso", "f
                         + "\n")
         except OSError:
             pass
-    _look_sheet(items, views, size, ref).save(out_p / "look.png")
+    sc_design = g.get("SC_DESIGN")                     # a SolidCraft design: the look is SolidCraft's own render
+    shot_ok = False                                     #  (cad_bench.sc_shot, ~0.3 s a view: what the app shows -
+    if sc_design and os.environ.get("LOOK_SC_SHOT", "1") != "0" and not ref:   # real bought parts, colours, edges;
+        try:                                            #  Dec 10, the owner: "use this as the harness default")
+            from cad_bench.sc_shot import VIEWS, shot
+            from PIL import Image as _Im, ImageDraw as _Dr
+            vs = [v for v in views if v in VIEWS]
+            sheet = _Im.new("RGB", (size * len(vs), size), "white")
+            for i_, v in enumerate(vs):
+                f_ = str(out_p / f"_shot_{v}.png")
+                shot(str(sc_design), f_, *VIEWS[v], size=size)
+                im_ = _Im.open(f_).convert("RGB")
+                _Dr.Draw(im_).text((6, 6), v, fill=(40, 40, 40))
+                sheet.paste(im_, (i_ * size, 0))
+                os.remove(f_)
+            sheet.save(out_p / "look.png")
+            shot_ok = True
+            summary["look_renderer"] = "solidcraft"
+        except BaseException as e:                      # noqa: BLE001  (no moving joint, an old SolidCraft: the mesh
+            summary["sc_shot_error"] = str(e)[:200]     #  render below)
+    if not shot_ok:
+        _look_sheet(items, views, size, ref).save(out_p / "look.png")
+    not_ready = []                                      # (fasteners first: a design shown to a person without the
+    try:                                                #  screws JOINS names is not a design yet - Dec 9, the owner;
+        import kinematics                               #  the check is a contact test, ~1 s)
+        t_j = time.time()
+        jc = kinematics.join_claims([(n, s_) for n, s_ in parts.items() if s_ is not None],
+                                    g.get("JOINS") if isinstance(g.get("JOINS"), (list, tuple)) else [])
+        not_ready = [f"{c['a']} - {c['b']}: \"{c['how']}\" but no {c['kind']} touches both" for c in jc]
+        summary["fasteners_s"] = round(time.time() - t_j, 2)
+    except Exception as e:                              # noqa: BLE001
+        summary["fasteners_error"] = str(e)[:200]
+    if os.environ.get("FORM_PROBES") == "1":            # (narrow form probes - sharp edges, bulk - are tools to call
+        pass                                            #  when a view round shows something: cad_bench.form_probe;
+    try:                                                #  not gates every round, Dec 10 the owner) RED FLAG: a made
+        if os.environ.get("FORM_PROBES") != "1":        #  part that reads unfinished (Dec 9, the
+            raise _SkipProbes()
+        t_f = time.time()                               #  owner: "if any user sees that they will give up forever"):
+        bought = [str(p_) for p_ in (g.get("PURCHASED") or [])]   # sharp edges - blocks unioned, shells creased
+        form_ok = g.get("FORM_OK") if isinstance(g.get("FORM_OK"), dict) else {}   # into each other, edges unbroken
+        for n, s_ in parts.items():
+            if s_ is None or n in form_ok or any(n == b_ or n.startswith(b_) for b_ in bought):
+                continue
+            sc_, worst = sharp_edges(s_)
+            if sc_ > SHARP_RED:
+                not_ready.append(f"RED FLAG {n}: sharp-edge score {sc_:.1f} (a finished part ~0-1): it reads as "
+                                 f"blocks unioned or unfinished - longest sharp edges (mm, at): {worst}. Draft it in "
+                                 f"views (scdesign.view_solid) and edge_break it, or one shell (link_shell); a sharp "
+                                 f"edge a job needs: FORM_OK = {{{n!r}: \"why\"}}")
+        proc = g.get("PROCESS") if isinstance(g.get("PROCESS"), dict) else {}
+        for n, segs in named:                           # BULK: solid thicker than the part's process needs
+            if n in form_ok or any(n == b_ or n.startswith(b_) for b_ in bought) or n not in parts:
+                continue
+            ms = [m for m, _ in segs if m is not None]
+            if not ms:
+                continue
+            import trimesh as _tm
+            pr = str(proc.get(n, "fdm"))
+            mx = BULK_MAX.get(pr, 12.0)
+            sh, tk = bulk(_tm.util.concatenate(ms), mx)
+            if sh > 0.25:
+                not_ready.append(f"BULK {n}: {sh:.0%} of its surface backs onto solid thicker than {mx:g} mm (its "
+                                 f"process {pr!r}; thickest {tk:.0f} mm): hollow it (shell), pocket it, thin it, "
+                                 f"or make it from bent sheet - set PROCESS for how it is made; FORM_OK if the mass "
+                                 f"is its job")
+        summary["form_s"] = round(time.time() - t_f, 2)
+    except _SkipProbes:
+        pass
+    except Exception as e:                              # noqa: BLE001
+        import traceback as _tb
+        summary["form_error"] = _tb.format_exc()[-600:]
+    try:                                                # (joints held from one side: named for the review - a wrist
+        import kinematics, trimesh                      #  may be, a shoulder or an elbow carrying the arm should not)
+        t_s = time.time()
+        mesh_of = {n: trimesh.util.concatenate([m for m, _ in segs if m is not None]) for n, segs in named
+                   if any(m is not None for m, _ in segs)}
+        js = g.get("JOINTS") if isinstance(g.get("JOINTS"), (list, tuple)) else []
+        one = kinematics.one_sided_joints(mesh_of, js)
+        if one:
+            summary["one_sided_joints"] = [o["joint"] for o in one]
+        summary["structure_s"] = round(time.time() - t_s, 2)
+    except Exception as e:                              # noqa: BLE001
+        summary["structure_error"] = str(e)[:200]
+    try:                                                # bolted parts seated: a JOINS entry naming screws whose two
+        import numpy as _np                             #  parts stand apart (the YAM wrist 1.0 mm off J4's flange,
+        from scipy.spatial import cKDTree as _KD        #  the screws bridging the gap - Dec 9)
+        mesh_of2 = {n: [m for m, _ in segs if m is not None] for n, segs in named}
+        for j_ in (g.get("JOINS") if isinstance(g.get("JOINS"), (list, tuple)) else []):
+            if len(j_) < 3 or "screw" not in str(j_[2]).lower() or j_[0] not in mesh_of2 or j_[1] not in mesh_of2:
+                continue
+            import trimesh as _tm
+            ma, mb = (_tm.util.concatenate(mesh_of2[k]) for k in j_[:2])
+            gap_ = float(_KD(ma.sample(15000)).query(mb.sample(15000))[0].min())
+            if gap_ > 0.2:
+                not_ready.append(f"{j_[0]} - {j_[1]}: \"{j_[2]}\" but they stand {gap_:.2f} mm apart - seat them")
+    except Exception as e:                              # noqa: BLE001
+        summary["seat_error"] = str(e)[:200]
+    try:                                                # (every junction close: look at junctions.png too)
+        t_j2 = time.time()
+        nj = junction_sheet(named, out_p / "junctions.png")
+        summary["junctions"] = {"n": nj, "sheet": str(out_p / "junctions.png") if nj else None,
+                                "s": round(time.time() - t_j2, 2)}
+    except Exception as e:                              # noqa: BLE001
+        summary["junctions_error"] = str(e)[:200]
+    summary["review_checklist"] = REVIEW_CHECKLIST     # (the look is judged by eye, as an engineer does: one glance
+    #   at look.png against the reference catches what n-squared geometry checks were slow and noisy at; Dec 9)
+    if not_ready:
+        summary["not_ready"] = not_ready
     if _REACTIVE_LAST:
         summary["reactive"] = dict(_REACTIVE_LAST)
     summary.update({"ok": True, "review_views": [str(out_p / "look.png")], "n_parts": len(items),
                     "glb": str(out_p / "look.glb") if (out_p / "look.glb").exists() else None,
                     "views": list(views), "timings": {"program": round(t_prog, 1), "mesh": round(t_mesh, 1),
                                                       "look": round(time.time() - t0 - t_prog - t_mesh, 1)},
-                    "next": "nothing was checked: when the look fits the brief and the reference, run the quick tier"})
+                    "next": (f"NOT READY TO SHOW: {len(not_ready)} item(s) in not_ready (fasteners the joins name, parts "
+                             "that read as boxes): fix them before anyone sees it; then go through review_checklist"
+                             if not_ready else "go through review_checklist on look.png AND every close-up in junctions.png (a "
+                             "glance, as an engineer); when it all holds, run the quick tier")})
     print(json.dumps(summary, indent=1))
     return 4
 
 
+SHARP_RED = 1.5                                         # (a made part's sharp-edge score above this reads unfinished)
+
+
+def junction_sheet(named, path, gap: float = 1.5, radius: float = 45.0, most: int = 16) -> int:
+    """every place two parts meet (surfaces within ``gap``), each rendered CLOSE (the parts within ``radius`` of it)
+    in a sheet: what a whole-model view hides - a lip, a ledge, an offset, a sliver (Dec 9: a yoke's disc rode out
+    under it as a lip and an offset base were called fine from a thumbnail, twice). Returns the number shown."""
+    import numpy as np
+    import trimesh
+    from PIL import Image, ImageDraw
+    from scipy.spatial import cKDTree
+    from occ_services.render_mesh import color_render
+    meshes, cols = {}, {}
+    for n, segs in named:
+        b = str(n).split("#")[0]
+        if b.startswith(("screw", "_")) or b.endswith("probe"):
+            continue                                   # (screws meet everything: their joins are the fastener gate's)
+        ms = [m for m, _ in segs if m is not None and len(m.faces)]
+        if not ms:
+            continue
+        meshes[n] = trimesh.util.concatenate(ms)
+        c0 = segs[0][1]
+        if c0 is None:
+            cols[n] = (200, 200, 200)
+        else:                                          # (0..1 floats from a part's own colours, or 0..255)
+            c0 = [float(x) for x in list(c0)[:3]]
+            cols[n] = tuple(int(round(x * 255)) if max(c0) <= 1.0 else int(x) for x in c0)
+    names = list(meshes)
+    pts = {n: meshes[n].sample(2500) for n in names}
+    trees = {n: cKDTree(pts[n]) for n in names}
+    found = []
+    bought = ("motor", "flange", "brg", "bearing", "rail", "carriage", "pinion", "rack", "nut", "washer")
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            if str(a).split("#")[0].startswith(bought) and str(b).split("#")[0].startswith(bought):
+                continue                               # (two bought parts meeting: their maker designed that)
+            lo = np.maximum(meshes[a].bounds[0], meshes[b].bounds[0]) - gap
+            hi = np.minimum(meshes[a].bounds[1], meshes[b].bounds[1]) + gap
+            if (lo > hi).any():
+                continue
+            d_, _ = trees[a].query(pts[b], distance_upper_bound=gap)
+            near = pts[b][np.isfinite(d_)]
+            if len(near) < 3:
+                continue
+            while len(near):                           # (one junction per contact patch 2 x radius across)
+                c = near[0]
+                take = np.linalg.norm(near - c, axis=1) < 2 * radius
+                found.append((len(near[take]), a, b, near[take].mean(axis=0)))
+                near = near[~take]
+    found.sort(key=lambda r: -r[0])
+    found = found[:most]
+    if not found:
+        return 0
+    allc = np.vstack([m.bounds.mean(axis=0) for m in meshes.values()]).mean(axis=0)
+    tile, ncol = 320, 4
+    sheet = Image.new("RGB", (ncol * tile, ((len(found) + ncol - 1) // ncol) * tile), "white")
+    for k, (_, a, b, c) in enumerate(found):
+        crop = []
+        for n, m in meshes.items():
+            keep = (np.linalg.norm(m.triangles - c, axis=2) < radius).all(axis=1)   # (whole triangles only:
+            #   a long one with its centre inside streaked across the crop)
+            if keep.any():
+                sub = m.submesh([np.nonzero(keep)[0]], append=True)
+                crop.append((n, sub))
+        out = c - allc
+        out = out / (np.linalg.norm(out) or 1.0)
+        dr = tuple(float(x) for x in (out + np.array([0.3, -0.3, 0.5])))
+        im = color_render(crop, size=tile - 4, colors={n: cols[n] for n, _ in crop}, direction=dr)
+        ImageDraw.Draw(im).text((6, 6), f"{a} | {b}", fill=(30, 30, 30))
+        sheet.paste(im, ((k % ncol) * tile, (k // ncol) * tile))
+    sheet.save(path)
+    return len(found)
+
+
+BULK_MAX = {"fdm": 10.0, "sla": 8.0, "sheet": 4.0, "cast": 12.0, "cnc": 15.0, "machined": 15.0, "turned": 40.0,
+            "wood": 40.0}                               # (a made part's thickest sensible solid section, mm, by process)
+
+
+def bulk(mesh, max_t: float, n: int = 1500):
+    """(share, thickest): the share of a part's surface (sampled) whose solid behind it, measured by a ray straight
+    in, is thicker than ``max_t``, and the thickest such section (mm). A designer hollows, pockets or thins a part
+    by its process; solid blocks are a beginner's (Dec 9, the owner: a YAM wrist web 36 thick 'unnecessarily
+    thick ... should not have needed me to step in'). ~0.05 s a part."""
+    import numpy as np
+    pts, fi = mesh.sample(n, return_index=True)
+    nr = mesh.face_normals[fi]
+    org = pts - nr * 1e-3
+    loc, ri, _ = mesh.ray.intersects_location(org, -nr, multiple_hits=False)
+    if not len(ri):
+        return 0.0, 0.0
+    t = np.linalg.norm(loc - org[ri], axis=1)
+    thick = t[t > max_t]
+    return float(len(thick)) / n, float(t.max())
+
+
+def sharp_edges(shape, deg: float = 20.0):
+    """(score, edges): the length of a part's sharp edges - two faces meeting at over ``deg`` with no round between,
+    hole rims left out (circles, cylinders under r 8) - over the square root of its area, and the longest of them
+    as (length, mid point). A finished part rounds every edge but its mating faces': 0 for a bracket drawn in views
+    and edge-broken, ~1 for a good beam link; blocks unioned, creases where shells meet and unbroken edges 2-5
+    (the YAM copy, Dec 9). Flat faces alone are no defect: a bent bracket is 70 % flat."""
+    import math
+    owners = {}
+    for f in shape.faces():
+        for e in f.edges():
+            owners.setdefault(e, []).append(f)
+    area = sum(f.area for f in shape.faces())
+    rows = []
+    for e, fl in owners.items():
+        if len(fl) != 2 or e.geom_type.name == "CIRCLE" or e.length <= 3.0:
+            continue
+        if any(f.geom_type.name == "CYLINDER" and (f.radius or 1e9) < 8.0 for f in fl):
+            continue
+        p = e.position_at(0.5)
+        try:
+            a = fl[0].normal_at(p).get_angle(fl[1].normal_at(p))
+        except Exception:                               # noqa: BLE001
+            continue
+        if deg < a < 180.0 - 1e-3:
+            rows.append((round(e.length, 1), tuple(round(c, 1) for c in p)))
+    rows.sort(reverse=True)
+    return (sum(r[0] for r in rows) / math.sqrt(area) if area else 0.0), rows[:4]
+
+
+class _SkipProbes(Exception):
+    """the look tier's narrow form probes are off by default (FORM_PROBES=1 runs them; cad_bench.form_probe on demand)"""
+
+
+REVIEW_CHECKLIST = [                                    # the bar: would a designer with 10 years' experience make this
+    "0 The question for every part: would an engineer with 10 years' experience ship this? Not 'is anything broken'",
+    #   (no reference needed - most designs have none; Dec 9, the owner)
+    "1 Structure first: every feature has a job; joints held on both sides; load paths short",
+    "2 One form language: the same section family and corner radius family on every part",
+    "3 Proportions: beams as wide as the housings they meet; no thin rod into a fat can",
+    "4 Outlines: tangent lines and arcs (scdesign.hull_outline), no kinks or boot-shaped bulges",
+    "5 Bought parts real (the maker's model) and housed: no bare motor cans, no grey stand-in boxes",
+    "6 Fasteners drawn at every join: screws, clearance holes, counterbores where a head would sit proud",
+    "7 Edges broken outside, inside corners not knife-sharp where a part is seen",
+    "8 Seams and gaps deliberate and even; nothing floating; nothing poking through a skin",
+    "9 A product palette: one body colour, one dark, one sparing accent; bought parts in their own colours",
+    "10 Part by part (cad_bench.part_round): no lumps of material beyond the job, no parts that read as blocks unioned",
+    "12 Members on their load path: a beam between a clevis's tines runs centred between them, a link joins its "
+    "joints along the line between them; any offset has a stated reason (Dec 9: a forearm hugging one tine)",
+    "11 Every junction looked at CLOSE (a crop where two parts or two features meet): no lip, ledge, sliver or step - "
+    "a whole-arm view hides them (Dec 9: a disc wider than the yoke rode out under it as a lip, called fine from afar)",
+]
 _REACTIVE_LAST: dict = {}
 _T_WALL = [0.0]                                         # when this command started (a dead worker's round is logged too)
 
@@ -492,7 +816,7 @@ def hexrgb(h):
     return (0.62, 0.64, 0.68)
 
 
-def _look_sheet(items, views=("iso", "front", "right", "back", "left"), size: int = 420, ref: str = None,
+def _look_sheet(items, views=("iso", "front", "right", "back", "left", "top"), size: int = 420, ref: str = None,
                 quiet: bool = True):
     """the look tier's sheet: ``items`` [(mesh or shape, rgb)] shaded by subd.look in each view (LOOK_DIRS names or
     "x,y,z"), one square tile a view, the reference photo (ref) first at the same height"""
@@ -841,7 +1165,7 @@ def _warm_cli() -> int:
     """run this command in a warm worker (occ_services/warm_runner.py: libraries and harness already imported), its
     stdout / stderr this process's own; None when there is no warm server (then it runs here, as before)"""
     import os
-    if os.environ.get("STUDIO_WARM_INNER") or os.environ.get("STUDIO_WARM", "1") == "0":
+    if os.environ.get("STUDIO_WARM_INNER"):            # (always warm: no switch back to the cold path - Dec 10)
         return None
     try:
         import warm_runner
@@ -875,10 +1199,79 @@ def _warm_cli() -> int:
     return p.returncode
 
 
+def _design_files(prog: str) -> list:
+    """the files a design is: the program and the build scripts beside it (a SolidCraft design's *_build.py)"""
+    d = Path(prog).resolve().parent
+    return sorted({Path(prog).resolve(), *d.glob("*_build.py")})
+
+
+def _design_hash(prog: str) -> str:
+    import hashlib
+    h = hashlib.sha256()
+    for f in _design_files(prog):
+        try:
+            h.update(f.read_bytes())
+        except OSError:
+            pass
+    return h.hexdigest()[:16]
+
+
+def sign_off(prog: str, out: str, notes: str) -> int:
+    """the look approved, by checklist (REVIEW_CHECKLIST), for the design as it is now: the quick and full tiers
+    run only after it (Dec 9, the owner: agents jump ahead to checks and waste time before the look is professional)"""
+    look_png = Path(out) / "look.png"
+    newest = max((f.stat().st_mtime for f in _design_files(prog) if f.exists()), default=0.0)
+    if not look_png.exists() or look_png.stat().st_mtime < newest:
+        print("sign-off refused: no look of the design as it is now - run the look tier (--look) after the last edit, "
+              "go through review_checklist on look.png, then sign off", file=sys.stderr)
+        return 5
+    jx = Path(out) / "junctions.png"
+    if jx.exists() and jx.stat().st_mtime < newest:
+        print("sign-off refused: junctions.png is older than the last edit - run --look again and look at every "
+              "junction close (lips, ledges, offsets, slivers) before signing off", file=sys.stderr)
+        return 5
+    if len(notes.strip()) < 40:
+        print("sign-off refused: say how the look meets the checklist (form language, proportions, outlines, housed "
+              "parts, fasteners, edges, palette), point by point", file=sys.stderr)
+        return 5
+    (Path(out) / "look_signoff.json").write_text(json.dumps(
+        {"hash": _design_hash(prog), "notes": notes, "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+         "checklist": REVIEW_CHECKLIST}, indent=1))
+    print(f"look signed off for {Path(prog).name} ({_design_hash(prog)}): the quick tier may run")
+    return 0
+
+
+def _look_gate(prog: str, out: str) -> Optional[str]:
+    """why a checked round must wait (no sign-off of the look, or one older than the design's last edit), or None"""
+    if os.environ.get("PROMETHEUS_LOOK_GATE", "1") == "0":
+        return None
+    f = Path(out) / "look_signoff.json"
+    if not f.exists():
+        return ("the look is not signed off: checks come after the design looks professional. Run --look, go through "
+                "review_checklist on look.png, then `agent_build --sign-off PROG OUT \"notes per checklist point\"`")
+    try:
+        if json.loads(f.read_text()).get("hash") != _design_hash(prog):
+            return ("the design changed since its look was signed off: run --look again, check the change against "
+                    "review_checklist, and sign off again before checking")
+    except (OSError, ValueError):
+        return "look_signoff.json is unreadable: sign off again"
+    return None
+
+
 if __name__ == "__main__":
     if "--watch" in sys.argv:
         from cad_bench import watch
         sys.exit(watch.cli(sys.argv[1:]))
+    if "--sign-off" in sys.argv:
+        _s = [a for a in sys.argv[1:] if not a.startswith("--")]
+        sys.exit(sign_off(_s[0], _s[1], " ".join(_s[2:])))
+    if "--look" not in sys.argv:
+        _s = [a for a in sys.argv[1:] if not a.startswith("--")]
+        _why = _look_gate(_s[0], _s[1]) if len(_s) >= 2 else None
+        if _why:
+            print(json.dumps({"ok": False, "tier": "full" if "--full" in sys.argv else "quick", "gated": True,
+                              "error": f"NOT CHECKED: {_why}"}, indent=1))
+            sys.exit(5)
     import os as _os
     _a = [a for a in sys.argv[1:] if not a.startswith("--")]
     if _a and _os.environ.get("PROMETHEUS_REACTIVE", "1") != "0" and not _os.environ.get("STUDIO_WARM_INNER"):

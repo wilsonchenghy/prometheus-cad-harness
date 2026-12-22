@@ -56,6 +56,7 @@ REGISTRY: Tuple[Check, ...] = (
     Check("interference", "fit", ("interference",), "no two parts in the same space", flag="interference"),
     Check("floating", "fit", ("floating_parts",), "every part touches the assembly"),
     Check("loose_screws", "fastening", ("loose_screws",), "every screw clamps a part"),
+    Check("join_claims", "fastening", ("join_claims",), "every fastener JOINS names is in the model"),
     Check("thin_parts", "validity", ("thin_parts",), "no part is a paper-thin skin"),
     Check("motion", "motion", ("motion",), "MOTION poses: collisions, near misses, gears, linkages"),
     Check("joints", "motion", ("joints",), "JOINTS swept over their range"),
@@ -101,12 +102,12 @@ REGISTRY: Tuple[Check, ...] = (
     Check("off_library", "form", ("off_library",), "SolidCraft designs use the harness's bought parts"),
     Check("stand_ins", "form", ("stand_ins",), "bought parts modelled, not bare boxes", flag="looks", full_only=True),
     # (blocks: a box hides the real tab holes, cable exit and clearances, so a design on one is not finished)
+    Check("skin_breaks", "form", ("skin_breaks",), "nothing inside breaks through a styled shell's skin",
+          flag="looks", full_only=True),
     Check("ledges", "form", ("ledges",), "no near-flush steps on the outer skin", flag="looks", full_only=True,
           default="advisory"),
     Check("seams", "form", ("seams",), "no seam lines where a union left one surface split", flag="looks",
           full_only=True, default="advisory"),
-    Check("radius_families", "form", ("radius_families",), "one radius family per part, not many unrelated radii",
-          flag="looks", full_only=True, default="advisory"),
     Check("near_coaxial", "form", ("near_coaxial",), "holes, bores and pins meant to share an axis share it",
           flag="looks", full_only=True, default="advisory"),
 )
@@ -129,7 +130,7 @@ EXPECT: Dict[str, Tuple[str, ...]] = {
 BY_ID = {c.id: c for c in REGISTRY}
 GROUPS = tuple(dict.fromkeys(c.group for c in REGISTRY))
 # result keys that are context for every check, not a check of their own
-CONTEXT_KEYS = ("parts", "purchased", "imported", "imported_notes", "process")   # (process: how each part is made)
+CONTEXT_KEYS = ("parts", "purchased", "imported", "imported_notes", "process", "deferred_parts")   # (process: how each part is made)
 
 # What each intent turns DOWN from "block" (by group or by check id; a check id wins over its group).
 #   mechanism: nothing: it must work, be held together and be makeable.

@@ -125,17 +125,16 @@ def test_looks_items_stay_out_of_the_repair_loop():
     res = {"ok": True, "edge_breaks": {"parts": [{"part": "block", "share": 1.0, "sharp_mm": 300.0, "worst": []}],
                                        "raw_boxes": [], "share": 1.0},
            "stand_ins": [{"part": "battery", "size": [70.0, 35.0, 20.0]}], "ledges": [{"part": "block", "n": 1, "gap": 0.5, "at": [0, 0, 0]}],
-           "seams": [{"part": "block", "n": 4, "length": 10.0, "at": [20.0, -10.0, 0.0]}],
-           "radius_families": [{"part": "block", "n": 5, "radii": [1.0, 3.0, 6.0, 10.0, 16.0]}]}
+           "seams": [{"part": "block", "n": 4, "length": 10.0, "at": [20.0, -10.0, 0.0]}]}
     assert not [p for p in studio.check_feedback(res) if p.startswith("Looks:")]
     assert [p for p in studio.check_feedback(res) if p.startswith("Stand-in:")]      # (a stand-in blocks)
     sp = check_plan.split(res, check_plan.plan_for(""), studio.check_feedback)
-    assert len([p for p in sp["advisory"] if p.startswith("Looks:")]) == 4
+    assert len([p for p in sp["advisory"] if p.startswith("Looks:")]) == 3
     assert [p for p in sp["feedback"] if p.startswith("Stand-in:")] and len(sp["feedback"]) == 1
-    assert set(sp["by_check"]) >= {"edge_breaks", "stand_ins", "ledges", "seams", "radius_families"}
+    assert set(sp["by_check"]) >= {"edge_breaks", "stand_ins", "ledges", "seams"}
 
 
-def test_looks_report_finds_seams_and_radius_families():
+def test_looks_report_finds_seams():
     from OCP.BRepAlgoAPI import BRepAlgoAPI_Fuse
     a, b = bd.Box(40, 20, 10), bd.Pos(40, 0, 0) * bd.Box(40, 20, 10)
     seamed = bd.Solid(BRepAlgoAPI_Fuse(a.wrapped, b.wrapped).Shape())     # a raw union: the top / bottom stay split
@@ -147,7 +146,7 @@ def test_looks_report_finds_seams_and_radius_families():
     c = c.fillet(1.0, [max(top, key=lambda e: e.length)])               # five unrelated radii on one part
     r = fc.looks_report([("seamed", seamed), ("many_radii", c), ("clean", a + b)])
     assert [x["part"] for x in r["seams"]] == ["seamed"]
-    assert [x["part"] for x in r["radius_families"]] == ["many_radii"]
+    assert "radius_families" not in r                  # (judged by eye on the look sheet: a narrow count blocked good parts)
 
 
 def test_edge_breaks_skips_mating_edges():
