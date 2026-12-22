@@ -314,6 +314,20 @@ def changed_parts(design) -> list:
     return sorted(k for k, v in _part_hashes(design).items() if k != "_v" and was.get(k) != v)
 
 
+def approved_problems(design, changed, text) -> list:
+    """a part its owner approved (DESIGN.approved.json: {"regex on part": "their words, date"}) that changed since the last
+    signing without their asking: its review block needs "- owner asked: <their words>". (Dec 23: the owner had said the
+    gripper's fingers "are fine, do not rework them"; a comparison sheet called them behind and they were redrawn)"""
+    f = Path(str(design).rsplit(".sc", 1)[0] + ".approved.json")
+    out = []
+    for rx, why in (json.loads(f.read_text()) if f.exists() else {}).items():
+        for part in (p for p in changed if re.search(rx, p)):
+            bl = next((b for b in text.split("\n## ")[1:] if part in b.splitlines()[0]), "")
+            if not re.search(r"^[-* ]*owner asked:\s*\S.{8,}", bl, re.I | re.M):
+                out.append(f"{part} is APPROVED ({why}) and changed: put it back, or quote the owner asking ('owner asked:')")
+    return out
+
+
 def review_problems(design) -> list:
     """the design's written review, DESIGN.review.md - required to sign (the owner, Dec 19: "have the harness rule to
     jot down key thinking trace when designing" - after a frame left with 12 mm gaps between its members, a shoulder
@@ -354,8 +368,12 @@ def review_problems(design) -> list:
         out.append(f"no {st.name} newer than the design: python -m cad_bench.strength_check DESIGN --motors ...")
     elif not json.loads(st.read_text()).get("ok"):
         out.append(f"{st.name}: a link is too weak for its motor, or was not checked")
+    from cad_bench import finish_check                 # (and does it look finished: the mechanism, the edges, each area
+    out += finish_check.problems(design)               #  beside a finished product of its kind - Dec 22)
     heads = " ".join(b.splitlines()[0] for b in blocks)
-    for part in changed_parts(design):             # (every part changed since the last signing reviewed, by name: the
+    ch = changed_parts(design)
+    out += approved_problems(design, ch, rf.read_text())
+    for part in ch:                                # (every part changed since the last signing reviewed, by name: the
         if part not in heads:                      #  hollowed core went unreviewed - its shell bolted to nothing)
             out.append(f"no '## {part}' block (its part file changed since the last signing)")
     for b in blocks:

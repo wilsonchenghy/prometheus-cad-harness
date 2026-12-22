@@ -302,6 +302,14 @@ MAKER_FRAMES = {"damiao_j4310": ((0.0, -0.5, 0.0), (0.0, -1.0, 0.0)),
                 "damiao_j4340": ((0.0, -0.1, 0.0), (0.0, -1.0, 0.0)),
                 "damiao_j4340p": ((0.0, -0.1, 0.0), (0.0, -1.0, 0.0)),
                 "damiao_j8009p": ((0.0, 0.0, 0.0), (0.0, -1.0, 0.0))}   # (D98 x 61.7, its output at y 0)
+# an actuator's own tapped holes, read off those models (its frame: output face at the origin looking +z): {side:
+# (screw, circle radius, count, phase deg, the holes' mouth z, depth)}. Why: a whole arm was drawn, checked and signed on
+# made-up circles - M2.5 on r 12 into a flange no motor has - and could not have been bolted together (Dec 22).
+# fit_audit holds every motor in a design to them
+MOUNTS = {"damiao_j4310": {"output": ("M3", 13.5, 6, 0.0, 0.0, 5.0), "back": ("M3", 19.0, 4, 45.0, -46.0, 3.9)},
+          "damiao_j4340": {"output": ("M3", 13.5, 6, 0.0, 0.0, 7.6), "back": ("M3", 19.0, 4, 45.0, -53.4, 3.9)},
+          "damiao_j8009p": {"output": ("M5", 16.0, 6, 30.0, 0.0, 8.0), "back": ("M4", 45.0, 6, 30.0, -50.5, 4.0)}}
+#   (the 8009's back holes sit 11.2 forward of its end cap, r 45 round it: its bracket needs a ring that deep)
 
 
 def maker_step(key: str, split_colours: bool = False):
