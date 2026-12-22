@@ -2085,7 +2085,9 @@ class Design(Library):
             L = next(x for x in self.SCREW_LENGTHS if x >= want)
             seat = grip
         if flush:                                     # (a head under another part: sunk below the face)
-            seat = min(seat, grip - head_h - 0.3)
+            if seat > grip - head_h - 0.3:            # (sunk deeper than its length was picked for: the shortest that
+                seat = grip - head_h - 0.3             #  still engages - an 8 ran 4.8 into a 3 mm flange, Dec 22)
+                L = next((x for x in self.SCREW_LENGTHS if x >= seat + engage - 1e-6), L)
         name = name or f"screw_{body}"
         ax_l = axis[-1].upper()
         names, tools = [], []
