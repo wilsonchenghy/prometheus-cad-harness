@@ -62,6 +62,8 @@ def _material(m):
 
 def _trimesh(shape):
     import trimesh
+    if isinstance(shape, trimesh.Trimesh):           # (a part read off an exported mesh: strength_check)
+        return shape
     try:
         from kinematics import _manifold
     except ImportError:

@@ -349,6 +349,11 @@ def review_problems(design) -> list:
         out.append(f"no {mk.name} newer than the design: python -m cad_bench.make_check DESIGN")
     elif "## To fix" in mk.read_text():
         out.append(f"{mk.name} lists parts that cannot be made as they are")
+    st = Path(str(design).rsplit(".sc", 1)[0] + ".strength.json")   # every link at its motors' peak torque (Dec 22: an
+    if not st.exists() or st.stat().st_mtime < Path(design).stat().st_mtime:   # elbow signed with a 2.5 mm web)
+        out.append(f"no {st.name} newer than the design: python -m cad_bench.strength_check DESIGN --motors ...")
+    elif not json.loads(st.read_text()).get("ok"):
+        out.append(f"{st.name}: a link is too weak for its motor, or was not checked")
     heads = " ".join(b.splitlines()[0] for b in blocks)
     for part in changed_parts(design):             # (every part changed since the last signing reviewed, by name: the
         if part not in heads:                      #  hollowed core went unreviewed - its shell bolted to nothing)

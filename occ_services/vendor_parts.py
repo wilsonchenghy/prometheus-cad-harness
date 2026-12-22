@@ -242,7 +242,7 @@ def read_step(step: Path, split_colours: bool = False):
         else:
             got = _read_coloured(step)
             kids, cols = [k for k, _ in got], [c for _, c in got]
-            tmp = brep.with_name(brep.name + ".part")
+            tmp = brep.with_name(f"{brep.name}.{os.getpid()}.part")   # (its own: builds run in parallel)
             bd.export_brep(bd.Compound(kids), str(tmp))
             tmp.replace(brep)
             cj.write_text(json.dumps(cols))
@@ -317,9 +317,10 @@ def maker_step(key: str, split_colours: bool = False):
         data = urllib.request.urlopen(req, timeout=300).read()
         if url.endswith(".zip"):
             with zipfile.ZipFile(io.BytesIO(data)) as z:
-                dst.write_bytes(z.read(member))
-        else:
-            dst.write_bytes(data)
+                data = z.read(member)
+        tmp = dst.with_name(f"{dst.name}.{os.getpid()}.part")   # (whole or not there: a parallel build read it half
+        tmp.write_bytes(data)                                   #  written, "cannot read", Dec 22)
+        tmp.replace(dst)
     return read_step(dst, split_colours)            # (read once: the Pi 5's STEP takes minutes, its BREP 3 s)
 
 
